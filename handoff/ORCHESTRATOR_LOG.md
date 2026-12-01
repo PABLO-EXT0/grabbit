@@ -17,3 +17,5 @@ User instruction (2026-12-01): "Continue and do not stop": run through Phase 6, 
 
 User permission (2026-12-01): after all phases are finished, the screen may be used to test on the real desktop. Main browser: Firefox.
 User permission (2026-12-01): "just download whatever you need" (testing tools). Report name, source and size of each download.
+
+Real-desktop test (2026-12-01, user approved): running in a new session `grabbit-desktop-test` (local_2c2a54ba-89d4-4e0b-95be-e070212e6331), shared checkout; result expected in `handoff/desktop-test.md`.
