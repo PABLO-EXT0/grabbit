@@ -180,7 +180,6 @@ async def test_remove_unfinished_job_deletes_partial_file(service, file_server, 
     job_id = service.add_download(file_server.url("50mb.bin"))
     await until(lambda: service.manager.get(job_id).downloaded > 0)
     await service.remove(job_id)
-    assert service.manager.get(job_id).status == "cancelled"
     assert service.jobs() == []
     await until(lambda: not list((tmp_path / "downloads").iterdir()))
 

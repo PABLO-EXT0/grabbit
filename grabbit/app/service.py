@@ -2,6 +2,7 @@
 
 import os
 from collections.abc import Mapping
+from contextlib import suppress
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, QStandardPaths
@@ -26,6 +27,15 @@ class Settings:
     @folder.setter
     def folder(self, value: Path | str) -> None:
         self.store.setValue("folder", str(Path(value).expanduser().absolute()))
+
+    @property
+    def categorize(self) -> bool:
+        """Whether downloads are sorted into Video, Audio, ... subfolders."""
+        return str(self.store.value("categorize", "false")).lower() == "true"
+
+    @categorize.setter
+    def categorize(self, value: bool) -> None:
+        self.store.setValue("categorize", "true" if value else "false")
 
     @property
     def segments(self) -> int:
@@ -65,30 +75,32 @@ class AppService:
         # An empty name leaves a trailing separator, which tells the engine "directory".
         dest = os.path.join(folder, safe_name(filename_hint or ""))
         segments = self.settings.segments if segments is None else segments
-        return self.manager.add(url, headers, dest, segments=segments, kind=kind, page_url=page_url)
+        return self.manager.add(
+            url,
+            headers,
+            dest,
+            segments=segments,
+            kind=kind,
+            page_url=page_url,
+            categorize=self.settings.categorize,
+        )
 
     def jobs(self) -> list[Job]:
-        hidden = self._hidden()
-        return [job for job in self.manager.list() if _key(job) not in hidden]
+        return self.manager.list()
 
     async def remove(self, job_id: int) -> None:
-        """Take a job off the list, cancelling it first. Finished files stay on disk."""
-        if self.manager.get(job_id).status not in FINISHED:
-            try:
-                await self.manager.cancel(job_id)
-            except ValueError:  # it may have finished in the meantime
-                if self.manager.get(job_id).status not in FINISHED:
-                    raise
-        # shortcut: the engine can't delete jobs, so the row is only hidden; use a
-        # Manager.remove() once the core has one.
-        hidden = self._hidden() | {_key(self.manager.get(job_id))}
-        self.settings.store.setValue("hidden", " ".join(sorted(hidden)))
+        """Delete a job, cancelling it first. Finished files stay on disk."""
+        await self.manager.remove(job_id)
+
+    async def forget_hidden(self) -> None:
+        """Delete the jobs that versions without `Manager.remove` only hid from the list."""
+        hidden = set(str(self.settings.store.value("hidden", "")).split())
+        if not hidden:
+            return
+        for job in self.manager.list():
+            # The creation time keeps a recreated database (ids restart at 1) from matching.
+            if f"{job.id}@{job.created_at}" in hidden:
+                with suppress(KeyError, ValueError):  # busy: it shows up again, remove it there
+                    await self.manager.remove(job.id)
+        self.settings.store.remove("hidden")
         self.settings.store.sync()
-
-    def _hidden(self) -> set[str]:
-        return set(str(self.settings.store.value("hidden", "")).split())
-
-
-def _key(job: Job) -> str:
-    # The creation time keeps a recreated database (ids restart at 1) from inheriting entries.
-    return f"{job.id}@{job.created_at}"

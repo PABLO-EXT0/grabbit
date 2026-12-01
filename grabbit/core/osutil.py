@@ -2,8 +2,11 @@
 
 import fcntl
 import os
+import shutil
 import signal
+import subprocess
 from contextlib import suppress
+from html import escape
 from pathlib import Path
 from typing import IO
 
@@ -38,6 +41,15 @@ def kill_group(pid: int) -> None:
     """Kill a process started in its own session, together with its children."""
     with suppress(ProcessLookupError):
         os.killpg(pid, signal.SIGKILL)
+
+
+def notify(title: str, body: str) -> None:
+    """A desktop notification through notify-send, where that is installed."""
+    if program := shutil.which("notify-send"):
+        # Notification servers read markup in the body, and file names come from servers.
+        command = [program, "--app-name=Grabbit", "--", title, escape(body, quote=False)]
+        with suppress(OSError):
+            subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 sync_data = getattr(os, "fdatasync", os.fsync)  # macOS has no fdatasync

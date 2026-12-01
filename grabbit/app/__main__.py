@@ -1,21 +1,27 @@
 """Desktop app: python -m grabbit.app [--background]"""
 
 import asyncio
+import logging
 import signal
 import sys
 from contextlib import suppress
+from html import escape
 
 import qasync
-from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QApplication
+from PySide6.QtGui import QColor, QIcon, QPalette
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from grabbit.core.api import Manager
-from grabbit.core.osutil import data_dir
+from grabbit.core.logs import setup_logging
+from grabbit.core.osutil import data_dir, notify
 from grabbit.host.host import request
 
 from . import ipc_server
 from .service import AppService, Settings
+from .tray import ICON, Tray
 from .window import MainWindow
+
+log = logging.getLogger("grabbit.app")
 
 
 def dark_theme(app: QApplication) -> None:
@@ -49,7 +55,8 @@ async def run(
     """Show the window and download until it is closed or `stop` is set.
 
     Only one instance runs: a second one asks the first to show itself (unless it was
-    started in the background) and returns. `background` starts minimized.
+    started in the background) and returns. With a system tray, closing the window only
+    hides it and `background` starts hidden; without one, `background` starts minimized.
     """
     lock = ipc_server.claim()
     if lock is None:
@@ -68,22 +75,53 @@ async def run(
         window.raise_()
         window.activateWindow()
 
+    tray = Tray(window, show) if QSystemTrayIcon.isSystemTrayAvailable() else None
+
+    def tell(title: str, text: str) -> None:
+        if tray and QSystemTrayIcon.supportsMessages():
+            tray.icon.showMessage(title, escape(text, quote=False), tray.icon.icon())
+        else:
+            notify(title, text)
+
+    window.notify.connect(tell)
+    # Logging out must not be blocked by a window that only wants to hide.
+    app = QApplication.instance()
+    app.commitDataRequest.connect(window.allow_close)
     with lock:
         async with manager, ipc_server.serve(service, show):
-            window.showMinimized() if background else window.show()
+            await service.forget_hidden()
+            if not background:
+                window.show()
+            elif tray is None:
+                window.showMinimized()
             watcher = asyncio.create_task(window.watch())
             try:
                 await stop.wait()
             finally:
                 watcher.cancel()
                 await asyncio.wait([watcher])
-                window.close()
+                app.commitDataRequest.disconnect(window.allow_close)
+                window.quit()
+                if tray:
+                    tray.icon.hide()
+
+
+def _log_to_file() -> None:
+    logging.basicConfig(level=logging.INFO)  # and to the terminal, if there is one
+    try:
+        setup_logging(data_dir() / "logs" / "grabbit.log")
+    except OSError:  # a full or read-only disk must not keep the app from starting
+        log.warning("cannot write the log file", exc_info=True)
+    sys.excepthook = lambda *error: log.critical("unhandled error", exc_info=error)
+    log.info("Grabbit starting")
 
 
 def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("Grabbit")
     app.setDesktopFileName("grabbit")
+    app.setWindowIcon(QIcon(str(ICON)))
+    _log_to_file()
     dark_theme(app)
     loop = qasync.QEventLoop(app)
     asyncio.set_event_loop(loop)

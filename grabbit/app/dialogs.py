@@ -4,6 +4,7 @@ import sqlite3
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -120,12 +121,16 @@ class SettingsDialog(_Form):
         self.max_jobs = _spin(service.manager.max_jobs, 99)
         self.form.addRow("&Connections per file", self.segments)
         self.form.addRow("&Downloads at once", self.max_jobs)
+        self.categorize = QCheckBox("&Sort into Video, Audio, Archives, Documents and Other")
+        self.categorize.setChecked(service.settings.categorize)
+        self.form.addRow("Subfolders", self.categorize)
         self.form.addRow(self.buttons)
 
     def accept(self) -> None:
         if folder := self.folder.text().strip():
             self.service.settings.folder = folder
         self.service.settings.segments = self.segments.value()
+        self.service.settings.categorize = self.categorize.isChecked()
         self.service.settings.store.sync()
         self.service.manager.max_jobs = self.max_jobs.value()
         super().accept()

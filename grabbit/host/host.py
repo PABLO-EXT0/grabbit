@@ -66,7 +66,8 @@ def forward(message: dict) -> dict:
             except NOT_RUNNING:
                 # exit code 0 means another instance was already starting: keep waiting for it
                 if app.poll() not in (None, 0) or time.monotonic() > deadline:
-                    return _error("Grabbit did not start. Run `python -m grabbit.app` to see why.")
+                    log = data_dir() / "logs" / "grabbit.log"
+                    return _error(f"Grabbit did not start. See {log} for the reason.")
     # Never resend after connecting: the download may already be queued.
     except (OSError, ValueError) as error:
         return _error(f"No answer from Grabbit: {error}")
