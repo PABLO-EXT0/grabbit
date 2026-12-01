@@ -1,0 +1,353 @@
+"""Headless GUI tests: real widgets, real Manager, local file server."""
+
+import asyncio
+import gc
+import os
+import signal
+import subprocess
+import sys
+import time
+import weakref
+from contextlib import suppress
+
+import pytest
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"  # forced: a desktop session may export another
+
+import qasync
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QDialogButtonBox,
+    QFileDialog,
+    QMessageBox,
+    QPushButton,
+)
+
+from grabbit.app import window as columns
+from grabbit.app.__main__ import run
+from grabbit.app.dialogs import AddDialog, SettingsDialog
+from grabbit.app.service import AppService, Settings
+from grabbit.app.window import MainWindow
+from grabbit.core.api import Manager
+from tests.helpers import sha256, until
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def settings(qapp, tmp_path):
+    settings = Settings(tmp_path / "gui.ini")
+    settings.folder = tmp_path / "downloads"
+    return settings
+
+
+@pytest.fixture
+async def service(tmp_path, settings):
+    async with Manager(tmp_path / "jobs.db", backoff=0.01, interval=0.05) as manager:
+        yield AppService(manager, settings)
+
+
+@pytest.fixture
+async def window(service):
+    window = MainWindow(service)
+    window.show()
+    watcher = asyncio.create_task(window.watch(interval=0.05))
+    yield window
+    watcher.cancel()
+    with suppress(asyncio.CancelledError):
+        await watcher
+    window.close()
+
+
+def text(window, column, row=0):
+    return window.table.item(row, column).text()
+
+
+def bar(window, row=0):
+    return window.table.cellWidget(row, columns.PROGRESS)
+
+
+def status_is(window, status):
+    return window.table.rowCount() == 1 and text(window, columns.STATUS) == status
+
+
+# --- service
+
+
+async def test_add_download_uses_settings_and_keeps_hint_inside_folder(
+    service, file_server, tmp_path
+):
+    service.settings.segments = 3
+    job_id = service.add_download(
+        file_server.url("1mb.bin"), {"Referer": "http://page/"}, "../../evil.mp4"
+    )
+    job = service.manager.get(job_id)
+    assert job.segments == 3
+    assert job.headers == {"Referer": "http://page/"}
+    assert job.dest == str(tmp_path / "downloads" / "evil.mp4")
+    await until(lambda: service.manager.get(job_id).status == "done")
+    assert sha256(tmp_path / "downloads" / "evil.mp4") == sha256(file_server.files["1mb.bin"])
+
+
+@pytest.mark.parametrize("hint", [None, "", "..", "/"])
+async def test_add_download_without_usable_hint_treats_folder_as_directory(
+    service, file_server, tmp_path, hint
+):
+    job_id = service.add_download(file_server.url("1mb.bin"), None, hint)
+    await until(lambda: service.manager.get(job_id).status == "done")
+    assert service.manager.get(job_id).path == tmp_path / "downloads" / "1mb.bin"
+
+
+async def test_add_download_rejects_bad_url(service):
+    with pytest.raises(ValueError):
+        service.add_download("file:///etc/passwd")
+
+
+async def test_remove_keeps_finished_file_and_stays_removed(service, file_server, tmp_path):
+    job_id = service.add_download(file_server.url("1mb.bin"))
+    await until(lambda: service.manager.get(job_id).status == "done")
+    await service.remove(job_id)
+    assert service.jobs() == []
+    assert (tmp_path / "downloads" / "1mb.bin").exists()
+    again = AppService(service.manager, Settings(tmp_path / "gui.ini"))
+    assert again.jobs() == []
+
+
+async def test_remove_unfinished_job_deletes_partial_file(service, file_server, tmp_path):
+    file_server.delay = 0.05
+    job_id = service.add_download(file_server.url("50mb.bin"))
+    await until(lambda: service.manager.get(job_id).downloaded > 0)
+    await service.remove(job_id)
+    assert service.manager.get(job_id).status == "cancelled"
+    assert service.jobs() == []
+    await until(lambda: not list((tmp_path / "downloads").iterdir()))
+
+
+def test_settings_persist_and_survive_garbage(qapp, tmp_path):
+    first = Settings(tmp_path / "gui.ini")
+    assert first.segments == 8
+    assert first.folder.is_absolute()
+    first.segments, first.folder = 5, tmp_path
+    first.store.sync()
+    second = Settings(tmp_path / "gui.ini")
+    assert (second.segments, second.folder) == (5, tmp_path)
+    for bad, expected in (("999", 32), ("-1", 1), ("lots", 8)):
+        second.store.setValue("segments", bad)
+        assert second.segments == expected
+
+
+# --- main window
+
+
+async def test_row_appears_progresses_and_finishes(window, service, file_server):
+    file_server.delay = 0.01
+    service.add_download(file_server.url("50mb.bin"), None, None)
+    await until(lambda: window.table.rowCount() == 1)
+    assert text(window, columns.NAME) == "50mb.bin"
+    await until(lambda: 0 < bar(window).value() < bar(window).maximum())
+    await until(lambda: text(window, columns.SPEED).endswith("/s"))
+    assert text(window, columns.SIZE) == "50.0 MiB"
+    assert text(window, columns.ETA)
+    await until(lambda: status_is(window, "done"), 60)
+    assert bar(window).value() == bar(window).maximum()
+    assert text(window, columns.SPEED) == text(window, columns.ETA) == ""
+
+
+async def test_failed_job_shows_the_error(window, service, file_server):
+    service.add_download(file_server.url("missing.bin"))
+    await until(lambda: status_is(window, "failed: HTTP 404 Not Found"))
+    window.table.selectRow(0)
+    assert window.resume_action.isEnabled()
+
+
+async def test_toolbar_pause_resume_cancel(window, service, file_server):
+    file_server.delay = 0.05
+    assert not window.pause_action.isEnabled()
+    service.add_download(file_server.url("50mb.bin"))
+    await until(lambda: status_is(window, "running"))
+    window.table.selectRow(0)
+    assert window.pause_action.isEnabled() and not window.resume_action.isEnabled()
+    window.pause_action.trigger()
+    await until(lambda: status_is(window, "paused"))
+    assert window.resume_action.isEnabled() and not window.pause_action.isEnabled()
+    window.resume_action.trigger()
+    await until(lambda: status_is(window, "running"))
+    await until(lambda: service.jobs()[0].downloaded > 0)
+
+    window.cancel_action.trigger()  # asks first: partial data would be lost
+    box = window.findChild(QMessageBox)
+    box.button(QMessageBox.StandardButton.Cancel).click()
+    await asyncio.sleep(0.1)
+    assert service.jobs()[0].status == "running"
+    window.cancel_action.trigger()
+    box = [b for b in window.findChildren(QMessageBox) if b.isVisible()][-1]
+    box.button(QMessageBox.StandardButton.Yes).click()
+    await until(lambda: status_is(window, "cancelled"))
+
+
+async def test_toolbar_remove_finished_job_without_asking(window, service, file_server):
+    service.add_download(file_server.url("1mb.bin"))
+    await until(lambda: status_is(window, "done"))
+    window.table.selectRow(0)
+    window.remove_action.trigger()
+    await until(lambda: window.table.rowCount() == 0)
+    assert not window.remove_action.isEnabled()
+
+
+async def test_open_folder(window, service, file_server, tmp_path, monkeypatch):
+    opened = []
+    monkeypatch.setattr(
+        QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()) or True
+    )
+    service.add_download(file_server.url("1mb.bin"))
+    await until(lambda: status_is(window, "done"))
+    window.table.selectRow(0)
+    window.folder_action.trigger()
+    assert opened == [str(tmp_path / "downloads")]
+
+
+async def test_window_state_is_restored(window, service):
+    window.resize(900, 333)
+    window.table.setColumnWidth(columns.NAME, 321)
+    window.close()
+    restored = MainWindow(service)
+    assert restored.table.columnWidth(columns.NAME) == 321
+    assert restored.height() == 333
+
+
+def test_windows_and_dialogs_are_freed(qapp, tmp_path, settings):
+    # A signal closure that captures its own widget leaks it, and Qt then crashes at exit.
+    service = AppService(Manager(tmp_path / "jobs.db"), settings)
+    window = MainWindow(service)
+    window.add_action.trigger()
+    window.settings_action.trigger()
+    refs = [weakref.ref(window), weakref.ref(AddDialog(service))]
+    refs.append(weakref.ref(SettingsDialog(service)))
+    window.close()
+    del window
+    gc.collect()
+    assert [ref() for ref in refs] == [None, None, None]
+
+
+# --- dialogs
+
+
+async def test_add_dialog(window, service, file_server, tmp_path):
+    window.add_action.trigger()
+    dialog = window.findChild(AddDialog)
+    assert dialog.isVisible()
+    assert dialog.folder.text() == str(tmp_path / "downloads")
+    ok = dialog.buttons.button(QDialogButtonBox.StandardButton.Ok)
+
+    dialog.url.setText("ftp://example/file")
+    ok.click()
+    assert dialog.isVisible() and "http" in dialog.error.text()
+    dialog.url.setText(file_server.url("1mb.bin"))
+    dialog.headers.setPlainText("no colon here")
+    ok.click()
+    assert dialog.isVisible() and "Name: value" in dialog.error.text()
+    assert service.jobs() == []
+
+    dialog.headers.setPlainText("Referer: http://page/a:b\n\nX-Test:  1 ")
+    dialog.folder.setText(str(tmp_path / "other"))
+    dialog.filename.setText("renamed.bin")
+    dialog.segments.setValue(2)
+    ok.click()
+    assert not dialog.isVisible()
+    [job] = service.jobs()
+    assert job.headers == {"Referer": "http://page/a:b", "X-Test": "1"}
+    assert (job.segments, job.dest) == (2, str(tmp_path / "other" / "renamed.bin"))
+
+
+async def test_browse_fills_in_the_folder(window, tmp_path):
+    window.add_action.trigger()
+    dialog = window.findChild(AddDialog)
+    [browse] = [b for b in dialog.findChildren(QPushButton) if b.text() == "Browse…"]
+    browse.click()
+    dialog.findChild(QFileDialog).fileSelected.emit(str(tmp_path))
+    assert dialog.folder.text() == str(tmp_path)
+
+
+async def test_settings_dialog(service, tmp_path):
+    dialog = SettingsDialog(service)
+    assert dialog.max_jobs.value() == service.manager.max_jobs
+    dialog.folder.setText(str(tmp_path / "new"))
+    dialog.segments.setValue(4)
+    dialog.max_jobs.setValue(7)
+    dialog.accept()
+    assert service.settings.folder == tmp_path / "new"
+    assert (service.settings.segments, service.manager.max_jobs) == (4, 7)
+
+
+# --- the real Qt + asyncio bridge
+
+
+def test_download_under_qasync_and_requeue_on_close(qapp, tmp_path, settings, file_server):
+    db = tmp_path / "jobs.db"
+    file_server.delay = 0.01
+
+    async def scenario():
+        stop = asyncio.Event()
+        app = asyncio.create_task(run(Manager(db, interval=0.05), settings, stop))
+
+        def shown():
+            return [w for w in qapp.topLevelWidgets() if type(w) is MainWindow and w.isVisible()]
+
+        await until(shown)
+        [window] = shown()
+        file_server.delay = 0.05  # the big file must still be running when we close
+        small = window.service.add_download(file_server.url("1mb.bin"))
+        window.service.add_download(file_server.url("50mb.bin"))
+        await until(lambda: window.service.manager.get(small).status == "done")
+        await until(lambda: window.service.manager.get(2).downloaded > 0)
+        window.close()  # closing the window ends the app
+        await asyncio.wait_for(app, 10)
+        assert stop.is_set()
+
+    loop = qasync.QEventLoop(qapp)
+    asyncio.set_event_loop(loop)
+    try:
+        loop.run_until_complete(scenario())
+    finally:
+        asyncio.set_event_loop(None)
+        loop.close()
+    assert [job.status for job in Manager(db).list()] == ["done", "queued"]
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_app_downloads_and_quits_on_signal(tmp_path, file_server, signum):
+    file_server.delay = 0.05
+    manager = Manager(tmp_path / "grabbit.db")
+    job_id = manager.add(file_server.url("50mb.bin"), None, tmp_path)
+    env = {**os.environ, "GRABBIT_HOME": str(tmp_path), "QT_QPA_PLATFORM": "offscreen"}
+    process = subprocess.Popen(
+        [sys.executable, "-m", "grabbit.app"], env=env, stderr=subprocess.PIPE, text=True
+    )
+    try:
+        deadline = time.monotonic() + 15
+        while not manager.get(job_id).downloaded and process.poll() is None:
+            assert time.monotonic() < deadline, "app did not start downloading"
+            time.sleep(0.05)
+        process.send_signal(signum)
+        _, errors = process.communicate(timeout=15)
+    finally:
+        process.kill()
+    assert process.returncode == 0, errors
+    assert "Traceback" not in errors
+    assert (tmp_path / "gui.ini").exists()
+    assert manager.get(job_id).status == "queued"  # resumes on the next start
+
+
+def test_name_is_sanitized_and_read_only(qapp, tmp_path, settings):
+    service = AppService(Manager(tmp_path / "jobs.db"), settings)
+    service.add_download("http://127.0.0.1:1/a%E2%80%AEgpj.exe")
+    window = MainWindow(service)
+    window.refresh()
+    item = window.table.item(0, columns.NAME)
+    assert window.table.editTriggers() == QAbstractItemView.EditTrigger.NoEditTriggers
+    assert "‮" not in item.text()

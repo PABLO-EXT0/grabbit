@@ -5,6 +5,8 @@ description = "Segmented download manager with browser video sniffing"
 requires-python = ">=3.12"
 dependencies = [
     "httpx>=0.29.0",
+    "pyside6-essentials>=6.12.1",
+    "qasync>=0.28.0",
 ]
 
 [dependency-groups]
