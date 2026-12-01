@@ -96,11 +96,11 @@ def test_truncated_input_ends_quietly(data):
 
 @pytest.mark.parametrize(
     "args",
-    [[EXTENSION], ["/some/dir/com.grabbit.host.json", "grabbit@grabbit.local"]],
+    [[EXTENSION], ["/some/dir/com.grabbit.host.json", "grabbit-6e104b886eaf@grabbit.local"]],
     ids=["chrome", "firefox"],
 )
 def test_allowed_browser_is_served(args):
-    allowed = f"{EXTENSION} grabbit@grabbit.local"
+    allowed = f"{EXTENSION} grabbit-6e104b886eaf@grabbit.local"
     assert talk(frame({"type": "ping"}), args, allowed) == [{"ok": True}]
 
 
@@ -108,7 +108,7 @@ def test_allowed_browser_is_served(args):
     ("args", "allowed"),
     [
         (["chrome-extension://" + "b" * 32 + "/"], EXTENSION),
-        (["/x.json", "evil@example.com"], "grabbit@grabbit.local"),
+        (["/x.json", "evil@example.com"], "grabbit-6e104b886eaf@grabbit.local"),
         ([], EXTENSION),
         ([EXTENSION], None),  # launched by a browser, but nothing is allowed
         ([EXTENSION], ""),

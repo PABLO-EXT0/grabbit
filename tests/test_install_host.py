@@ -43,7 +43,7 @@ def test_writes_a_manifest_for_every_browser(tmp_path):
         assert data["allowed_origins"] == [f"chrome-extension://{i}/" for i in ids]
         assert "allowed_extensions" not in data
     data = manifest(home, FIREFOX)
-    assert data["allowed_extensions"] == ["grabbit@grabbit.local"]
+    assert data["allowed_extensions"] == ["grabbit-6e104b886eaf@grabbit.local"]
     assert "allowed_origins" not in data
 
 
@@ -51,7 +51,7 @@ def test_writes_a_manifest_for_every_browser(tmp_path):
     ("caller", "ok"),
     [
         (["chrome-extension://" + "a" * 32 + "/"], True),
-        (["/x/com.grabbit.host.json", "grabbit@grabbit.local"], True),
+        (["/x/com.grabbit.host.json", "grabbit-6e104b886eaf@grabbit.local"], True),
         (["chrome-extension://" + "b" * 32 + "/"], False),
     ],
 )
@@ -95,7 +95,7 @@ def test_a_packaged_app_serves_as_the_host_itself(tmp_path):
     ).stdout.splitlines()
     assert out == [
         "--native-host caller",
-        f"chrome-extension://{'a' * 32}/ grabbit@grabbit.local",
+        f"chrome-extension://{'a' * 32}/ grabbit-6e104b886eaf@grabbit.local",
     ]
 
 

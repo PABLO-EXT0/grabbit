@@ -24,7 +24,7 @@ from tests.conftest import MB, FileServer
 from tests.e2e import check_mp4, isolate
 
 ROOT = Path(__file__).parent.parent
-ADDON = "grabbit@grabbit.local"
+ADDON = "grabbit-6e104b886eaf@grabbit.local"
 UUID = "4f6c0a52-1111-4222-8333-944444444444"  # fixed, to know the popup's address
 ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 PAGE = b"""<!doctype html><title>Holiday film</title>
