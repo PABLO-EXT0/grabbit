@@ -18,6 +18,7 @@ from grabbit.host.host import request
 
 from . import ipc_server
 from .service import AppService, Settings
+from .theme import STYLESHEET
 from .tray import ICON, Tray
 from .window import MainWindow
 
@@ -47,6 +48,7 @@ def dark_theme(app: QApplication) -> None:
     for role in (Role.WindowText, Role.Text, Role.ButtonText):
         palette.setColor(QPalette.ColorGroup.Disabled, role, QColor("#6f7377"))
     app.setPalette(palette)
+    app.setStyleSheet(STYLESHEET)
 
 
 async def run(
