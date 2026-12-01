@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Grabbit</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { font: 13px system-ui, sans-serif; width: 360px; margin: 0; padding: 12px; }
+      h1 { font-size: 14px; margin: 0 0 8px; }
+      ul { list-style: none; margin: 0; padding: 0; }
+      li { display: flex; gap: 8px; align-items: center; padding: 8px 0; border-top: 1px solid #8884; }
+      .info { flex: 1; min-width: 0; }
+      .info div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .title { font-weight: 600; }
+      .meta { opacity: 0.75; }
+      button { padding: 4px 10px; cursor: pointer; }
+    </style>
+  </head>
+  <body>
+    <h1>Detected media</h1>
+    <p id="empty" hidden>Nothing detected on this tab. Start playing a video, or reload the page.</p>
+    <ul id="items"></ul>
+    <p id="status" role="status"></p>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>
