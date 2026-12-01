@@ -10,6 +10,11 @@ import {
 } from "./detect.js";
 import { takeOver } from "./takeover.js";
 
+// Set `debug` in storage.local (from the background console) to log what is detected.
+let debug = false;
+chrome.storage.local.get("debug").then((v) => (debug = !!v.debug));
+chrome.storage.onChanged.addListener((c) => "debug" in c && (debug = !!c.debug.newValue));
+
 const key = (tabId) => `tab:${tabId}`;
 
 async function getItems(tabId) {
@@ -54,12 +59,25 @@ async function readManifest(tabId, { url, kind }) {
 // recent addresses that answered a POST, which a taken-over download must not re-request
 const posted = new Set();
 
+const YOUTUBE = ["*://*.youtube.com/*", "*://*.youtube-nocookie.com/*"];
+
+/** The tab a request belongs to. Worker requests have tabId -1: use the document that made them. */
+async function tabOf(details) {
+  if (details.tabId >= 0 || !/googlevideo\.com$/.test(new URL(details.url).hostname)) {
+    return details.tabId;
+  }
+  const tabs = await chrome.tabs.query({ url: YOUTUBE }).catch(() => []);
+  const from = details.documentUrl ?? details.originUrl;
+  return (tabs.find((t) => t.url === from) ?? tabs.find((t) => t.active) ?? tabs[0])?.id ?? -1;
+}
+
 async function onResponse(details) {
-  const { tabId, type } = details;
+  const { type } = details;
   if (details.method === "POST") {
     posted.add(details.url);
     if (posted.size > 100) posted.delete(posted.values().next().value);
   } else posted.delete(details.url);
+  const tabId = await tabOf(details);
   if (tabId < 0) return;
   const { statusCode } = details;
   // A new document replaces the list. Redirects, 204 and downloads leave the old page in place.
@@ -73,7 +91,9 @@ async function onResponse(details) {
   if (navigation) update(tabId, (items) => (items.length ? [] : items));
 
   const found = classify(details);
+  if (debug) console.log("[grabbit]", details.method, details.url.slice(0, 200), "→", found);
   if (!found) return;
+  if (found.sabr) return addPage(tabId, details);
   if (found.segment) return update(tabId, (items) => groupSegment(items, found.url));
   update(tabId, async (items) => {
     const tab = await chrome.tabs.get(tabId);
@@ -93,6 +113,18 @@ async function onResponse(details) {
   });
 }
 
+/** SABR streams cannot be saved from the network: offer the page itself, for yt-dlp. */
+function addPage(tabId, details) {
+  update(tabId, async (items) => {
+    const tab = await chrome.tabs.get(tabId);
+    // in an embed the document is the player, not the tab; elsewhere documentUrl is stale after SPA navigation
+    const from = details.documentUrl ?? "";
+    const url = /^https:\/\/([^/]+\.)?youtube(-nocookie)?\.com\/embed\//.test(from) ? from : tab.url;
+    const next = { kind: "page", url, tabTitle: tab.title ?? "", pageUrl: url };
+    return items.some((i) => i.url === url) ? items : [...items, next];
+  });
+}
+
 // "extraHeaders" is Chrome only; Firefox rejects unknown options.
 const extra = Object.values(chrome.webRequest.OnHeadersReceivedOptions ?? {});
 chrome.webRequest.onHeadersReceived.addListener(
@@ -103,6 +135,17 @@ chrome.webRequest.onHeadersReceived.addListener(
   ["responseHeaders", ...extra.filter((o) => o === "extraHeaders")],
 );
 
+// YouTube changes video without loading a page: drop the old video's items when the watch id changes.
+const watching = new Map();
+chrome.webNavigation.onHistoryStateUpdated.addListener(({ tabId, frameId, url }) => {
+  if (frameId !== 0) return;
+  const { pathname, searchParams } = new URL(url);
+  const video = `${pathname.startsWith("/shorts/") ? pathname : ""}${searchParams.get("v") ?? ""}`;
+  if (watching.get(tabId) === video) return;
+  watching.set(tabId, video);
+  update(tabId, (items) => (items.length ? [] : items));
+}, { url: [{ hostSuffix: "youtube.com" }] });
+
 chrome.downloads.onCreated.addListener((download) => {
   takeOver(download, posted).catch((error) => console.warn("[grabbit]", error));
 });
@@ -112,11 +155,19 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (change.url && !/^https?:/i.test(change.url)) {
     update(tabId, (items) => (items.length ? [] : items));
   }
+  // late requests of the page just left can re-add its page item: a committed URL change drops it
+  if (change.url) {
+    update(tabId, (items) => {
+      const keep = items.filter((i) => i.kind !== "page" || i.url === change.url || i.url.includes("/embed/"));
+      return keep.length === items.length ? items : keep;
+    });
+  }
   // the browser resets a tab's badge when a navigation commits
   if (change.status) update(tabId, async (items) => (await showCount(tabId, listed(items).length), items));
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  watching.delete(tabId);
   queue = queue.then(() => chrome.storage.session.remove(key(tabId)));
 });
 
@@ -141,7 +192,13 @@ async function handle(message, sender) {
   if (message.type === "download") {
     return download(tabId, items.find((i) => i.url === message.url));
   }
-  if (message.type === "downloadVideo") return download(tabId, pickItem(items, message.src));
+  if (message.type === "downloadVideo") {
+    const item = pickItem(items, message.src);
+    if (item) return download(tabId, item);
+    // no stream seen (blob:/MSE player): let the app try the page itself
+    const { url, title } = sender.tab;
+    return sendToApp({ kind: "page", url, tabTitle: title });
+  }
   return { ok: false, error: "Unknown request." };
 }
 

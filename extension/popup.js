@@ -5,6 +5,13 @@ const status = document.querySelector("#status");
 const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 const key = `tab:${tab.id}`;
 
+const panel = document.querySelector("#settings");
+const gear = document.querySelector("#settings-toggle");
+gear.addEventListener("click", () => {
+  panel.hidden = !panel.hidden;
+  gear.setAttribute("aria-expanded", String(!panel.hidden));
+});
+
 const toggle = document.querySelector("#take-over");
 const settings = await chrome.storage.local.get(["takeOver", "takeOverError"]);
 toggle.checked = Boolean(settings.takeOver);
@@ -14,9 +21,31 @@ toggle.addEventListener("change", () => {
   chrome.storage.local.set({ takeOver: toggle.checked, takeOverError: "" });
 });
 
-function toast(className, text) {
+const ICONS = {
+  download: "M8 2v8m0 0L5 7m3 3 3-3M3 13h10",
+  copy: "M5.5 5.5h7v8h-7zM3.5 10.5v-8h7",
+  check: "M3 8.5l3 3 7-7",
+  alert: "M8 3v6m0 3v.5",
+  spinner: "M8 2a6 6 0 1 0 6 6",
+  video: "M2 4h8v8H2zM10 7l4-2v6l-4-2",
+  audio: "M6 12V4l7-1.5v8M6 12a2 2 0 1 1-2-2M13 10.5a2 2 0 1 1-2-2",
+  stream: "M2 5c4-3 8-3 12 0M4 8c2.5-2 5.5-2 8 0M6.5 11c1-.8 2-.8 3 0",
+};
+
+function icon(name, className = "") {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("aria-hidden", "true");
+  if (className) svg.setAttribute("class", className);
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", ICONS[name]);
+  svg.append(path);
+  return svg;
+}
+
+function toast(className, text, iconName) {
   status.className = className;
-  status.textContent = text;
+  status.replaceChildren(...(text ? [icon(iconName ?? "download", iconName === "spinner" ? "spin" : ""), text] : []));
 }
 
 function line(className, text) {
@@ -26,26 +55,57 @@ function line(className, text) {
   return div;
 }
 
-function row(item) {
-  const name = fileName(item.url);
-  const type = item.kind === "hls" || item.kind === "dash" ? item.kind.toUpperCase() : item.kind;
-  // a manifest's own size says nothing about the stream's
-  const detail = type === item.kind ? formatSize(item.size) : "stream";
+function badge(text) {
+  const span = document.createElement("span");
+  span.className = "badge";
+  span.textContent = text;
+  return span;
+}
+
+/** One card per video: the qualities (itags) of the same video id share it. */
+function groups(items) {
+  const byVideo = new Map();
+  for (const item of items) {
+    const id = item.key?.split(":")[0] ?? item.url;
+    byVideo.set(id, [...(byVideo.get(id) ?? []), item]);
+  }
+  return [...byVideo.values()];
+}
+
+function row(variants) {
+  let item = variants[0];
   const info = document.createElement("div");
   info.className = "info";
-  info.append(
-    line("title", item.tabTitle || name),
-    line("meta", name),
-    line("meta", `${type} · ${detail}`),
-  );
-
   const button = document.createElement("button");
+  const copy = document.createElement("button");
+  const kind = document.createElement("div");
+  kind.className = "kind";
+
+  function show() {
+    const page = item.kind === "page";
+    const name = page ? item.tabTitle : fileName(item.url);
+    const type = item.kind === "hls" || item.kind === "dash" ? item.kind.toUpperCase() : item.kind;
+    // a manifest's own size says nothing about the stream's
+    const detail = page ? "via yt-dlp" : type === item.kind ? formatSize(item.size) : "stream";
+    info.replaceChildren(line("title", item.tabTitle || name), line("meta", name));
+    const badges = document.createElement("div");
+    badges.className = "badges";
+    badges.append(badge(type), badge(detail));
+    info.append(badges);
+    kind.replaceChildren(icon(page || type === "HLS" || type === "DASH" ? "stream" : item.kind === "audio" ? "audio" : "video"));
+    button.replaceChildren(icon("download"), page ? "Download via yt-dlp" : "Download");
+    button.setAttribute("aria-label", `Download ${name}`);
+    copy.setAttribute("aria-label", `Copy link to ${name}`);
+    return name;
+  }
+  show();
+
   button.type = "button";
-  button.textContent = "Download";
-  button.setAttribute("aria-label", `Download ${name}`);
+  button.className = "primary";
   button.addEventListener("click", async () => {
+    const name = item.kind === "page" ? item.tabTitle : fileName(item.url);
     button.disabled = true; // starting the app takes a moment: no double downloads
-    toast("", `Sending ${name}…`);
+    toast("", `Sending ${name}…`, "spinner");
     let reply;
     try {
       reply = await chrome.runtime.sendMessage({ type: "download", tabId: tab.id, url: item.url });
@@ -53,19 +113,55 @@ function row(item) {
       reply = { ok: false, error: error.message };
     }
     button.disabled = false;
-    if (reply?.ok) toast("ok", `${name} sent to Grabbit.`);
-    else toast("error", `Could not send ${name}: ${reply?.error}`);
+    if (reply?.ok) toast("ok", `${name} sent to Grabbit.`, "check");
+    else toast("error", `Could not send ${name}: ${reply?.error}`, "alert");
   });
 
+  copy.type = "button";
+  copy.className = "icon-btn";
+  copy.append(icon("copy"));
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(item.url);
+      toast("ok", "Link copied.", "check");
+    } catch (error) {
+      toast("error", `Could not copy the link: ${error.message}`, "alert");
+    }
+  });
+
+  const actions = document.createElement("div");
+  actions.className = "actions";
+  actions.append(button, copy);
   const li = document.createElement("li");
-  li.append(info, button);
+  li.className = item.kind === "page" ? "page" : "";
+  li.append(info, actions); // the Download button stays the first button of the card
+  li.prepend(kind);
+  if (variants.length > 1) {
+    const tabs = document.createElement("div");
+    tabs.className = "tabs";
+    tabs.setAttribute("role", "group");
+    tabs.setAttribute("aria-label", "Quality");
+    variants.forEach((variant, index) => {
+      const tabButton = document.createElement("button");
+      tabButton.type = "button";
+      tabButton.textContent = variant.itag ? `${variant.kind} ${variant.itag}` : `#${index + 1}`;
+      tabButton.setAttribute("aria-pressed", String(variant === item));
+      tabButton.addEventListener("click", () => {
+        item = variant;
+        show();
+        for (const other of tabs.children) other.setAttribute("aria-pressed", String(other === tabButton));
+      });
+      tabs.append(tabButton);
+    });
+    li.append(tabs);
+  }
   return li;
 }
 
 function render(items = []) {
   const shown = listed(items);
   document.querySelector("#empty").hidden = shown.length > 0;
-  list.replaceChildren(...shown.map(row));
+  list.replaceChildren(...groups(shown).map(row));
 }
 
 chrome.storage.session.onChanged.addListener((changes) => {

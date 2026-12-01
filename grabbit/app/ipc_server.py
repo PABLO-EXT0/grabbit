@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import socket
 from collections.abc import Callable
 from contextlib import asynccontextmanager
@@ -90,6 +91,10 @@ def _answer(service: AppService, show: Callable[[], None], line: bytes) -> dict:
 
 def _add(service: AppService, message: dict) -> int:
     url = _text(message, "url")
+    if _text(message, "kind") == "page":
+        if not shutil.which("yt-dlp"):
+            raise ValueError("No downloadable stream found on this page. Install yt-dlp to try it.")
+        return service.add_download(url, kind="ytdlp", page_url=url)
     stream = _text(message, "kind") in ("hls", "dash")
     headers = message.get("headers") or {}
     if not isinstance(headers, dict) or not all(isinstance(v, str) for v in headers.values()):

@@ -1,4 +1,4 @@
-// Floating "Download" button over each visible <video> once the tab has detected media.
+// Floating "Download" button over each visible <video> (whether or not media was detected).
 (() => {
   const buttons = new Map(); // video element -> button host
   let timer;
@@ -83,22 +83,9 @@
     }
   }
 
-  function show(count) {
-    clearInterval(timer);
-    if (count > 0) {
-      place();
-      // shortcut: polls for moved or new videos; use observers if this shows up in profiles
-      timer = setInterval(place, 500);
-    } else {
-      for (const host of buttons.values()) host.remove();
-      buttons.clear();
-    }
-  }
-
-  chrome.runtime.onMessage.addListener((message) => {
-    if (message.type === "count") show(message.count);
-  });
+  place();
+  // shortcut: polls for moved or new videos; use observers if this shows up in profiles
+  timer = setInterval(place, 500);
+  document.addEventListener("yt-navigate-finish", place); // YouTube swaps videos without a reload
   addEventListener("scroll", () => buttons.size && place(), { capture: true, passive: true });
-  // frames that load after detection ask for the count
-  chrome.runtime.sendMessage({ type: "count" }).then((reply) => show(reply?.count), () => {});
 })();

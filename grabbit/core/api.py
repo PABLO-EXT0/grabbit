@@ -99,7 +99,7 @@ class Manager:
             raise ValueError("only http and https URLs can be downloaded")
         if kind is None:
             kind = "stream" if parsed.path.lower().endswith((".m3u8", ".mpd")) else "file"
-        if kind not in ("file", "stream"):
+        if kind not in ("file", "stream", "ytdlp"):
             raise ValueError(f"unknown kind of download {kind!r}")
         if max_height is not None and max_height < 1:
             raise ValueError("the height limit must be positive")

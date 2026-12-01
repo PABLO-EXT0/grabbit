@@ -9,7 +9,7 @@ import time
 from html import escape
 
 from PySide6.QtCore import Qt, QUrl, Signal
-from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QMainWindow,
@@ -27,6 +27,7 @@ from grabbit.core.streams import output_name
 
 from .dialogs import AddDialog, SettingsDialog
 from .service import FINISHED, AppService
+from .theme import MUTED, STATUS_COLORS, WARNING
 
 NAME, SIZE, PROGRESS, SPEED, ETA, STATUS = range(6)
 HEADINGS = ("Name", "Size", "Progress", "Speed", "ETA", "Status")
@@ -240,6 +241,9 @@ class MainWindow(QMainWindow):
         for column, (text, tooltip) in values.items():
             item = self.table.item(row, column)
             item.setText(text)
+            if column == STATUS:
+                color = WARNING if job.id in self.missing else STATUS_COLORS.get(job.status, MUTED)
+                item.setForeground(QColor(color))
             # Forced rich text with escaping: server text can't smuggle in markup.
             markup = escape(tooltip)
             item.setToolTip(f"<qt>{markup.replace(chr(10), '<br>')}</qt>" if tooltip else "")

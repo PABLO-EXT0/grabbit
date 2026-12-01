@@ -98,3 +98,18 @@ test("an empty reply is an error", async () => {
   assert.equal(reply.ok, false);
   assert.ok(reply.error);
 });
+
+test("a page with nothing detected is sent as a page, without cookies", () => {
+  const message = toMessage({
+    kind: "page",
+    url: "https://user:pw@site.example/watch?v=1#t=2",
+    tabTitle: "Clip",
+    cookies: [{ name: "a", value: "1" }],
+  });
+  assert.deepEqual(message, {
+    type: "add",
+    url: "https://site.example/watch?v=1",
+    kind: "page",
+    title: "Clip",
+  });
+});

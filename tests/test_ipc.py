@@ -221,3 +221,14 @@ async def test_add_uses_the_browsers_file_name(server, service, tmp_path):
     message = add(url="http://127.0.0.1:1/get?id=3", kind="file", filename="/home/x/..My.iso")
     assert (await send(message))["ok"]
     assert service.manager.get(1).dest == str(tmp_path / "downloads" / "My.iso")
+
+
+async def test_a_page_goes_to_ytdlp_when_installed(server, service, monkeypatch):
+    message = {"type": "add", "kind": "page", "url": "http://site.test/watch?v=1"}
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    reply = await send(message)
+    assert not reply["ok"] and "No downloadable stream" in reply["error"]
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/yt-dlp")
+    assert (await send(message))["ok"]
+    job = service.manager.get(1)
+    assert (job.kind, job.url, job.page_url) == ("ytdlp", message["url"], message["url"])
