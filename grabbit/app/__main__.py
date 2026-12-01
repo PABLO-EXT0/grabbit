@@ -1,4 +1,4 @@
-"""Desktop app: python -m grabbit.app"""
+"""Desktop app: python -m grabbit.app [--background]"""
 
 import asyncio
 import signal
@@ -11,7 +11,9 @@ from PySide6.QtWidgets import QApplication
 
 from grabbit.core.api import Manager
 from grabbit.core.osutil import data_dir
+from grabbit.host.host import request
 
+from . import ipc_server
 from .service import AppService, Settings
 from .window import MainWindow
 
@@ -41,21 +43,41 @@ def dark_theme(app: QApplication) -> None:
     app.setPalette(palette)
 
 
-async def run(manager: Manager, settings: Settings, stop: asyncio.Event) -> None:
-    """Show the window and download until it is closed or `stop` is set."""
+async def run(
+    manager: Manager, settings: Settings, stop: asyncio.Event, *, background: bool = False
+) -> None:
+    """Show the window and download until it is closed or `stop` is set.
+
+    Only one instance runs: a second one asks the first to show itself (unless it was
+    started in the background) and returns. `background` starts minimized.
+    """
+    lock = ipc_server.claim()
+    if lock is None:
+        if not background:
+            with suppress(OSError, ValueError):  # the other one is just starting or quitting
+                await asyncio.to_thread(request, {"type": "show"})
+        return
     # Qt must not quit by itself: running jobs have to be put back in the queue first.
     QApplication.setQuitOnLastWindowClosed(False)
-    window = MainWindow(AppService(manager, settings))
+    service = AppService(manager, settings)
+    window = MainWindow(service)
     window.closed.connect(stop.set)
-    async with manager:
-        window.show()
-        watcher = asyncio.create_task(window.watch())
-        try:
-            await stop.wait()
-        finally:
-            watcher.cancel()
-            await asyncio.wait([watcher])
-            window.close()
+
+    def show() -> None:
+        window.showNormal()
+        window.raise_()
+        window.activateWindow()
+
+    with lock:
+        async with manager, ipc_server.serve(service, show):
+            window.showMinimized() if background else window.show()
+            watcher = asyncio.create_task(window.watch())
+            try:
+                await stop.wait()
+            finally:
+                watcher.cancel()
+                await asyncio.wait([watcher])
+                window.close()
 
 
 def main() -> int:
@@ -70,7 +92,9 @@ def main() -> int:
         with suppress(NotImplementedError):  # not available on Windows
             for signum in (signal.SIGINT, signal.SIGTERM):
                 loop.add_signal_handler(signum, stop.set)
-        loop.run_until_complete(run(Manager(), Settings(data_dir() / "gui.ini"), stop))
+        settings = Settings(data_dir() / "gui.ini")
+        background = "--background" in sys.argv[1:]
+        loop.run_until_complete(run(Manager(), settings, stop, background=background))
     return 0
 
 

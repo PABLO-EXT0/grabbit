@@ -2,9 +2,11 @@
 
 import os
 import re
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -172,3 +174,12 @@ def make_server(test_files):
 def file_server(make_server):
     """Running server; set `.drops = n` to enable flaky mode."""
     return make_server()
+
+
+@pytest.fixture(autouse=True)
+def runtime_dir(monkeypatch):
+    """No test may touch the socket of a Grabbit that is really running."""
+    # not tmp_path: unix socket paths are limited to about 100 bytes
+    with tempfile.TemporaryDirectory(prefix="grabbit-") as path:
+        monkeypatch.setenv("XDG_RUNTIME_DIR", path)
+        yield Path(path)
