@@ -1,4 +1,4 @@
-import { fileName, formatSize } from "./detect.js";
+import { fileName, formatSize, listed } from "./detect.js";
 
 const list = document.querySelector("#items");
 const status = document.querySelector("#status");
@@ -63,14 +63,15 @@ function row(item) {
 }
 
 function render(items = []) {
-  document.querySelector("#empty").hidden = items.length > 0;
-  list.replaceChildren(...items.map(row));
+  const shown = listed(items);
+  document.querySelector("#empty").hidden = shown.length > 0;
+  list.replaceChildren(...shown.map(row));
 }
 
 chrome.storage.session.onChanged.addListener((changes) => {
   // segment counts change often and are not shown: don't rebuild the buttons for them
   const change = changes[key];
-  const shown = (items = []) => JSON.stringify(items.map((i) => [i.url, i.size]));
+  const shown = (items = []) => JSON.stringify(listed(items).map((i) => [i.url, i.size]));
   if (change && shown(change.newValue) !== shown(change.oldValue)) render(change.newValue);
 });
 render((await chrome.storage.session.get(key))[key]);
