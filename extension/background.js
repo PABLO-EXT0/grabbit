@@ -1,0 +1,111 @@
+import { sendToApp } from "./bridge.js";
+import { addItem, classify, fileName, groupSegment, pickItem } from "./detect.js";
+
+const key = (tabId) => `tab:${tabId}`;
+
+async function getItems(tabId) {
+  return (await chrome.storage.session.get(key(tabId)))[key(tabId)] ?? [];
+}
+
+// Storage updates are read-modify-write, so they run one at a time, in event order.
+let queue = Promise.resolve();
+function update(tabId, change) {
+  queue = queue
+    .then(async () => {
+      const items = await getItems(tabId);
+      const next = await change(items);
+      if (next === items) return;
+      await chrome.storage.session.set({ [key(tabId)]: next });
+      await showCount(tabId, next.length);
+    })
+    .catch((error) => console.warn("[grabbit]", error));
+}
+
+// The tab may be gone by now, and not every tab has a content script.
+async function showCount(tabId, count) {
+  await chrome.action.setBadgeText({ tabId, text: count ? `${count}` : "" }).catch(() => {});
+  chrome.tabs.sendMessage(tabId, { type: "count", count }).catch(() => {});
+}
+
+async function onResponse(details) {
+  const { tabId, type } = details;
+  if (tabId < 0) return;
+  const { statusCode } = details;
+  // A new document replaces the list. Redirects, 204 and downloads leave the old page in place.
+  const navigation =
+    type === "main_frame" &&
+    statusCode !== 204 &&
+    (statusCode < 300 || statusCode >= 400) &&
+    !details.responseHeaders?.some(
+      (h) => h.name.toLowerCase() === "content-disposition" && /^\s*attachment/i.test(h.value),
+    );
+  if (navigation) update(tabId, (items) => (items.length ? [] : items));
+
+  const found = classify(details);
+  if (!found) return;
+  if (found.segment) return update(tabId, (items) => groupSegment(items, found.url));
+  update(tabId, async (items) => {
+    const tab = await chrome.tabs.get(tabId);
+    // when the media is itself the page, the tab still describes the page before it
+    const direct = type === "main_frame";
+    return addItem(items, {
+      ...found,
+      tabTitle: direct ? fileName(found.url) : (tab.title ?? ""),
+      pageUrl: direct ? found.url : (tab.url ?? ""),
+      userAgent: navigator.userAgent,
+    });
+  });
+}
+
+// "extraHeaders" is Chrome only; Firefox rejects unknown options.
+const extra = Object.values(chrome.webRequest.OnHeadersReceivedOptions ?? {});
+chrome.webRequest.onHeadersReceived.addListener(
+  (details) => {
+    onResponse(details);
+  },
+  { urls: ["http://*/*", "https://*/*"] },
+  ["responseHeaders", ...extra.filter((o) => o === "extraHeaders")],
+);
+
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  // browser pages make no web requests, so clear on their URL change
+  if (change.url && !/^https?:/i.test(change.url)) {
+    update(tabId, (items) => (items.length ? [] : items));
+  }
+  // the browser resets a tab's badge when a navigation commits
+  if (change.status) update(tabId, async (items) => (await showCount(tabId, items.length), items));
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  queue = queue.then(() => chrome.storage.session.remove(key(tabId)));
+});
+
+/** Cookies for `url` from the tab's own cookie store (incognito, Firefox container). */
+async function cookiesFor(url, tabId) {
+  const stores = await chrome.cookies.getAllCookieStores();
+  const storeId = stores.find((s) => s.tabIds.includes(tabId))?.id;
+  return chrome.cookies.getAll(storeId ? { url, storeId } : { url });
+}
+
+async function download(tabId, item) {
+  if (!item) return { ok: false, error: "This item is no longer listed." };
+  return sendToApp({ ...item, cookies: await cookiesFor(item.url, tabId) });
+}
+
+async function handle(message, sender) {
+  // only our own pages (the popup) may name a tab; content scripts act on their own
+  const ours = sender.url?.startsWith(chrome.runtime.getURL(""));
+  const tabId = ours ? message.tabId : sender.tab.id;
+  const items = await getItems(tabId);
+  if (message.type === "count") return { count: items.length };
+  if (message.type === "download") {
+    return download(tabId, items.find((i) => i.url === message.url));
+  }
+  if (message.type === "downloadVideo") return download(tabId, pickItem(items, message.src));
+  return { ok: false, error: "Unknown request." };
+}
+
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  handle(message, sender).then(reply, (error) => reply({ ok: false, error: error.message }));
+  return true; // reply comes later
+});
