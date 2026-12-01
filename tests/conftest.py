@@ -3,6 +3,7 @@
 import os
 import re
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -16,7 +17,21 @@ class FileServer(ThreadingHTTPServer):
         self.files = files
         # Flaky mode: this many GET responses are cut off halfway through the body.
         self.drops = 0
-        self.requests: list[tuple[str, str, dict[str, str]]] = []  # (method, path, headers)
+        self.errors = 0  # this many GET responses are a 503
+        self.ranges = True  # False: Range is ignored and Accept-Ranges is not sent
+        self.advertise_ranges = False  # claim Accept-Ranges even when ranges is False
+        self.head = True  # False: HEAD gets a 405
+        self.delay = 0.0  # seconds slept between 64 KiB chunks
+        self.etag: str | None = '"v1"'
+        self.last_modified: str | None = "Mon, 01 Jan 2024 00:00:00 GMT"
+        self.redirects: dict[str, str] = {}  # name -> Location
+        self.dispositions: dict[str, str] = {}  # name -> Content-Disposition
+        self.encodings: dict[str, str] = {}  # name -> Content-Encoding of the stored bytes
+        self.active = 0  # GET bodies being sent right now
+        self.peak = 0
+        self.requests: list[
+            tuple[str, str, dict[str, str]]
+        ] = []  # (method, path, lowercased headers)
         self.lock = threading.Lock()
 
     def url(self, name: str) -> str:
@@ -40,8 +55,23 @@ class _Handler(BaseHTTPRequestHandler):
         self._serve(body=True)
 
     def _serve(self, body: bool):
-        self.server.requests.append((self.command, self.path, dict(self.headers)))
-        data = self.server.files.get(self.path.lstrip("/"))
+        headers = {key.lower(): value for key, value in self.headers.items()}
+        self.server.requests.append((self.command, self.path, headers))
+        name = self.path.lstrip("/").partition("?")[0]
+        if name in self.server.redirects:
+            self._empty(302, {"Location": self.server.redirects[name]})
+            return
+        if not body and not self.server.head:
+            self._empty(405, {})
+            return
+        with self.server.lock:
+            error = body and self.server.errors > 0
+            if error:
+                self.server.errors -= 1
+        if error:
+            self._empty(503, {})
+            return
+        data = self.server.files.get(name)
         if data is None:
             self.send_error(404)
             return
@@ -49,7 +79,10 @@ class _Handler(BaseHTTPRequestHandler):
         start, end, status = 0, size - 1, 200
         # Single ranges only; anything else is ignored and gets a 200, as HTTP allows.
         match = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
-        if match and any(match.groups()):
+        if_range = self.headers.get("If-Range")
+        if if_range and if_range not in (self.server.etag, self.server.last_modified):
+            match = None
+        if self.server.ranges and match and any(match.groups()):
             first, last = match.groups()
             if not first:  # suffix range: the last N bytes
                 start = max(size - int(last), 0)
@@ -68,7 +101,16 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Content-Length", str(end - start + 1))
-        self.send_header("Accept-Ranges", "bytes")
+        if self.server.ranges or self.server.advertise_ranges:
+            self.send_header("Accept-Ranges", "bytes")
+        if self.server.etag:
+            self.send_header("ETag", self.server.etag)
+        if self.server.last_modified:
+            self.send_header("Last-Modified", self.server.last_modified)
+        if name in self.server.dispositions:
+            self.send_header("Content-Disposition", self.server.dispositions[name])
+        if name in self.server.encodings:
+            self.send_header("Content-Encoding", self.server.encodings[name])
         if status == 206:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         self.end_headers()
@@ -83,7 +125,23 @@ class _Handler(BaseHTTPRequestHandler):
         if drop:
             payload = payload[: len(payload) // 2]
             self.close_connection = True
-        self.wfile.write(payload)
+        with self.server.lock:
+            self.server.active += 1
+            self.server.peak = max(self.server.peak, self.server.active)
+        try:
+            for offset in range(0, len(payload), 65536):
+                time.sleep(self.server.delay)
+                self.wfile.write(payload[offset : offset + 65536])
+        finally:
+            with self.server.lock:
+                self.server.active -= 1
+
+    def _empty(self, status: int, headers: dict[str, str]):
+        self.send_response(status)
+        for key, value in headers.items():
+            self.send_header(key, value)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
 
 @pytest.fixture(scope="session")
@@ -92,12 +150,25 @@ def test_files() -> dict[str, bytes]:
 
 
 @pytest.fixture
-def file_server(test_files):
+def make_server(test_files):
+    """Factory for running servers; each call is a separate origin."""
+    running = []
+
+    def make(files: dict[str, bytes] | None = None) -> FileServer:
+        server = FileServer(dict(test_files if files is None else files))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        running.append((server, thread))
+        return server
+
+    yield make
+    for server, thread in running:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+@pytest.fixture
+def file_server(make_server):
     """Running server; set `.drops = n` to enable flaky mode."""
-    server = FileServer(test_files)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    yield server
-    server.shutdown()
-    server.server_close()
-    thread.join()
+    return make_server()

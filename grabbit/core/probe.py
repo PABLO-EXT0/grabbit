@@ -1,0 +1,158 @@
+"""Find out what a URL points at: size, Range support, file name, validators."""
+
+import re
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from urllib.parse import unquote
+
+import httpx
+
+SECRET_HEADERS = {"cookie", "authorization", "proxy-authorization"}
+MAX_REDIRECTS = 10
+MAX_NAME_BYTES = 200  # leaves room under the usual 255 for " (n)" and ".part"
+
+
+class FetchError(Exception):
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
+
+    @property
+    def retryable(self) -> bool:
+        return self.status is not None and (self.status in (408, 429) or self.status >= 500)
+
+
+@dataclass
+class Info:
+    url: str  # after redirects
+    headers: dict[str, str]  # the custom headers that may be sent to `url`
+    size: int | None
+    accept_ranges: bool
+    filename: str
+    content_type: str | None
+    etag: str | None
+    last_modified: str | None
+
+
+@asynccontextmanager
+async def fetch(
+    client: httpx.AsyncClient,
+    method: str,
+    url: str,
+    headers: dict[str, str],
+    extra: dict[str, str] | None = None,
+):
+    """Streamed request yielding (response, custom headers sent on the last hop).
+
+    Redirects are followed here so Cookie and Authorization stay with the origin they
+    were captured for (httpx would drop Cookie even on a same-origin redirect).
+    """
+    origin = current = httpx.URL(url)
+    for _ in range(MAX_REDIRECTS + 1):
+        sent = headers
+        if not _may_share_secrets(origin, current):
+            sent = {k: v for k, v in headers.items() if k.lower() not in SECRET_HEADERS}
+        request = client.build_request(
+            method, current, headers={**sent, "Accept-Encoding": "identity", **(extra or {})}
+        )
+        response = await client.send(request, stream=True)
+        if not response.has_redirect_location:
+            try:
+                yield response, sent
+            finally:
+                await response.aclose()
+            return
+        await response.aclose()
+        current = current.join(response.headers["Location"])
+        if current.scheme not in ("http", "https"):
+            raise FetchError(f"redirect to unsupported scheme {current.scheme!r}")
+    raise FetchError("too many redirects")
+
+
+def _may_share_secrets(origin: httpx.URL, target: httpx.URL) -> bool:
+    if origin.host != target.host:
+        return False
+    same = (origin.scheme, origin.port) == (target.scheme, target.port)
+    upgrade = (origin.scheme, target.scheme) == ("http", "https") and (
+        origin.port is None and target.port is None
+    )
+    return same or upgrade
+
+
+def check_status(response: httpx.Response) -> None:
+    if not response.is_success:
+        status = response.status_code
+        raise FetchError(f"HTTP {status} {response.reason_phrase}", status)
+
+
+async def probe(client: httpx.AsyncClient, url: str, headers: dict[str, str]) -> Info:
+    """HEAD, falling back to a one-byte ranged GET when HEAD fails or says too little."""
+    async with fetch(client, "HEAD", url, headers) as (response, sent):
+        if response.status_code == 200:
+            info = _info(response, sent, _length(response), _accepts_bytes(response))
+            if info.size is not None and info.accept_ranges:
+                return info
+    async with fetch(client, "GET", url, headers, {"Range": "bytes=0-0"}) as (response, sent):
+        total = re.search(r"/(\d+)$", response.headers.get("Content-Range", ""))
+        if response.status_code == 206:
+            return _info(response, sent, int(total[1]) if total else None, True)
+        if response.status_code == 416 and total and int(total[1]) == 0:
+            return _info(response, sent, 0, False)
+        check_status(response)
+        return _info(response, sent, _length(response), False)
+
+
+def _info(response: httpx.Response, sent: dict, size: int | None, ranges: bool) -> Info:
+    # A compressed body can't be split or size-checked: stream it whole and let httpx decode.
+    if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+        size, ranges = None, False
+    url = str(response.url)
+    return Info(
+        url=url,
+        headers=sent,
+        size=size,
+        accept_ranges=ranges,
+        filename=filename_from(response.headers.get("Content-Disposition"), url),
+        content_type=response.headers.get("Content-Type"),
+        etag=response.headers.get("ETag"),
+        last_modified=response.headers.get("Last-Modified"),
+    )
+
+
+def _length(response: httpx.Response) -> int | None:
+    value = response.headers.get("Content-Length", "")
+    return int(value) if value.isdigit() else None
+
+
+def _accepts_bytes(response: httpx.Response) -> bool:
+    return response.headers.get("Accept-Ranges", "").lower() == "bytes"
+
+
+def filename_from(disposition: str | None, url: str) -> str:
+    """Safe file name from Content-Disposition, else from the URL path."""
+    candidates = []
+    if disposition:
+        if match := re.search(r"filename\*\s*=\s*([\w-]*)'[^']*'([^;]+)", disposition, re.I):
+            try:
+                candidates.append(unquote(match[2].strip(), match[1] or "utf-8"))
+            except LookupError:  # unknown charset
+                pass
+        pattern = r'(?<![\w*])filename\s*=\s*(?:"((?:\\.|[^"\\])*)"|([^;]+))'
+        if match := re.search(pattern, disposition, re.I):
+            quoted = match[1]
+            candidates.append(re.sub(r"\\(.)", r"\1", quoted) if quoted is not None else match[2])
+    candidates.append(httpx.URL(url).path)
+    return next(filter(None, map(_safe_name, candidates)), "download")
+
+
+def _safe_name(name: str) -> str:
+    """Last path component without control characters or leading dots. May be empty."""
+    name = re.split(r"[/\\]", name)[-1]
+    name = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", name).strip().lstrip(".").strip()
+    if len(name.encode(errors="replace")) <= MAX_NAME_BYTES:
+        return name
+    stem, dot, suffix = name.rpartition(".")
+    if not dot or len(suffix.encode()) > 16:
+        stem, dot, suffix = name, "", ""
+    room = MAX_NAME_BYTES - len((dot + suffix).encode())
+    return stem.encode()[:room].decode(errors="ignore") + dot + suffix
