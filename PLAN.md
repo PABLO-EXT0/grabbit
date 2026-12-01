@@ -29,9 +29,10 @@
 ## Definition of done (whole project)
 Ticked only where there is evidence (phase 6, branch `phase-6`; see `handoff/FINAL.md`).
 
-- [ ] Play a video on a normal site → extension shows it → click → appears in the app → downloads → playable file on disk.
-  - Passes in headless Firefox 161 against a local page (`uv run python -m tests.firefox_e2e`).
-    No real website and no visible desktop tried.
+- [x] Play a video on a normal site → extension shows it → click → appears in the app → downloads → playable file on disk.
+  - Passed on the visible desktop, Firefox 161, installed build, public w3.org video page
+    (`handoff/desktop-test.md`). Clicks were driven by WebDriver/script. Also
+    `uv run python -m tests.firefox_e2e`.
 - [x] HLS and DASH (non-DRM) end up as a single playable mp4.
   - `tests/test_streams.py` (ffprobe and full decode), `scripts/e2e.sh`, `tests.firefox_e2e`.
 - [x] Pause/resume survives app restart.
