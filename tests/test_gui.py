@@ -407,3 +407,55 @@ def test_name_is_sanitized_and_read_only(qapp, tmp_path, settings):
     item = window.table.item(0, columns.NAME)
     assert window.table.editTriggers() == QAbstractItemView.EditTrigger.NoEditTriggers
     assert "‮" not in item.text()
+
+
+async def test_missing_file_is_marked_and_cleared(window, service, file_server, tmp_path):
+    job_id = service.add_download(file_server.url("1mb.bin"))
+    await until(lambda: service.manager.get(job_id).status == "done")
+    path = service.manager.get(job_id).path
+    moved = path.rename(tmp_path / "away.bin")
+    await window.check_files()
+    assert text(window, columns.STATUS) == "done: file missing"
+    window.table.selectRow(0)
+    assert window.redownload_action.isEnabled() and not window.file_action.isEnabled()
+    moved.rename(path)
+    await window.check_files()
+    assert text(window, columns.STATUS) == "done"
+    assert not window.redownload_action.isEnabled()
+
+
+async def test_redownload_action_restores_a_missing_file(window, service, file_server):
+    job_id = service.add_download(file_server.url("1mb.bin"))
+    await until(lambda: service.manager.get(job_id).status == "done")
+    service.manager.get(job_id).path.unlink()
+    await window.check_files()
+    window.table.selectRow(0)
+    window.redownload_action.trigger()
+    await until(lambda: (j := service.manager.get(job_id)).status == "done" and j.path.exists())
+    await window.check_files()
+    assert window.missing == set()
+
+
+async def test_duplicate_url_asks_and_can_download_anyway(window, service, file_server):
+    url = file_server.url("1mb.bin")
+    service.add_download(url)
+    window.add_action.trigger()
+    dialog = window.findChild(AddDialog)
+    dialog.url.setText(url)
+    dialog.accept()
+    assert len(service.jobs()) == 1 and dialog.isVisible()
+    dialog.duplicate_box.button(QMessageBox.StandardButton.Apply).click()
+    assert len(service.jobs()) == 2
+
+
+async def test_duplicate_url_open_existing_selects_the_row(window, service, file_server):
+    url = file_server.url("1mb.bin")
+    service.add_download(url)
+    window.refresh()
+    window.add_action.trigger()
+    dialog = window.findChild(AddDialog)
+    dialog.url.setText(url)
+    dialog.accept()
+    dialog.duplicate_box.button(QMessageBox.StandardButton.Open).click()
+    assert len(service.jobs()) == 1
+    assert window._selected() == [service.jobs()[0].id]

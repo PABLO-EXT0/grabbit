@@ -1,0 +1,74 @@
+import os
+
+import pytest
+
+from grabbit.core.api import Manager
+from tests.helpers import until
+
+
+@pytest.fixture
+async def manager(tmp_path):
+    async with Manager(tmp_path / "jobs.db", backoff=0.01, interval=0.05) as manager:
+        yield manager
+
+
+async def test_finished_job_with_deleted_file_is_kept_and_recovers(manager, file_server, tmp_path):
+    job_id = manager.add(file_server.url("1mb.bin"), None, tmp_path, segments=2)
+    await until(lambda: manager.get(job_id).status == "done")
+    path = manager.get(job_id).path
+    assert await manager.check_files() == set()
+    moved = path.rename(tmp_path / "moved.bin")
+    assert await manager.check_files() == {job_id}
+    assert manager.get(job_id).status == "done"  # never deleted automatically
+    moved.rename(path)
+    assert await manager.check_files() == set()
+
+
+async def test_redownload_fetches_a_missing_file_again(manager, file_server, tmp_path):
+    job_id = manager.add(file_server.url("1mb.bin"), None, tmp_path)
+    await until(lambda: manager.get(job_id).status == "done")
+    os.unlink(manager.get(job_id).path)
+    manager.redownload(job_id)
+    await until(lambda: manager.get(job_id).status == "done")
+    assert manager.get(job_id).path.stat().st_size == len(file_server.files["1mb.bin"])
+    assert await manager.check_files() == set()
+
+
+async def test_file_deleted_while_downloading_stops_the_job(manager, file_server, tmp_path):
+    file_server.delay = 0.05
+    job_id = manager.add(file_server.url("50mb.bin"), None, tmp_path, segments=4)
+    await until(lambda: manager.get(job_id).downloaded > 0)
+    os.unlink(str(manager.get(job_id).path) + ".part")
+    await manager.check_files()
+    await until(lambda: not manager.active())
+    job = manager.get(job_id)
+    assert (job.status, job.error) == ("cancelled", "file deleted")
+    assert not list(tmp_path.glob("*.part"))
+    assert manager._db.segments(job_id) == []
+
+
+async def test_paused_job_with_deleted_part_is_cancelled_and_resume_is_refused(
+    manager, file_server, tmp_path
+):
+    file_server.delay = 0.05
+    job_id = manager.add(file_server.url("50mb.bin"), None, tmp_path)
+    await until(lambda: manager.get(job_id).downloaded > 0)
+    await manager.pause(job_id)
+    os.unlink(str(manager.get(job_id).path) + ".part")
+    await manager.check_files()
+    assert manager.get(job_id).status == "cancelled"
+    assert manager.get(job_id).error == "file deleted"
+    try:
+        manager.resume(job_id)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("a cancelled job cannot be resumed")
+
+
+async def test_find_duplicates_ignores_cancelled_jobs(manager, file_server, tmp_path):
+    url = file_server.url("1mb.bin")
+    first = manager.add(url, None, tmp_path)
+    assert [j.id for j in manager.find_duplicates(url)] == [first]
+    await until(lambda: manager.get(first).status == "done")
+    assert manager.find_duplicates(file_server.url("other")) == []
