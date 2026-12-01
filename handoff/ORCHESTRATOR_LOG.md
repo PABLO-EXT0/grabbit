@@ -6,4 +6,4 @@ old one. If the orchestrator's context grows long, compact or hand over to a new
 | Phase | Status | Commit | Notes |
 |-------|--------|--------|-------|
 | 0 | merged, tagged `phase-0-done` | f63e548 | see `phase-0.md` |
-| 1 | running (session `grabbit-phase-1-core-dow`) | | |
+| 1 | not started: repository needs to be trusted in Claude Desktop | | |
