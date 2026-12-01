@@ -9,7 +9,8 @@ a page and sends it to the app with one click.
 - HLS and DASH streams saved as a single mp4 (needs `ffmpeg`). If a stream fails and `yt-dlp`
   is installed, you can try it on the page instead.
 - Firefox, Chrome, Chromium and Brave extension: a list of detected media in the toolbar popup
-  and a Download button over videos.
+  and a Download button over every visible video. If nothing was detected for a video
+  (e.g. a custom player), the button hands the page to `yt-dlp` when it is installed.
 - Optional "Take over browser downloads of 10 MB and more".
 - Tray icon, notifications, Open file / Open folder, optional subfolders by file type.
 

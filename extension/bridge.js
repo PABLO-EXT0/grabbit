@@ -23,6 +23,13 @@ function pageAddress(pageUrl) {
 
 /** The native host's "add" message for a detected item with its `cookies`. */
 export function toMessage(item) {
+  if (item.kind === "page") {
+    // nothing was detected: the app tries the page with yt-dlp, which gets no cookies
+    const url = pageAddress(item.url);
+    return Object.fromEntries(
+      Object.entries({ type: "add", url, kind: "page", title: item.tabTitle }).filter(([, v]) => v),
+    );
+  }
   const stream = item.kind === "hls" || item.kind === "dash";
   const message = {
     type: "add",

@@ -141,7 +141,13 @@ async function handle(message, sender) {
   if (message.type === "download") {
     return download(tabId, items.find((i) => i.url === message.url));
   }
-  if (message.type === "downloadVideo") return download(tabId, pickItem(items, message.src));
+  if (message.type === "downloadVideo") {
+    const item = pickItem(items, message.src);
+    if (item) return download(tabId, item);
+    // no stream seen (blob:/MSE player): let the app try the page itself
+    const { url, title } = sender.tab;
+    return sendToApp({ kind: "page", url, tabTitle: title });
+  }
   return { ok: false, error: "Unknown request." };
 }
 
