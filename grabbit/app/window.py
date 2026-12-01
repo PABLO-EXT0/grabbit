@@ -18,9 +18,10 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
 )
 
-from grabbit.core.__main__ import human, percent, printable
+from grabbit.core.__main__ import human, percent, printable, size_text
 from grabbit.core.api import Event, Job
 from grabbit.core.probe import filename_from
+from grabbit.core.streams import output_name
 
 from .dialogs import AddDialog, SettingsDialog
 from .service import FINISHED, AppService
@@ -45,6 +46,7 @@ class MainWindow(QMainWindow):
         self.service = service
         self.events: dict[int, Event] = {}  # latest per job, for speed and ETA
         self.statuses: dict[int, str] = {}
+        self.ytdlp_ids: set[int] = set()  # failed jobs yt-dlp can be offered for
         self._tasks: set[asyncio.Task] = set()
         self.setWindowTitle("Grabbit")
         self.resize(960, 480)
@@ -82,6 +84,7 @@ class MainWindow(QMainWindow):
         self.resume_action = action("Resume", "Ctrl+R", self._resume)
         self.cancel_action = action("Cancel", "Ctrl+K", self._cancel)
         self.remove_action = action("Remove", "Del", self._remove)
+        self.ytdlp_action = action("Use yt-dlp", "Ctrl+Y", self._use_ytdlp)
         self.folder_action = action("Open folder", "Ctrl+O", self._open_folder)
         toolbar.addSeparator()
         self.settings_action = action("Settings", "Ctrl+,", self._settings)
@@ -131,6 +134,7 @@ class MainWindow(QMainWindow):
     def refresh(self) -> None:
         jobs = self.service.jobs()
         self.statuses = {job.id: job.status for job in jobs}
+        self.ytdlp_ids = {job.id for job in jobs if self.service.manager.can_use_ytdlp(job)}
         for row in reversed(range(self.table.rowCount())):
             if self._id(row) not in self.statuses:
                 self.table.removeRow(row)
@@ -160,12 +164,15 @@ class MainWindow(QMainWindow):
         downloaded = live.downloaded if live else job.downloaded
         name = printable(_name(job))
         status = printable(f"{job.status}: {job.error}" if job.error else job.status)
+        hint = status
+        if job.id in self.ytdlp_ids:
+            hint += "\nSelect it and press “Use yt-dlp” to try the web page instead."
         values = {
             NAME: (name, f"{name}\n{printable(job.url)}"),
-            SIZE: (human(job.size), ""),
+            SIZE: (size_text(job), ""),
             SPEED: (f"{human(live.speed)}/s" if live and live.speed > 0 else "", ""),
             ETA: (_duration(live.eta) if live and live.eta is not None else "", ""),
-            STATUS: (status, status),
+            STATUS: (status, hint),
         }
         for column, (text, tooltip) in values.items():
             item = self.table.item(row, column)
@@ -178,7 +185,12 @@ class MainWindow(QMainWindow):
         # A 0..0 range is Qt's "busy" bar: running with an unknown size.
         bar.setRange(0, 0 if ratio is None and job.status == "running" else STEPS)
         bar.setValue(int(STEPS * min(ratio or 0, 1)))
-        bar.setFormat("?" if ratio is None else "%p%")
+        if ratio is None:
+            bar.setFormat("?")
+        elif job.kind == "stream" and job.size:
+            bar.setFormat(f"{downloaded}/{job.size} segments")
+        else:
+            bar.setFormat("%p%")
 
     # --- actions
 
@@ -196,6 +208,7 @@ class MainWindow(QMainWindow):
         self.cancel_action.setEnabled(bool(self._selected(CANCELLABLE)))
         self.remove_action.setEnabled(bool(selected))
         self.folder_action.setEnabled(len(selected) == 1)
+        self.ytdlp_action.setEnabled(bool(self.ytdlp_ids.intersection(selected)))
 
     def _add(self) -> None:
         self._open(AddDialog)
@@ -214,6 +227,10 @@ class MainWindow(QMainWindow):
 
     def _resume(self) -> None:
         self._start(self.service.manager.resume, self._selected(RESUMABLE))
+
+    def _use_ytdlp(self) -> None:
+        ids = [i for i in self._selected() if i in self.ytdlp_ids]
+        self._start(self.service.manager.use_ytdlp, ids)
 
     def _cancel(self) -> None:
         self._confirm_loss(
@@ -281,7 +298,7 @@ def _name(job: Job) -> str:
     if job.path:
         return job.path.name
     if job.dest.endswith(os.sep) or os.path.isdir(job.dest):
-        return filename_from(None, job.url)
+        return filename_from(None, job.url) if job.kind == "file" else output_name(job.url)
     return os.path.basename(job.dest)
 
 

@@ -19,6 +19,7 @@ def parse(argv):
     add.add_argument("-o", "--output", default=".", help="directory or file name (default: .)")
     add.add_argument("-H", "--header", action="append", default=[], metavar="'Name: value'")
     add.add_argument("-s", "--segments", type=int, default=DEFAULT_SEGMENTS)
+    add.add_argument("--max-height", type=int, help="for streams: the largest picture to fetch")
     commands.add_parser("list", help="show all jobs")
     for name, text in (
         ("pause", "pause a job"),
@@ -55,7 +56,10 @@ def line(event: Event, name: str) -> str:
     filled = int(BAR * (ratio or 0))
     shown = "  ?%" if ratio is None else f"{int(ratio * 100):>3}%"
     text = f"#{event.job_id} [{'#' * filled}{'-' * (BAR - filled)}] {shown} "
-    text += f"{human(event.downloaded)}/{human(event.size)} "
+    if event.kind == "stream":
+        text += f"{event.downloaded}/{event.size or '?'} segments "
+    else:
+        text += f"{human(event.downloaded)}/{human(event.size)} "
     if event.status == "running":
         eta = "" if event.eta is None else f" ETA {int(event.eta) // 60}:{int(event.eta) % 60:02}"
         text += f"{human(event.speed)}/s{eta}"
@@ -112,11 +116,17 @@ async def run(manager: Manager, events: asyncio.Queue, target: int) -> None:
             raise
 
 
+def size_text(job) -> str:
+    if job.kind != "stream":
+        return human(job.size)
+    return f"{job.size} segments" if job.size else "?"
+
+
 def show_list(manager: Manager) -> None:
     for job in manager.list():
         ratio = percent(job.downloaded, job.size, job.status)
         shown = "?" if ratio is None else f"{int(ratio * 100)}%"
-        row = f"{job.id:>4}  {job.status:<9} {shown:>4}  {human(job.size):>11}  "
+        row = f"{job.id:>4}  {job.status:<9} {shown:>4}  {size_text(job):>13}  "
         row += job.path.name if job.path else job.url
         if job.error:
             row += f"  ({job.error})"
@@ -144,7 +154,9 @@ async def command(args) -> int:
             if not colon:
                 raise ValueError("headers look like 'Name: value'")
             headers[name.strip()] = value.strip()
-        job_id = manager.add(args.url, headers, args.output, segments=args.segments)
+        job_id = manager.add(
+            args.url, headers, args.output, segments=args.segments, max_height=args.max_height
+        )
     else:
         job_id = args.id
         manager.resume(job_id)

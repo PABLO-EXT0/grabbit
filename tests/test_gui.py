@@ -3,6 +3,7 @@
 import asyncio
 import gc
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -31,6 +32,7 @@ from grabbit.app.dialogs import AddDialog, SettingsDialog
 from grabbit.app.service import AppService, Settings
 from grabbit.app.window import MainWindow
 from grabbit.core.api import Manager
+from grabbit.core.streams import DRM_MESSAGE
 from tests.helpers import sha256, until
 
 
@@ -74,6 +76,57 @@ def bar(window, row=0):
 
 def status_is(window, status):
     return window.table.rowCount() == 1 and text(window, columns.STATUS) == status
+
+
+# --- streams
+
+
+@pytest.fixture
+def idle(tmp_path, settings):
+    """A window over a manager that runs nothing, to show jobs in a chosen state."""
+    service = AppService(Manager(tmp_path / "idle.db"), settings)
+    window = MainWindow(service)
+    yield window
+    window.close()
+
+
+def stored(window, **fields):
+    manager = window.service.manager
+    job_id = manager.add("http://127.0.0.1:1/v/show.m3u8", page_url="http://127.0.0.1:1/p")
+    manager._db.update(job_id, **fields)
+    window.refresh()
+    window.table.selectRow(0)
+
+
+def test_a_stream_shows_segments(idle):
+    stored(idle, status="paused", size=8, downloaded=2)
+    assert text(idle, columns.NAME) == "show.mp4"
+    assert text(idle, columns.SIZE) == "8 segments"
+    assert bar(idle).text() == "2/8 segments"
+    assert bar(idle).value() == bar(idle).maximum() // 4
+
+
+def test_a_stream_not_yet_planned_has_unknown_progress(idle):
+    stored(idle, status="queued")
+    assert (text(idle, columns.SIZE), bar(idle).text()) == ("?", "?")
+
+
+async def test_ytdlp_is_offered_for_a_failed_stream(idle, monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name, *a: f"/bin/{name}")
+    stored(idle, status="failed", error="Could not read the stream manifest")
+    assert idle.ytdlp_action.isEnabled()
+    assert "yt-dlp" in idle.table.item(0, columns.STATUS).toolTip()
+    idle.ytdlp_action.trigger()
+    await until(lambda: idle.service.manager.get(1).kind == "ytdlp")
+    assert idle.service.manager.get(1).status == "queued"
+    assert not idle.ytdlp_action.isEnabled()
+
+
+def test_ytdlp_is_not_offered_for_drm(idle, monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name, *a: f"/bin/{name}")
+    stored(idle, status="failed", error=DRM_MESSAGE)
+    assert not idle.ytdlp_action.isEnabled()
+    assert "yt-dlp" not in idle.table.item(0, columns.STATUS).toolTip()
 
 
 # --- service
