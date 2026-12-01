@@ -5,6 +5,11 @@ const status = document.querySelector("#status");
 const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 const key = `tab:${tab.id}`;
 
+function toast(className, text) {
+  status.className = className;
+  status.textContent = text;
+}
+
 function line(className, text) {
   const div = document.createElement("div");
   div.className = className;
@@ -30,16 +35,17 @@ function row(item) {
   button.textContent = "Download";
   button.setAttribute("aria-label", `Download ${name}`);
   button.addEventListener("click", async () => {
-    const reply = await chrome.runtime.sendMessage({
-      type: "download",
-      tabId: tab.id,
-      url: item.url,
-    });
-    status.textContent = !reply.ok
-      ? `Could not send ${name}: ${reply.error}`
-      : reply.stub
-        ? `${name} logged. Sending to the app is not connected yet.`
-        : `${name} sent to Grabbit.`;
+    button.disabled = true; // starting the app takes a moment: no double downloads
+    toast("", `Sending ${name}…`);
+    let reply;
+    try {
+      reply = await chrome.runtime.sendMessage({ type: "download", tabId: tab.id, url: item.url });
+    } catch (error) {
+      reply = { ok: false, error: error.message };
+    }
+    button.disabled = false;
+    if (reply?.ok) toast("ok", `${name} sent to Grabbit.`);
+    else toast("error", `Could not send ${name}: ${reply?.error}`);
   });
 
   const li = document.createElement("li");
