@@ -32,7 +32,7 @@ fi
 for id; do
   [[ $id =~ ^[a-p]{32}$ ]] || die "not a Chrome extension ID (32 letters a-p): $id"
 done
-firefox_id=grabbit@grabbit.local
+firefox_id=grabbit-6e104b886eaf@grabbit.local
 
 wrapper=${XDG_DATA_HOME:-$HOME/.local/share}/grabbit/grabbit-host
 mkdir -p "$(dirname -- "$wrapper")"
