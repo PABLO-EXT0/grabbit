@@ -56,7 +56,7 @@ Run `scripts/install_host.sh` again if you move the folder.
 The extension folder is `~/.local/share/grabbit/extension` after a packaged install (under
 `$XDG_DATA_HOME` if you set it), or `extension/` in the checkout.
 
-**Firefox** (128 or newer):
+**Firefox** (140 or newer):
 
 1. Open `about:debugging#/runtime/this-firefox`.
 2. Click **Load Temporary Add-on…** and choose `manifest.json` in the extension folder.
