@@ -183,7 +183,7 @@ def check(m: Marionette, home: Path, server: FileServer) -> None:
         const widget = document.getElementById(args[0]);
         (widget.querySelector(".unified-extensions-item-action-button") ?? widget).click();
         """,
-        "grabbit_grabbit_local-browser-action",
+        "grabbit-6e104b886eaf_grabbit_local-browser-action",
     )
     m("Marionette:SetContext", value="content")
     shown = m.script(
