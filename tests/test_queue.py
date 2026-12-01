@@ -129,6 +129,23 @@ async def test_close_leaves_jobs_queued_for_next_start(tmp_path, file_server):
         assert manager.get(job_id).status == "done"
 
 
+async def test_a_paused_job_survives_a_restart_and_resumes(tmp_path, file_server, test_files):
+    file_server.delay = 0.02
+    db = tmp_path / "jobs.db"
+    async with Manager(db, interval=0.05) as manager:
+        job_id = manager.add(file_server.url("50mb.bin"), None, tmp_path)
+        await until(lambda: manager.get(job_id).downloaded > 0)
+        await manager.pause(job_id)
+    file_server.delay = 0
+    async with Manager(db) as manager:
+        job = manager.get(job_id)
+        assert job.status == "paused" and 0 < job.downloaded < job.size
+        manager.resume(job_id)
+        await drain(manager)
+        assert manager.get(job_id).status == "done"
+    assert (tmp_path / "50mb.bin").read_bytes() == test_files["50mb.bin"]
+
+
 async def test_progress_events(manager, file_server, tmp_path):
     events = manager.subscribe()
     file_server.delay = 0.01
