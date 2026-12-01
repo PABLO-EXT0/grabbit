@@ -137,6 +137,19 @@ class Manager:
         """
         await self._queue.remove(job_id)
 
+    def redownload(self, job_id: int) -> None:
+        """Queue a finished job again from scratch. Raises ValueError unless it is done."""
+        self._queue.redownload(job_id)
+
+    async def check_files(self) -> set[int]:
+        """Cancel unfinished jobs whose .part file was deleted; return finished jobs whose
+        file is missing. Call it every few seconds."""
+        return await self._queue.check_files()
+
+    def find_duplicates(self, url: str) -> list[Job]:
+        """Jobs for exactly this URL, except cancelled ones."""
+        return [j for j in self._db.list() if j.url == url and j.status != "cancelled"]
+
     def can_use_ytdlp(self, job: Job) -> bool:
         """Whether to offer yt-dlp: a stream that failed (not for DRM) and its page is known."""
         return usable(job)

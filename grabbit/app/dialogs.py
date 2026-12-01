@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
@@ -89,6 +90,9 @@ class AddDialog(_Form):
         self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Add download")
 
     def accept(self) -> None:
+        self._submit(check_duplicates=True)
+
+    def _submit(self, check_duplicates: bool = False) -> None:
         headers = {}
         for line in self.headers.toPlainText().splitlines():
             if not line.strip():
@@ -98,6 +102,10 @@ class AddDialog(_Form):
                 self.error.setText("Write each header as 'Name: value'.")
                 return
             headers[name.strip()] = value.strip()
+        url = self.url.text().strip()
+        if check_duplicates and (same := self.service.manager.find_duplicates(url)):
+            self._ask_duplicate(same[0])
+            return
         try:
             self.service.add_download(
                 self.url.text().strip(),
@@ -110,6 +118,32 @@ class AddDialog(_Form):
             self.error.setText(f"Could not add the download: {error}")
             return
         super().accept()
+
+    def _ask_duplicate(self, job) -> None:
+        Button = QMessageBox.StandardButton
+        box = QMessageBox(
+            QMessageBox.Icon.Question,
+            "Grabbit",
+            f"This URL is already in the list ({job.status}).",
+            Button.Open | Button.Apply | Button.Cancel,
+            self,
+        )
+        box.button(Button.Open).setText("Open existing")
+        box.button(Button.Apply).setText("Download anyway")
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        box.button(Button.Open).clicked.connect(self._open_existing)
+        box.button(Button.Apply).clicked.connect(self._download_anyway)
+        self._duplicate = job.id
+        self.duplicate_box = box
+        box.open()
+
+    def _open_existing(self) -> None:
+        if hasattr(self.parent(), "select_job"):
+            self.parent().select_job(self._duplicate)
+        self.reject()
+
+    def _download_anyway(self) -> None:
+        self._submit()
 
 
 class SettingsDialog(_Form):

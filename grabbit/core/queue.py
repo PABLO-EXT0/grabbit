@@ -29,6 +29,7 @@ from .streams.ytdlp import download_ytdlp, usable
 DEFAULT_MAX_JOBS = 3
 POLL = 0.25  # how quickly changes made by other processes are noticed
 FINISHED = {"done", "cancelled"}
+UNFINISHED = {"queued", "running", "paused"}
 
 log = logging.getLogger(__name__)
 
@@ -114,14 +115,51 @@ class JobQueue:
         self.emit(job_id)
         self._wake.set()
 
-    async def cancel(self, job_id: int) -> None:
-        self._transition(job_id, "cancelled", {"queued", "running", "paused", "failed"})
+    async def cancel(self, job_id: int, error: str | None = None) -> None:
+        extra = {"error": error} if error else {}
+        self._transition(job_id, "cancelled", {"queued", "running", "paused", "failed"}, **extra)
         if await self._stop(job_id):
             return
         if lock := self._lock(job_id):  # else its runner cleans up when it notices
             with lock:
                 self._discard(job_id)
         self.emit(job_id)
+
+    def redownload(self, job_id: int) -> None:
+        """Queue a finished job again, from scratch (its file is gone or unwanted)."""
+        lock = self._lock(job_id)
+        if lock is None:
+            raise ValueError(f"job {job_id} is busy")
+        with lock:
+            fresh = dict(size=None, downloaded=0, etag=None, last_modified=None, error=None)
+            self._transition(job_id, "queued", {"done"}, **fresh)
+            self._discard(job_id)  # forgets the old path, so a new name is chosen
+        self.emit(job_id)
+        self._wake.set()
+
+    async def check_files(self) -> set[int]:
+        """Compare the jobs with the disk; return the finished jobs whose file is gone.
+
+        An unfinished job whose .part file was deleted is cancelled (on Linux its writer would
+        otherwise go on filling the unlinked file). A finished job is kept, since an unplugged
+        drive looks the same; the caller decides what to show, and it clears itself on return.
+        """
+        jobs = [j for j in self.db.list() if j.path and j.status in {"done", *UNFINISHED}]
+        wanted = [(j.id, j.path if j.status == "done" else part_path(j.path)) for j in jobs]
+        gone = await asyncio.to_thread(lambda: {i for i, p in wanted if not os.path.lexists(p)})
+        missing = set()
+        for job in jobs:
+            if job.id not in gone:
+                continue
+            if job.status == "done":
+                missing.add(job.id)
+                continue
+            try:
+                await self.cancel(job.id, "file deleted")
+            except ValueError:  # it finished or was cancelled in the meantime
+                continue
+            log.info("job %s cancelled: its file was deleted", job.id)
+        return missing
 
     async def remove(self, job_id: int) -> None:
         if self.db.get(job_id).status not in FINISHED:

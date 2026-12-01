@@ -5,6 +5,7 @@ import inspect
 import logging
 import os
 import sqlite3
+import time
 from html import escape
 
 from PySide6.QtCore import Qt, QUrl, Signal
@@ -12,6 +13,7 @@ from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QTableWidget,
@@ -29,6 +31,7 @@ from .service import FINISHED, AppService
 NAME, SIZE, PROGRESS, SPEED, ETA, STATUS = range(6)
 HEADINGS = ("Name", "Size", "Progress", "Speed", "ETA", "Status")
 WIDTHS = (280, 100, 160, 100, 80, 160)
+FILE_POLL = 2.0  # seconds between looks at the disk (polling: no dependency, works on any mount)
 STEPS = 1000  # progress bar resolution; byte counts would overflow its 32-bit range
 
 PAUSABLE = {"queued", "running"}
@@ -47,6 +50,7 @@ class MainWindow(QMainWindow):
         self.service = service
         self.events: dict[int, Event] = {}  # latest per job, for speed and ETA
         self.statuses: dict[int, str] = {}
+        self.missing: set[int] = set()  # finished jobs whose file is gone from the disk
         self.ytdlp_ids: set[int] = set()  # failed jobs yt-dlp can be offered for
         self.close_to_tray = False  # set once there is a tray icon to bring the window back
         self._quitting = False
@@ -89,9 +93,12 @@ class MainWindow(QMainWindow):
         self.cancel_action = action("Cancel", "Ctrl+K", self._cancel)
         self.remove_action = action("Remove", "Del", self._remove)
         self.ytdlp_action = action("Use yt-dlp", "Ctrl+Y", self._use_ytdlp)
+        self.redownload_action = action("Re-download", "Ctrl+D", self._redownload)
         self.file_action = action("Open file", "Ctrl+Shift+O", self._open_file)
-        self.folder_action = action("Open folder", "Ctrl+O", self._open_folder)
+        self.folder_action = action("Show in folder", "Ctrl+O", self._open_folder)
         self.table.cellDoubleClicked.connect(self._double_clicked)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._context_menu)
         toolbar.addSeparator()
         self.settings_action = action("Settings", "Ctrl+,", self._settings)
         quit_action = QAction("Quit", self)
@@ -135,11 +142,23 @@ class MainWindow(QMainWindow):
 
     # --- showing the jobs
 
-    async def watch(self, interval: float = 0.5) -> None:
+    async def check_files(self) -> None:
+        """Look at the download folders: unfinished jobs that lost their file are cancelled."""
+        try:
+            self.missing = await self.service.manager.check_files()
+        except (sqlite3.Error, OSError):  # try again at the next poll
+            log.warning("file check failed", exc_info=True)
+        self.refresh()
+
+    async def watch(self, interval: float = 0.5, files_every: float = FILE_POLL) -> None:
         """Keep the table current until cancelled."""
         events = self.service.manager.subscribe()
+        last_check = 0.0
         try:
             while True:
+                if time.monotonic() - last_check >= files_every:
+                    last_check = time.monotonic()
+                    await self.check_files()
                 try:
                     self.refresh()
                 except sqlite3.OperationalError:  # e.g. database busy; try again shortly
@@ -159,6 +178,7 @@ class MainWindow(QMainWindow):
     def refresh(self) -> None:
         jobs = self.service.jobs()
         self.statuses = {job.id: job.status for job in jobs}
+        self.missing &= self.statuses.keys()
         self.ytdlp_ids = {job.id for job in jobs if self.service.manager.can_use_ytdlp(job)}
         for row in reversed(range(self.table.rowCount())):
             if self._id(row) not in self.statuses:
@@ -203,7 +223,11 @@ class MainWindow(QMainWindow):
         downloaded = live.downloaded if live else job.downloaded
         name = printable(_name(job))
         status = printable(f"{job.status}: {job.error}" if job.error else job.status)
+        if job.id in self.missing:
+            status = "done: file missing"
         hint = status
+        if job.id in self.missing:
+            hint += "\nThe file was deleted or moved. Re-download it, or remove the entry."
         if job.id in self.ytdlp_ids:
             hint += "\nSelect it and press “Use yt-dlp” to try the web page instead."
         values = {
@@ -246,7 +270,9 @@ class MainWindow(QMainWindow):
         self.resume_action.setEnabled(bool(self._selected(RESUMABLE)))
         self.cancel_action.setEnabled(bool(self._selected(CANCELLABLE)))
         self.remove_action.setEnabled(bool(selected))
-        self.file_action.setEnabled(len(self._selected({"done"})) == len(selected) == 1)
+        done = self._selected({"done"})
+        self.file_action.setEnabled(len(done) == len(selected) == 1 and done[0] not in self.missing)
+        self.redownload_action.setEnabled(bool(self.missing.intersection(selected)))
         self.folder_action.setEnabled(len(selected) == 1)
         self.ytdlp_action.setEnabled(bool(self.ytdlp_ids.intersection(selected)))
 
@@ -267,6 +293,33 @@ class MainWindow(QMainWindow):
 
     def _resume(self) -> None:
         self._start(self.service.manager.resume, self._selected(RESUMABLE))
+
+    def _redownload(self) -> None:
+        self._start(
+            self.service.manager.redownload, [i for i in self._selected() if i in self.missing]
+        )
+
+    def select_job(self, job_id: int) -> None:
+        for row in range(self.table.rowCount()):
+            if self._id(row) == job_id:
+                self.table.selectRow(row)
+
+    def _context_menu(self, position) -> None:
+        row = self.table.rowAt(position.y())
+        if row < 0:
+            return
+        if self._id(row) not in self._selected():
+            self.table.selectRow(row)
+        self._update_actions()
+        menu = QMenu(self)
+        for act in (
+            self.file_action,
+            self.folder_action,
+            self.redownload_action,
+            self.remove_action,
+        ):
+            menu.addAction(act)
+        menu.popup(self.table.viewport().mapToGlobal(position))
 
     def _use_ytdlp(self) -> None:
         ids = [i for i in self._selected() if i in self.ytdlp_ids]
