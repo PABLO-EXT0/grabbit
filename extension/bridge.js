@@ -29,6 +29,7 @@ export function toMessage(item) {
     url: item.url,
     kind: item.kind,
     title: item.tabTitle,
+    filename: item.filename,
     referer: referer(item.pageUrl ?? "", item.url),
     page_url: stream ? pageAddress(item.pageUrl ?? "") : "",
     user_agent: item.userAgent?.replace(UNSENDABLE, ""),

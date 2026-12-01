@@ -1,5 +1,6 @@
 import { sendToApp } from "./bridge.js";
 import { addItem, classify, fileName, groupSegment, pickItem } from "./detect.js";
+import { takeOver } from "./takeover.js";
 
 const key = (tabId) => `tab:${tabId}`;
 
@@ -27,8 +28,15 @@ async function showCount(tabId, count) {
   chrome.tabs.sendMessage(tabId, { type: "count", count }).catch(() => {});
 }
 
+// recent addresses that answered a POST, which a taken-over download must not re-request
+const posted = new Set();
+
 async function onResponse(details) {
   const { tabId, type } = details;
+  if (details.method === "POST") {
+    posted.add(details.url);
+    if (posted.size > 100) posted.delete(posted.values().next().value);
+  } else posted.delete(details.url);
   if (tabId < 0) return;
   const { statusCode } = details;
   // A new document replaces the list. Redirects, 204 and downloads leave the old page in place.
@@ -66,6 +74,10 @@ chrome.webRequest.onHeadersReceived.addListener(
   { urls: ["http://*/*", "https://*/*"] },
   ["responseHeaders", ...extra.filter((o) => o === "extraHeaders")],
 );
+
+chrome.downloads.onCreated.addListener((download) => {
+  takeOver(download, posted).catch((error) => console.warn("[grabbit]", error));
+});
 
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   // browser pages make no web requests, so clear on their URL change
