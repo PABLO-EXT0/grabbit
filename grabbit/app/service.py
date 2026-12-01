@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import QSettings, QStandardPaths
 
 from grabbit.core.api import DEFAULT_SEGMENTS, MAX_SEGMENTS, Job, Manager
-from grabbit.core.probe import _safe_name
+from grabbit.core.probe import safe_name
 
 FINISHED = {"done", "cancelled"}
 
@@ -54,6 +54,8 @@ class AppService:
         *,
         folder: Path | str | None = None,
         segments: int | None = None,
+        kind: str | None = None,
+        page_url: str | None = None,
     ) -> int:
         """Queue a download and return its id. Raises ValueError for bad input.
 
@@ -61,9 +63,9 @@ class AppService:
         """
         folder = Path(folder or self.settings.folder).expanduser()
         # An empty name leaves a trailing separator, which tells the engine "directory".
-        dest = os.path.join(folder, _safe_name(filename_hint or ""))
+        dest = os.path.join(folder, safe_name(filename_hint or ""))
         segments = self.settings.segments if segments is None else segments
-        return self.manager.add(url, headers, dest, segments=segments)
+        return self.manager.add(url, headers, dest, segments=segments, kind=kind, page_url=page_url)
 
     def jobs(self) -> list[Job]:
         hidden = self._hidden()

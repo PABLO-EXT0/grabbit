@@ -115,8 +115,8 @@ async def test_title_becomes_a_safe_file_name(server, service, tmp_path, title, 
         add(headers={"X": 1}),
         add(referer="http://x/\r\nEvil: 1"),
         add(user_agent="é"),
-        add(kind="hls"),
-        add(kind="dash"),
+        add(kind="hls", url="file:///etc/passwd"),
+        add(kind="dash", page_url=7),
         {"type": "exec", "cmd": "true"},
         [],
     ],
@@ -128,8 +128,27 @@ async def test_bad_message_is_refused_and_nothing_is_queued(server, service, mes
     assert service.manager.list() == []
 
 
-async def test_streams_are_refused_with_a_clear_message(server):
-    assert "not supported yet" in (await send(add(kind="hls")))["error"]
+@pytest.mark.parametrize(
+    ("kind", "title", "name"),
+    [
+        ("hls", "My Show", "My Show.mp4"),
+        ("dash", "Ep 1.5 / finale", "Ep 1.5 _ finale.mp4"),
+        ("hls", "clip.mp4", "clip.mp4"),
+        ("hls", "x" * 400, "x" * 196 + ".mp4"),
+        ("dash", "", ""),
+    ],
+)
+async def test_streams_become_stream_jobs(server, service, tmp_path, kind, title, name):
+    message = add(kind=kind, url="http://127.0.0.1:1/play?id=1", title=title)
+    assert (await send(message | {"page_url": "http://site.test/watch"}))["ok"]
+    job = service.manager.get(1)
+    assert (job.kind, job.page_url) == ("stream", "http://site.test/watch")
+    assert job.dest == str(tmp_path / "downloads") + os.sep + name
+
+
+async def test_a_video_is_not_turned_into_a_stream(server, service):
+    assert (await send(add()))["ok"]
+    assert service.manager.get(1).kind == "file"
 
 
 async def test_invalid_json_gets_an_error_reply(server):

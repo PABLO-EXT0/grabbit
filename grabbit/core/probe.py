@@ -49,9 +49,7 @@ async def fetch(
     """
     origin = current = httpx.URL(url)
     for _ in range(MAX_REDIRECTS + 1):
-        sent = headers
-        if not _may_share_secrets(origin, current):
-            sent = {k: v for k, v in headers.items() if k.lower() not in SECRET_HEADERS}
+        sent = scoped(headers, origin, current)
         request = client.build_request(
             method, current, headers={**sent, "Accept-Encoding": "identity", **(extra or {})}
         )
@@ -67,6 +65,13 @@ async def fetch(
         if current.scheme not in ("http", "https"):
             raise FetchError(f"redirect to unsupported scheme {current.scheme!r}")
     raise FetchError("too many redirects")
+
+
+def scoped(headers: dict[str, str], origin: httpx.URL, target: httpx.URL) -> dict[str, str]:
+    """The headers captured for `origin` that may be sent to `target`."""
+    if _may_share_secrets(origin, target):
+        return headers
+    return {k: v for k, v in headers.items() if k.lower() not in SECRET_HEADERS}
 
 
 def _may_share_secrets(origin: httpx.URL, target: httpx.URL) -> bool:
@@ -142,10 +147,10 @@ def filename_from(disposition: str | None, url: str) -> str:
             quoted = match[1]
             candidates.append(re.sub(r"\\(.)", r"\1", quoted) if quoted is not None else match[2])
     candidates.append(httpx.URL(url).path)
-    return next(filter(None, map(_safe_name, candidates)), "download")
+    return next(filter(None, map(safe_name, candidates)), "download")
 
 
-def _safe_name(name: str) -> str:
+def safe_name(name: str) -> str:
     """Last path component without control characters or leading dots. May be empty."""
     name = re.split(r"[/\\]", name)[-1]
     name = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", name).strip().lstrip(".").strip()

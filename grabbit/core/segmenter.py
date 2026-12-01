@@ -30,12 +30,18 @@ def part_path(path: Path) -> Path:
     return path.with_name(path.name + ".part")
 
 
+def parts_dir(path: Path) -> Path:
+    """Where a stream job keeps its segments until they are muxed into `path`."""
+    return path.with_name(path.name + ".parts")
+
+
 def unique_path(target: Path, claimed: set[str]) -> Path:
     """`target`, or "name (n).ext", such that nothing on disk or in the queue is overwritten."""
     candidate, n = target, 0
     while (
         os.path.lexists(candidate)
         or os.path.lexists(part_path(candidate))
+        or os.path.lexists(parts_dir(candidate))
         or str(candidate) in claimed
     ):
         n += 1
@@ -81,7 +87,7 @@ async def download(
         info = await retrying(
             lambda: probe(client, job.url, job.headers), lambda: 0, retries, backoff
         )
-        part = part_path(_reserve(db, job, info))
+        part = part_path(reserve(db, job, info.filename))
         ranged = trust_ranges and info.accept_ranges and bool(info.size)
         segments = db.segments(job.id)
         resume = (
@@ -117,14 +123,16 @@ async def download(
     raise FetchError("the file keeps changing on the server")
 
 
-def _reserve(db: Database, job: Job, info: Info) -> Path:
+def reserve(db: Database, job: Job, filename: str, suffix: str | None = None) -> Path:
     """Pick the destination file once and create its .part so nothing else takes the name."""
     if job.path:
         job.path.parent.mkdir(parents=True, exist_ok=True)
         return job.path
     target = Path(job.dest)
     if job.dest.endswith(os.sep) or target.is_dir():
-        target /= info.filename
+        target /= filename
+    if suffix and target.suffix.lower() != suffix:
+        target = target.with_name(target.name + suffix)
     target.parent.mkdir(parents=True, exist_ok=True)
     with db.transaction():
         job.path = unique_path(target, db.claimed_paths(job.id))
