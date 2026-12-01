@@ -3,7 +3,9 @@ name = "grabbit"
 version = "0.1.0"
 description = "Segmented download manager with browser video sniffing"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "httpx>=0.29.0",
+]
 
 [dependency-groups]
 dev = ["pytest", "pytest-asyncio", "ruff"]
