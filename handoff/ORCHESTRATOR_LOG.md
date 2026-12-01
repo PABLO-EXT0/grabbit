@@ -23,3 +23,5 @@ Real-desktop test (2026-12-01, user approved): running in a new session `grabbit
 Desktop test finished: all tried items passed (`handoff/desktop-test.md`). Coordinator rechecked
 the downloaded files (ffprobe, full decode, hashes, zip test) and job rows; the on-screen items
 rest on that session's report. Definition of done: all five ticked.
+
+Popup noise fix (new session `grabbit-cut-noisy-popup`, 03af964): gate on branch lint, 288 pytest, 32 node, e2e; merged. Then `data_collection_permissions` added and Firefox minimum raised to 140 (lint, 288 pytest, 32 node, headless Firefox, e2e). Rebuilt, reinstalled; upload zip in `dist/`. Mozilla signing is the user's step.
