@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static">
+  <Period>
+    <AdaptationSet contentType="video">
+      <Representation id="0"><BaseURL>v-144p-vp9.webm</BaseURL><SegmentBase indexRange="1-2"/></Representation>
+    </AdaptationSet>
+    <AdaptationSet contentType="audio">
+      <Representation id="1"><BaseURL> a-eng-opus.webm?x=1&amp;y=2 </BaseURL></Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>

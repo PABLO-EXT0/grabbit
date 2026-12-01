@@ -2,6 +2,7 @@
 
 export const MIN_SIZE = 100 * 1024;
 export const MAX_ITEMS = 100;
+export const MAX_REFS = 500; // per manifest, to fit in session storage
 
 const MANIFEST_TYPES = {
   __proto__: null,
@@ -95,12 +96,53 @@ export function groupSegment(items, url) {
   return items.map((i) => (i === best ? { ...i, segments: (i.segments ?? 0) + 1 } : i));
 }
 
+/**
+ * The URLs of the files a manifest's text names: playlists, subtitles, media files.
+ * shortcut: DASH templates are not expanded and redirected files not followed; such files
+ * stay listed unless classify already sees them as segments.
+ */
+export function references(text, url, kind) {
+  const found = [];
+  if (kind === "hls" && text.startsWith("#EXTM3U")) {
+    // a rendition report names a sibling playlist: siblings must not hide each other
+    const lines = text.replace(/^#EXT-X-RENDITION-REPORT.*$/gm, "");
+    for (const [, attribute, line] of lines.matchAll(/\bURI="([^"]+)"|^([^#\s].*)$/gm)) {
+      found.push([attribute ?? line.trim(), url]);
+    }
+  } else if (kind === "dash") {
+    let directory = url; // the last BaseURL that names a directory
+    for (const [, raw] of text.matchAll(/<(?:\w+:)?BaseURL\b[^>]*>([^<]+)</g)) {
+      const value = raw.trim().replaceAll("&amp;", "&");
+      found.push([value, url], [value, directory]);
+      if (value.endsWith("/") && URL.canParse(value, directory)) {
+        directory = new URL(value, directory).href;
+      }
+    }
+  }
+  const refs = new Set();
+  for (const [value, base] of found) {
+    if (!URL.canParse(value, base)) continue;
+    const ref = new URL(value, base);
+    const segment = SEGMENT_EXTENSIONS.has(ref.pathname.split(".").pop().toLowerCase());
+    if (/^https?:$/.test(ref.protocol) && !segment) refs.add(noFragment(ref.href));
+  }
+  refs.delete(url);
+  return [...refs].slice(0, MAX_REFS);
+}
+
+/** The items to show: all but the files another detected manifest names. */
+export function listed(items) {
+  const parts = new Set(items.flatMap((i) => i.refs ?? []));
+  return items.filter((i) => !parts.has(i.url));
+}
+
 /** The item a button on a <video> with source `src` stands for. */
 export function pickItem(items, src) {
+  const shown = listed(items);
   return (
     items.find((i) => i.url === noFragment(src ?? "")) ??
-    items.find(isManifest) ?? // the first manifest is usually the master playlist
-    items.toSorted((a, b) => (b.size ?? 0) - (a.size ?? 0))[0]
+    shown.find(isManifest) ?? // the first manifest is usually the master playlist
+    shown.toSorted((a, b) => (b.size ?? 0) - (a.size ?? 0))[0]
   );
 }
 

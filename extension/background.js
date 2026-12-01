@@ -1,5 +1,13 @@
 import { sendToApp } from "./bridge.js";
-import { addItem, classify, fileName, groupSegment, pickItem } from "./detect.js";
+import {
+  addItem,
+  classify,
+  fileName,
+  groupSegment,
+  listed,
+  pickItem,
+  references,
+} from "./detect.js";
 import { takeOver } from "./takeover.js";
 
 const key = (tabId) => `tab:${tabId}`;
@@ -17,7 +25,7 @@ function update(tabId, change) {
       const next = await change(items);
       if (next === items) return;
       await chrome.storage.session.set({ [key(tabId)]: next });
-      await showCount(tabId, next.length);
+      await showCount(tabId, listed(next).length);
     })
     .catch((error) => console.warn("[grabbit]", error));
 }
@@ -26,6 +34,21 @@ function update(tabId, change) {
 async function showCount(tabId, count) {
   await chrome.action.setBadgeText({ tabId, text: count ? `${count}` : "" }).catch(() => {});
   chrome.tabs.sendMessage(tabId, { type: "count", count }).catch(() => {});
+}
+
+/** Learns which files a manifest names, so they are not listed beside it. */
+async function readManifest(tabId, { url, kind }) {
+  // no cookies: this request is ours, not the tab's (private windows, containers)
+  const options = { credentials: "omit", signal: AbortSignal.timeout(10_000) };
+  const response = await fetch(url, options);
+  if (!response.ok) return;
+  const refs = references(await response.text(), url, kind);
+  if (!refs.length) return;
+  update(tabId, (items) =>
+    items.some((i) => i.url === url)
+      ? items.map((i) => (i.url === url ? { ...i, refs } : i))
+      : items,
+  );
 }
 
 // recent addresses that answered a POST, which a taken-over download must not re-request
@@ -56,6 +79,11 @@ async function onResponse(details) {
     const tab = await chrome.tabs.get(tabId);
     // when the media is itself the page, the tab still describes the page before it
     const direct = type === "main_frame";
+    const manifest = found.kind === "hls" || found.kind === "dash";
+    // once per item; if it cannot be read, its files are simply listed too
+    if (manifest && details.method === "GET" && !items.some((i) => i.url === found.url)) {
+      readManifest(tabId, found).catch((error) => console.warn("[grabbit]", error));
+    }
     return addItem(items, {
       ...found,
       tabTitle: direct ? fileName(found.url) : (tab.title ?? ""),
@@ -85,7 +113,7 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
     update(tabId, (items) => (items.length ? [] : items));
   }
   // the browser resets a tab's badge when a navigation commits
-  if (change.status) update(tabId, async (items) => (await showCount(tabId, items.length), items));
+  if (change.status) update(tabId, async (items) => (await showCount(tabId, listed(items).length), items));
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
@@ -109,7 +137,7 @@ async function handle(message, sender) {
   const ours = sender.url?.startsWith(chrome.runtime.getURL(""));
   const tabId = ours ? message.tabId : sender.tab.id;
   const items = await getItems(tabId);
-  if (message.type === "count") return { count: items.length };
+  if (message.type === "count") return { count: listed(items).length };
   if (message.type === "download") {
     return download(tabId, items.find((i) => i.url === message.url));
   }
