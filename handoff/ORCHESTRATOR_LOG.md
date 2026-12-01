@@ -13,3 +13,5 @@ old one. If the orchestrator's context grows long, compact or hand over to a new
 | 5 | running in session `grabbit-phase-5` | | |
 
 User instruction (2026-12-01): "Continue and do not stop": run through Phase 6, gating and merging each.
+
+User permission (2026-12-01): after all phases are finished, the screen may be used to test on the real desktop. Main browser: Firefox.
