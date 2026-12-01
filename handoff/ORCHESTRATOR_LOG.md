@@ -9,6 +9,7 @@ old one. If the orchestrator's context grows long, compact or hand over to a new
 | 1 | merged, tagged `phase-1-done` | 9ee1bb0 | see `phase-1.md`; gate: lint, 70 tests, CLI hash check |
 | 2 | merged, tagged `phase-2-done` | 5cef534 | gate: lint, 93 tests, offscreen launch; no hands-on GUI check |
 | 3 | merged, tagged `phase-3-done` | 1b51ec3 | gate: lint, tests, 12 node tests; real toolbar popup and Firefox untested |
-| 4 | running in session `grabbit-phase-4` | | |
+| 4 | merged, tagged `phase-4-done` | 53c8f05 | gate: lint, 166 tests, 20 node tests, ping in temp HOME; real browser install untested |
+| 5 | running in session `grabbit-phase-5` | | |
 
 User instruction (2026-12-01): "Continue and do not stop": run through Phase 6, gating and merging each.
