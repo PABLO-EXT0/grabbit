@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { addItem, classify, fileName, formatSize, groupSegment, pickItem } from "../detect.js";
+
+const response = (url, headers = {}, extra = {}) => ({
+  url,
+  statusCode: 200,
+  responseHeaders: Object.entries(headers).map(([name, value]) => ({ name, value })),
+  ...extra,
+});
+const BIG = { "Content-Length": "5000000" };
+
+test("flags video and audio content types", () => {
+  const video = classify(response("https://a.test/play?id=1", { "content-type": "Video/MP4; x=1", ...BIG }));
+  assert.deepEqual(video, {
+    url: "https://a.test/play?id=1", kind: "video", contentType: "video/mp4", size: 5000000,
+  });
+  assert.equal(classify(response("https://a.test/s", { "Content-Type": "audio/mpeg", ...BIG })).kind, "audio");
+});
+
+test("flags media extensions, ignoring query and case", () => {
+  for (const ext of ["mp4", "webm", "mkv", "mov"]) {
+    const found = classify(response(`https://a.test/x.${ext.toUpperCase()}?t=1`,
+      { "Content-Type": "application/octet-stream", ...BIG }));
+    assert.equal(found.kind, "video", ext);
+  }
+  for (const ext of ["m4a", "mp3"]) {
+    assert.equal(classify(response(`https://a.test/x.${ext}`, BIG)).kind, "audio", ext);
+  }
+});
+
+test("flags manifests by extension or content type, however small", () => {
+  const small = { "Content-Length": "300" };
+  assert.equal(classify(response("https://a.test/i.m3u8?k=1", small)).kind, "hls");
+  assert.equal(classify(response("https://a.test/i.mpd", small)).kind, "dash");
+  for (const type of ["application/vnd.apple.mpegurl", "application/x-mpegURL", "audio/mpegurl"]) {
+    assert.equal(classify(response("https://a.test/m", { "Content-Type": type })).kind, "hls", type);
+  }
+  assert.equal(classify(response("https://a.test/m", { "Content-Type": "application/dash+xml" })).kind, "dash");
+});
+
+test("ignores non-media, web pages, errors and non-http URLs", () => {
+  assert.equal(classify(response("https://a.test/a.js", { "Content-Type": "text/javascript", ...BIG })), null);
+  assert.equal(classify(response("https://a.test/a.zip", { "Content-Type": "application/octet-stream", ...BIG })), null);
+  assert.equal(classify(response("https://a.test/gone.mp4", { "Content-Type": "text/html", ...BIG })), null);
+  for (const statusCode of [204, 302, 404, 416]) {
+    assert.equal(classify(response("https://a.test/a.mp4", BIG, { statusCode })), null, `${statusCode}`);
+  }
+  for (const ext of ["constructor", "toString"]) {
+    assert.equal(classify(response(`https://a.test/x.${ext}`, BIG)), null, ext);
+  }
+  assert.equal(classify(response("data:video/mp4;base64,AA", { "Content-Type": "video/mp4" })), null);
+});
+
+test("ignores media under 100 KB, keeps unknown sizes", () => {
+  const sized = (n) => classify(response("https://a.test/a.mp4", { "Content-Length": `${n}` }));
+  assert.equal(sized(100 * 1024 - 1), null);
+  assert.equal(sized(100 * 1024).size, 100 * 1024);
+  assert.equal(classify(response("https://a.test/a.mp4")).size, null);
+});
+
+test("size of a partial response is the total from Content-Range", () => {
+  const partial = (range) => classify(response("https://a.test/a.mp4",
+    { "Content-Length": "2", "Content-Range": range }, { statusCode: 206 }));
+  assert.equal(partial("bytes 0-1/9000000").size, 9000000);
+  assert.equal(partial("bytes 0-1/*").size, null);
+  assert.equal(partial("bytes 0-1/2000"), null);
+});
+
+test("segments are reported as segments, not items", () => {
+  const segment = (url, type) => classify(response(url, { "Content-Type": type, ...BIG }));
+  for (const [url, type] of [
+    ["https://a.test/v/1.ts", "video/mp2t"],
+    ["https://a.test/v/1.m4s?x=1", "video/mp4"],
+    ["https://a.test/v/abc", "video/MP2T"],
+    ["https://a.test/v/abc", "video/iso.segment"],
+    ["https://a.test/v/segment-12.mp4", "video/mp4"],
+    ["https://a.test/v/chunk_3.m4a", "audio/mp4"],
+  ]) {
+    assert.deepEqual(segment(url, type), { url, segment: true }, url);
+  }
+  assert.equal(segment("https://a.test/fragrance2.mp4", "video/mp4").kind, "video");
+});
+
+test("strips the fragment from the URL", () => {
+  assert.equal(classify(response("https://a.test/a.mp4#t=5", BIG)).url, "https://a.test/a.mp4");
+});
+
+test("addItem dedupes by URL, fills in a missing size and caps the list", () => {
+  let items = addItem([], { url: "u", size: null });
+  items = addItem(items, { url: "u", size: 7 });
+  assert.deepEqual(items, [{ url: "u", size: 7 }]);
+  assert.equal(addItem(items, { url: "u", size: null }), items);
+  for (let i = 0; i < 150; i++) items = addItem(items, { url: `${i}`, size: 1 });
+  assert.equal(items.length, 100);
+  assert.equal(items.at(-1).url, "149");
+});
+
+test("groupSegment counts a segment on the closest manifest above it", () => {
+  const items = [
+    { url: "https://a.test/v/master.m3u8?t=a/b", kind: "hls" },
+    { url: "https://a.test/v/720/index.m3u8", kind: "hls" },
+    { url: "https://a.test/v/720/film.mp4", kind: "video" },
+  ];
+  const grouped = groupSegment(items, "https://a.test/v/720/1.ts");
+  assert.deepEqual(grouped.map((i) => i.segments), [undefined, 1, undefined]);
+  assert.equal(groupSegment(items, "https://a.test/v/480/1.ts")[0].segments, 1);
+  assert.equal(groupSegment(items, "https://cdn.test/v/1.ts"), items);
+});
+
+test("pickItem prefers the video's own source, then manifests, then size", () => {
+  const items = [
+    { url: "a", kind: "video", size: 1 },
+    { url: "b", kind: "video", size: 9 },
+    { url: "m", kind: "hls", size: 1 },
+  ];
+  assert.equal(pickItem(items, "a#t=1").url, "a");
+  assert.equal(pickItem(items, "blob:x").url, "m");
+  assert.equal(pickItem(items.slice(0, 2), "").url, "b");
+  assert.equal(pickItem([], "a"), undefined);
+});
+
+test("formats names and sizes for display", () => {
+  assert.equal(fileName("https://a.test/d/my%20film.mp4?x=1"), "my film.mp4");
+  assert.equal(fileName("https://a.test/"), "a.test");
+  assert.equal(fileName("https://a.test/%E0%A4%A.mp4"), "%E0%A4%A.mp4");
+  assert.equal(formatSize(null), "unknown size");
+  assert.equal(formatSize(512), "512 B");
+  assert.equal(formatSize(5 * 1024 * 1024), "5.0 MiB");
+  assert.equal(formatSize(3 * 1024 ** 3), "3.0 GiB");
+});
