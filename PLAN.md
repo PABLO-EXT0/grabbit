@@ -37,7 +37,7 @@ Ticked only where there is evidence (phase 6, branch `phase-6`; see `handoff/FIN
 - [x] Pause/resume survives app restart.
   - `test_a_paused_job_survives_a_restart_and_resumes`, `test_resume_after_kill`,
     `test_close_leaves_jobs_queued_for_next_start`.
-- [ ] `pytest` green on `main`; README explains install of app + extension + native host.
-  - `README.md` has all three, and `pytest` is green on `phase-6`. Tick after running it on `main`.
+- [x] `pytest` green on `main`; README explains install of app + extension + native host.
+  - `README.md` has all three; 288 tests passed on `main` after the phase 6 merge.
 - [x] DRM streams are detected and refused with a clear message.
   - `tests/test_streams.py` (`*drm*`): "Protected (DRM) content can't be downloaded".

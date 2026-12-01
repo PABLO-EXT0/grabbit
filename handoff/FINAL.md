@@ -1,6 +1,6 @@
 # Grabbit: final handoff
 
-**Date:** 2026-12-01. **Branch:** phase-6 @ 44eea36 plus this handoff; merge into `main` is pending.
+**Date:** 2026-12-01. **Branch:** `main`, phase 6 merged and tagged `phase-6-done`.
 
 ## What there is
 A Linux download manager (segmented, resumable, HLS/DASH to mp4, optional yt-dlp), a PySide6
@@ -13,7 +13,7 @@ Chromium browsers. Install and use: `README.md`. Details per phase: `handoff/pha
 | Play video → extension → app → playable file | open | headless Firefox against a local page only (`tests.firefox_e2e`); no real site, no visible desktop |
 | HLS and DASH become one playable mp4 | done | `tests/test_streams.py`, `scripts/e2e.sh` |
 | Pause/resume survives restart | done | `tests/test_queue.py` restart tests, `test_resume_after_kill` |
-| pytest green on main; README covers install | open | 288 passed on `phase-6`; README written; run on `main` after merge |
+| pytest green on main; README covers install | done | on merged `main`: lint, 288 pytest, 26 node tests, `scripts/e2e.sh`; README written |
 | DRM refused with a clear message | done | `tests/test_streams.py` `*drm*` |
 
 ## Checks to run after the merge, on the real desktop

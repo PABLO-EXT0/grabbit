@@ -11,7 +11,7 @@ old one. If the orchestrator's context grows long, compact or hand over to a new
 | 3 | merged, tagged `phase-3-done` | 1b51ec3 | gate: lint, tests, 12 node tests; real toolbar popup and Firefox untested |
 | 4 | merged, tagged `phase-4-done` | 53c8f05 | gate: lint, 166 tests, 20 node tests, ping in temp HOME; real browser install untested |
 | 5 | merged, tagged `phase-5-done` | 7a69d7d | gate: lint, 242 tests, 21 node tests; no real site or desktop browser |
-| 6 | running in session `grabbit-phase-6` | | |
+| 6 | merged, tagged `phase-6-done` | 0f1bab7 | gate on branch: lint, 288 tests, 26 node, e2e, headless Firefox; on main: all but Firefox. Remaining: real-desktop and real-website test |
 
 User instruction (2026-12-01): "Continue and do not stop": run through Phase 6, gating and merging each.
 
