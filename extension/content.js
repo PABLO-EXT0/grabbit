@@ -86,5 +86,6 @@
   place();
   // shortcut: polls for moved or new videos; use observers if this shows up in profiles
   timer = setInterval(place, 500);
+  document.addEventListener("yt-navigate-finish", place); // YouTube swaps videos without a reload
   addEventListener("scroll", () => buttons.size && place(), { capture: true, passive: true });
 })();

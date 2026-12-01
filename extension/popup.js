@@ -27,10 +27,11 @@ function line(className, text) {
 }
 
 function row(item) {
-  const name = fileName(item.url);
+  const page = item.kind === "page";
+  const name = page ? item.tabTitle : fileName(item.url);
   const type = item.kind === "hls" || item.kind === "dash" ? item.kind.toUpperCase() : item.kind;
   // a manifest's own size says nothing about the stream's
-  const detail = type === item.kind ? formatSize(item.size) : "stream";
+  const detail = page ? "via yt-dlp" : type === item.kind ? formatSize(item.size) : "stream";
   const info = document.createElement("div");
   info.className = "info";
   info.append(
@@ -41,7 +42,7 @@ function row(item) {
 
   const button = document.createElement("button");
   button.type = "button";
-  button.textContent = "Download";
+  button.textContent = page ? "Download via yt-dlp" : "Download";
   button.setAttribute("aria-label", `Download ${name}`);
   button.addEventListener("click", async () => {
     button.disabled = true; // starting the app takes a moment: no double downloads
