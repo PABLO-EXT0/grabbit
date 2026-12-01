@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { MIN_BYTES, takeOver } from "../takeover.js";
 
-let calls, stored, sent, reply;
+let calls, stored, sent, reply, later;
 
 beforeEach(() => {
   calls = [];
   stored = { takeOver: true };
   sent = undefined;
   reply = { ok: true, id: 1 };
+  later = [{ state: "complete" }]; // what the browser says about a download asked again
   globalThis.chrome = {
     storage: {
       local: {
@@ -19,7 +20,10 @@ beforeEach(() => {
     cookies: {
       getAll: async (query) => (calls.push(["cookies", query]), [{ name: "s", value: "1" }]),
     },
-    downloads: { cancel: async (id) => calls.push(["cancel", id]) },
+    downloads: {
+      cancel: async (id) => calls.push(["cancel", id]),
+      search: async ({ id }) => [{ ...download(), id, ...(later.shift() ?? later.at(-1)) }],
+    },
     runtime: {
       sendNativeMessage: async (host, message) => {
         sent = message;
@@ -72,6 +76,12 @@ test("keeps the browser download when the app does not take it", async () => {
   reply = { ok: true, id: 2 };
   await takeOver(download(), new Set());
   assert.equal(stored.takeOverError, "");
+});
+
+test("waits for the size when the browser does not know it yet (Firefox)", async () => {
+  later = [{ totalBytes: -1 }, { totalBytes: MIN_BYTES }];
+  await takeOver(download({ totalBytes: -1 }), new Set());
+  assert.deepEqual(calls.at(-1), ["cancel", 7]);
 });
 
 test("leaves other downloads to the browser", async () => {

@@ -2,6 +2,16 @@ import { sendToApp } from "./bridge.js";
 
 export const MIN_BYTES = 10 * 1024 * 1024;
 
+/** Firefox announces a download before it knows the size, so ask again for a few seconds. */
+async function withSize(download) {
+  for (let tries = 0; tries < 50; tries++) {
+    if (download?.state !== "in_progress" || download.totalBytes > 0) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    [download] = await chrome.downloads.search({ id: download.id });
+  }
+  return download;
+}
+
 /**
  * Move a large browser download to the app, if the user asked for that.
  * The browser keeps downloading until the app has accepted it, so a failure loses nothing.
@@ -13,13 +23,14 @@ export async function takeOver(download, posted) {
     download.state !== "in_progress" ||
     download.incognito || // the app would keep a record of it
     download.byExtensionId ||
-    !(download.totalBytes >= MIN_BYTES) ||
     !/^https?:/i.test(url) ||
     posted.has(url)
   ) {
     return;
   }
   if (!(await chrome.storage.local.get("takeOver")).takeOver) return;
+  const current = await withSize(download);
+  if (current?.state !== "in_progress" || !(current.totalBytes >= MIN_BYTES)) return;
   const storeId = download.cookieStoreId; // Firefox containers
   const filename = download.filename?.split(/[\\/]/).pop();
   const reply = await sendToApp({
