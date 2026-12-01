@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     last_modified TEXT,
     error TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    -- later columns are listed in ADDED_COLUMNS
 );
 CREATE TABLE IF NOT EXISTS segments (
     job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
@@ -35,6 +36,12 @@ CREATE TABLE IF NOT EXISTS segments (
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
+# Columns added after the first release; databases from before get them on open.
+ADDED_COLUMNS = {
+    "kind": "TEXT NOT NULL DEFAULT 'file'",  # file, stream or ytdlp
+    "max_height": "INTEGER",  # streams: best variant no taller than this
+    "page_url": "TEXT",  # the web page the media was found on, for the yt-dlp fallback
+}
 
 
 @dataclass
@@ -52,6 +59,9 @@ class Job:
     last_modified: str | None
     error: str | None
     created_at: str
+    kind: str  # for streams, size and downloaded count segments instead of bytes
+    max_height: int | None
+    page_url: str | None
 
 
 @dataclass
@@ -75,6 +85,11 @@ class Database:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.executescript(SCHEMA)
+        with self.transaction():
+            have = {row["name"] for row in self._db.execute("PRAGMA table_info(jobs)")}
+            for name, definition in ADDED_COLUMNS.items():
+                if name not in have:
+                    self._db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
 
     @contextmanager
     def transaction(self):
@@ -87,10 +102,20 @@ class Database:
             raise
         self._db.execute("COMMIT")
 
-    def add(self, url: str, headers: dict[str, str], dest: str, segments: int) -> int:
+    def add(
+        self,
+        url: str,
+        headers: dict[str, str],
+        dest: str,
+        segments: int,
+        kind: str = "file",
+        max_height: int | None = None,
+        page_url: str | None = None,
+    ) -> int:
         return self._db.execute(
-            "INSERT INTO jobs (url, headers, dest, segments) VALUES (?, ?, ?, ?)",
-            (url, json.dumps(headers), dest, segments),
+            "INSERT INTO jobs (url, headers, dest, segments, kind, max_height, page_url)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (url, json.dumps(headers), dest, segments, kind, max_height, page_url),
         ).lastrowid
 
     def get(self, job_id: int) -> Job:

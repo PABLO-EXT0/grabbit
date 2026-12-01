@@ -8,6 +8,7 @@ A 'running' job whose lock is free belongs to a dead process and is queued again
 import asyncio
 import logging
 import os
+import shutil
 import sqlite3
 from contextlib import suppress
 from dataclasses import dataclass
@@ -18,7 +19,9 @@ import httpx
 
 from .db import Database, Job
 from .osutil import try_lock
-from .segmenter import download, part_path, unique_path
+from .segmenter import download, part_path, parts_dir, unique_path
+from .streams.download import download_stream
+from .streams.ytdlp import download_ytdlp, usable
 
 DEFAULT_MAX_JOBS = 3
 POLL = 0.25  # how quickly changes made by other processes are noticed
@@ -35,6 +38,7 @@ class Event:
     speed: float = 0.0  # bytes per second
     eta: float | None = None  # seconds
     error: str | None = None
+    kind: str = "file"  # for streams, downloaded and size count segments
 
 
 class JobQueue:
@@ -91,6 +95,21 @@ class JobQueue:
         self.emit(job_id)
         self._wake.set()
 
+    def use_ytdlp(self, job_id: int) -> None:
+        """Queue a failed stream again, this time for yt-dlp to fetch from its web page."""
+        lock = self._lock(job_id)
+        if lock is None:
+            raise ValueError(f"job {job_id} is busy")
+        with lock:
+            if not usable(self.db.get(job_id)):
+                raise ValueError(f"yt-dlp can't be used for job {job_id}")
+            self._transition(
+                job_id, "queued", {"failed"}, kind="ytdlp", error=None, size=None, downloaded=0
+            )
+            self._discard(job_id)
+        self.emit(job_id)
+        self._wake.set()
+
     async def cancel(self, job_id: int) -> None:
         self._transition(job_id, "cancelled", {"queued", "running", "paused", "failed"})
         if await self._stop(job_id):
@@ -119,6 +138,7 @@ class JobQueue:
         job = self.db.get(job_id)
         if job.path:
             part_path(job.path).unlink(missing_ok=True)
+            _remove_parts(job)
         self.db.save_segments(job_id, [])
         self.db.update(job_id, path=None)
 
@@ -172,14 +192,16 @@ class JobQueue:
         limits = httpx.Limits(max_connections=None, max_keepalive_connections=None)
         try:
             async with httpx.AsyncClient(timeout=self.timeout, limits=limits) as client:
-                await download(
+                engines = {"file": download, "stream": download_stream, "ytdlp": download_ytdlp}
+                engine = engines[job.kind]
+                await engine(
                     self.db,
                     job,
                     client,
                     retries=self.retries,
                     backoff=self.backoff,
                     interval=self.interval,
-                    report=partial(self._progress, job.id),
+                    report=partial(self._progress, job.id, job.kind),
                 )
             self._complete(job.id)
         except Exception as error:  # whatever went wrong, the job must not stay 'running'
@@ -197,6 +219,7 @@ class JobQueue:
                 path = unique_path(path, self.db.claimed_paths(job_id))
             os.replace(part_path(job.path), path)
             self.db.update(job_id, status="done", path=path)
+        _remove_parts(job)
 
     def _finished(self, job_id: int, lock, task: asyncio.Task) -> None:
         try:
@@ -216,14 +239,38 @@ class JobQueue:
     def emit(self, job_id: int) -> None:
         if self.subscribers:
             job = self.db.get(job_id)
-            self._publish(Event(job.id, job.status, job.downloaded, job.size, error=job.error))
+            self._publish(
+                Event(
+                    job.id,
+                    job.status,
+                    job.downloaded,
+                    job.size,
+                    error=job.error,
+                    kind=job.kind,
+                )
+            )
 
-    def _progress(self, job_id: int, done: int, size: int | None, speed: float) -> None:
-        eta = (size - done) / speed if size is not None and speed > 0 else None
-        self._publish(Event(job_id, "running", done, size, speed, eta))
+    def _progress(
+        self,
+        job_id: int,
+        kind: str,
+        done: int,
+        size: int | None,
+        speed: float,
+        eta: float | None = None,
+    ) -> None:
+        if eta is None and kind != "stream" and size is not None and speed > 0:
+            eta = (size - done) / speed
+        self._publish(Event(job_id, "running", done, size, speed, eta, kind=kind))
 
     def _publish(self, event: Event) -> None:
         for queue in self.subscribers:
             if queue.full():  # a slow subscriber loses the oldest event, never the newest
                 queue.get_nowait()
             queue.put_nowait(event)
+
+
+def _remove_parts(job: Job) -> None:
+    # Only stream jobs own such a folder; next to a plain file it would be the user's.
+    if job.kind != "file":
+        shutil.rmtree(parts_dir(job.path), ignore_errors=True)

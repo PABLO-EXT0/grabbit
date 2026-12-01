@@ -29,6 +29,7 @@ class FileServer(ThreadingHTTPServer):
         self.redirects: dict[str, str] = {}  # name -> Location
         self.dispositions: dict[str, str] = {}  # name -> Content-Disposition
         self.encodings: dict[str, str] = {}  # name -> Content-Encoding of the stored bytes
+        self.types: dict[str, str] = {}  # name -> Content-Type
         self.active = 0  # GET bodies being sent right now
         self.peak = 0
         self.requests: list[
@@ -101,7 +102,8 @@ class _Handler(BaseHTTPRequestHandler):
             status = 206
 
         self.send_response(status)
-        self.send_header("Content-Type", "application/octet-stream")
+        content_type = self.server.types.get(name, "application/octet-stream")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(end - start + 1))
         if self.server.ranges or self.server.advertise_ranges:
             self.send_header("Accept-Ranges", "bytes")

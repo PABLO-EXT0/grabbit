@@ -17,7 +17,7 @@ from typing import IO
 from urllib.parse import urlsplit
 
 from grabbit.core.osutil import try_lock
-from grabbit.core.probe import _safe_name
+from grabbit.core.probe import safe_name
 from grabbit.host.host import socket_path
 
 from .service import AppService
@@ -90,8 +90,7 @@ def _answer(service: AppService, show: Callable[[], None], line: bytes) -> dict:
 
 def _add(service: AppService, message: dict) -> int:
     url = _text(message, "url")
-    if _text(message, "kind") in ("hls", "dash"):
-        raise ValueError("HLS and DASH streams are not supported yet.")
+    stream = _text(message, "kind") in ("hls", "dash")
     headers = message.get("headers") or {}
     if not isinstance(headers, dict) or not all(isinstance(v, str) for v in headers.values()):
         raise ValueError("headers must be an object of strings")
@@ -103,7 +102,13 @@ def _add(service: AppService, message: dict) -> int:
         if value := _text(message, field):
             headers = {k: v for k, v in headers.items() if k.lower() != name.lower()}
             headers[name] = value
-    return service.add_download(url, headers, _file_name(_text(message, "title"), url))
+    return service.add_download(
+        url,
+        headers,
+        _file_name(_text(message, "title"), url, stream),
+        kind="stream" if stream else "file",
+        page_url=_text(message, "page_url") or None,
+    )
 
 
 def _text(message: dict, key: str) -> str:
@@ -115,14 +120,14 @@ def _text(message: dict, key: str) -> str:
     return value
 
 
-def _file_name(title: str, url: str) -> str | None:
-    """The page title plus the URL's media extension. None lets the engine pick a name."""
-    suffix = PurePosixPath(urlsplit(url).path).suffix.lower()
+def _file_name(title: str, url: str, stream: bool) -> str | None:
+    """The page title plus the media extension. None lets the engine pick a name."""
+    suffix = ".mp4" if stream else PurePosixPath(urlsplit(url).path).suffix.lower()
     if suffix not in MEDIA_SUFFIXES:
         return None
     title = title.encode(errors="replace").decode()  # lone surrogates can't be stored
     # a slash in a title is text, not a folder
-    name = _safe_name(re.sub(r"[/\\\x00-\x1f\x7f-\x9f]", "_", title))
+    name = safe_name(re.sub(r"[/\\\x00-\x1f\x7f-\x9f]", "_", title))
     if not name:
         return None
-    return name if name.lower().endswith(suffix) else _safe_name(name + suffix)
+    return name if name.lower().endswith(suffix) else safe_name(name + suffix)

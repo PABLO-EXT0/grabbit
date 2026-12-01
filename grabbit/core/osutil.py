@@ -2,6 +2,8 @@
 
 import fcntl
 import os
+import signal
+from contextlib import suppress
 from pathlib import Path
 from typing import IO
 
@@ -30,6 +32,12 @@ def pwrite_all(fd: int, data: bytes, offset: int) -> None:
     while view:
         written = os.pwrite(fd, view, offset)
         view, offset = view[written:], offset + written
+
+
+def kill_group(pid: int) -> None:
+    """Kill a process started in its own session, together with its children."""
+    with suppress(ProcessLookupError):
+        os.killpg(pid, signal.SIGKILL)
 
 
 sync_data = getattr(os, "fdatasync", os.fsync)  # macOS has no fdatasync

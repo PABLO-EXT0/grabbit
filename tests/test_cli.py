@@ -5,7 +5,8 @@ import time
 
 import pytest
 
-from grabbit.core.api import Manager
+from grabbit.core.__main__ import line, parse
+from grabbit.core.api import Event, Manager
 from tests.helpers import sha256
 
 
@@ -113,3 +114,10 @@ def test_errors_are_reported_without_traceback(cli, file_server):
         code, output = cli(*args)
         assert code != 0, args
         assert "Traceback" not in output, output
+
+
+def test_max_height_and_segment_progress():
+    assert parse(["add", "http://x/a.m3u8", "--max-height", "720"]).max_height == 720
+    shown = line(Event(1, "running", 2, 8, 2048, 90, kind="stream"), "a.mp4")
+    assert "2/8 segments" in shown and "25%" in shown and "2.0 KiB/s ETA 1:30" in shown
+    assert "? segments" in line(Event(1, "queued", 0, None, kind="stream"), "a.mp4")
