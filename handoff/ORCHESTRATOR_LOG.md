@@ -6,4 +6,6 @@ old one. If the orchestrator's context grows long, compact or hand over to a new
 | Phase | Status | Commit | Notes |
 |-------|--------|--------|-------|
 | 0 | merged, tagged `phase-0-done` | f63e548 | see `phase-0.md` |
-| 1 | not started: repository needs to be trusted in Claude Desktop | | |
+| 1 | merged, tagged `phase-1-done` | 9ee1bb0 | see `phase-1.md`; gate: lint, 70 tests, CLI hash check |
+| 2 | starting in a new session | | |
+| 3 | starting in a new session | | |
