@@ -42,8 +42,10 @@ def request(message: object) -> dict:
 
 def start_app() -> subprocess.Popen:
     # Own session and no inherited pipes: the app must outlive us and never write to the browser.
+    # in a packaged build the executable is the app itself
+    module = [] if getattr(sys, "frozen", False) else ["-m", "grabbit.app"]
     return subprocess.Popen(
-        [sys.executable, "-m", "grabbit.app", "--background"],
+        [sys.executable, *module, "--background"],
         start_new_session=True,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
@@ -114,6 +116,10 @@ def serve(stdin: BinaryIO, stdout: BinaryIO, args: list[str], allowed: str | Non
         reply(_handle(body) if trusted else _error("This extension is not allowed to use Grabbit."))
 
 
-if __name__ == "__main__":
+def main(args: list[str]) -> None:
     allowed = os.environ.get("GRABBIT_ALLOWED_ORIGINS")
-    serve(sys.stdin.buffer, sys.stdout.buffer, sys.argv[1:], allowed)
+    serve(sys.stdin.buffer, sys.stdout.buffer, args, allowed)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -79,3 +79,27 @@ def test_bad_extension_id_writes_nothing(tmp_path, bad):
     result = install(tmp_path, bad)
     assert result.returncode != 0 and "extension ID" in result.stderr
     assert list(tmp_path.iterdir()) == []
+
+
+def test_a_packaged_app_serves_as_the_host_itself(tmp_path):
+    app = tmp_path / "an app" / "grabbit"
+    app.parent.mkdir()
+    app.write_text('#!/bin/sh\necho "$@"\necho "$GRABBIT_ALLOWED_ORIGINS"\n')
+    app.chmod(0o755)
+    home = tmp_path / "home"
+    result = install(home, "--app", str(app), "a" * 32)
+    assert result.returncode == 0, result.stderr
+    wrapper = manifest(home, FIREFOX)["path"]
+    out = subprocess.run(
+        [wrapper, "caller"], capture_output=True, text=True, check=True, timeout=30
+    ).stdout.splitlines()
+    assert out == [
+        "--native-host caller",
+        f"chrome-extension://{'a' * 32}/ grabbit@grabbit.local",
+    ]
+
+
+def test_a_missing_packaged_app_writes_nothing(tmp_path):
+    result = install(tmp_path, "--app", str(tmp_path / "nope"))
+    assert result.returncode != 0 and "nope" in result.stderr
+    assert list(tmp_path.iterdir()) == []
