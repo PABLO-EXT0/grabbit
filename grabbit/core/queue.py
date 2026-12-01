@@ -18,13 +18,17 @@ from pathlib import Path
 import httpx
 
 from .db import Database, Job
+from .errors import describe
 from .osutil import try_lock
+from .probe import FetchError
 from .segmenter import download, part_path, parts_dir, unique_path
+from .streams.base import StreamError
 from .streams.download import download_stream
 from .streams.ytdlp import download_ytdlp, usable
 
 DEFAULT_MAX_JOBS = 3
 POLL = 0.25  # how quickly changes made by other processes are noticed
+FINISHED = {"done", "cancelled"}
 
 log = logging.getLogger(__name__)
 
@@ -119,6 +123,25 @@ class JobQueue:
                 self._discard(job_id)
         self.emit(job_id)
 
+    async def remove(self, job_id: int) -> None:
+        if self.db.get(job_id).status not in FINISHED:
+            try:
+                await self.cancel(job_id)
+            except ValueError:  # it may have finished in the meantime
+                if self.db.get(job_id).status not in FINISHED:
+                    raise
+        for _ in range(40):  # another process lets go once it notices the cancellation
+            if lock := self._lock(job_id):
+                break
+            await asyncio.sleep(POLL)
+        else:
+            raise ValueError(f"job {job_id} is busy")
+        with lock:
+            if self.db.get(job_id).status == "cancelled":  # a done job's path stays
+                self._discard(job_id)
+            self.db.delete(job_id)
+        log.info("job %s removed", job_id)
+
     def _transition(self, job_id: int, status: str, allowed: set[str], **fields) -> None:
         with self.db.transaction():
             current = self.db.get(job_id).status
@@ -189,6 +212,7 @@ class JobQueue:
         return None
 
     async def _run(self, job: Job) -> None:
+        log.info("job %s started (%s)", job.id, job.kind)
         limits = httpx.Limits(max_connections=None, max_keepalive_connections=None)
         try:
             async with httpx.AsyncClient(timeout=self.timeout, limits=limits) as client:
@@ -205,8 +229,11 @@ class JobQueue:
                 )
             self._complete(job.id)
         except Exception as error:  # whatever went wrong, the job must not stay 'running'
-            log.debug("job %s failed", job.id, exc_info=True)
-            message = str(error) or type(error).__name__
+            expected = isinstance(error, (httpx.HTTPError, FetchError, StreamError, OSError))
+            log.warning("job %s failed: %r", job.id, error, exc_info=not expected)
+            current = self.db.get(job.id)  # the engine may have chosen the file by now
+            folder = os.path.dirname(current.path or current.dest)
+            message = describe(error, folder)
             self.db.update(job.id, only_if="running", status="failed", error=message)
 
     def _complete(self, job_id: int) -> None:
@@ -219,6 +246,7 @@ class JobQueue:
                 path = unique_path(path, self.db.claimed_paths(job_id))
             os.replace(part_path(job.path), path)
             self.db.update(job_id, status="done", path=path)
+        log.info("job %s done: %s", job_id, path)
         _remove_parts(job)
 
     def _finished(self, job_id: int, lock, task: asyncio.Task) -> None:
