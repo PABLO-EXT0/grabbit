@@ -98,6 +98,7 @@
   chrome.runtime.onMessage.addListener((message) => {
     if (message.type === "count") show(message.count);
   });
+  document.addEventListener("yt-navigate-finish", place); // YouTube swaps videos without a reload
   addEventListener("scroll", () => buttons.size && place(), { capture: true, passive: true });
   // frames that load after detection ask for the count
   chrome.runtime.sendMessage({ type: "count" }).then((reply) => show(reply?.count), () => {});

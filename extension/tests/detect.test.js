@@ -129,3 +129,26 @@ test("formats names and sizes for display", () => {
   assert.equal(formatSize(5 * 1024 * 1024), "5.0 MiB");
   assert.equal(formatSize(3 * 1024 ** 3), "3.0 GiB");
 });
+
+const GV = "https://rr5---sn-x.googlevideo.com/videoplayback?id=o-A&itag=137&mime=video%2Fmp4&clen=9000000";
+
+test("googlevideo chunks collapse to one item per id and itag, typed by mime=", () => {
+  const chunk = (range, rn, headers = { "Content-Type": "application/octet-stream" }) =>
+    classify(response(`${GV}&range=${range}&rn=${rn}&rbuf=1`, headers, { statusCode: 206 }));
+  const a = chunk("0-999999", 1);
+  assert.deepEqual([a.kind, a.itag, a.size, a.contentType], ["video", "137", 9000000, "video/mp4"]);
+  assert.equal(a.url, GV);
+  let items = addItem([], a);
+  items = addItem(items, chunk("1000000-1999999", 2));
+  assert.equal(items.length, 1);
+  const audio = classify(response(GV.replace("137", "140").replace("video%2Fmp4", "audio%2Fmp4"), {}));
+  assert.equal(audio.kind, "audio");
+  assert.equal(addItem(items, audio).length, 2);
+});
+
+test("googlevideo: SABR streams, live segments and non-media are not items", () => {
+  const ump = classify(response(GV, { "Content-Type": "application/vnd.yt-ump" }));
+  assert.deepEqual(ump, { sabr: true });
+  assert.equal(classify(response(`${GV}&live=1&sq=5`, {})), null);
+  assert.equal(classify(response("https://rr5---sn-x.googlevideo.com/videoplayback?itag=18", {})), null);
+});

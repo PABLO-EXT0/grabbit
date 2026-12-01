@@ -28,6 +28,30 @@ const SEGMENT_TYPES = new Set(["video/mp2t", "video/iso.segment"]);
 // fMP4 streams may name their segments .mp4, e.g. "seg-12.mp4"
 const SEGMENT_NAME = /(^|[-_.])(seg|segment|frag|fragment|chunk)[-_]?\d+[^/]*$/i;
 
+const YT_NOISE = ["range", "rn", "rbuf"]; // vary per chunk request, not per stream
+
+/**
+ * A googlevideo.com/videoplayback response. Newer players POST one interleaved "UMP" stream
+ * (SABR: no itag, no mime): {sabr: true}, to be handed to yt-dlp. Older ones GET many small
+ * `range=` chunks per itag: one item per video id + itag, with the real type from `mime=`.
+ */
+function googlevideo(url, contentType) {
+  if (contentType === "application/vnd.yt-ump") return { sabr: true };
+  const mime = url.searchParams.get("mime") ?? "";
+  const kind = /^(video|audio)\//.exec(mime)?.[1];
+  // a live stream is one request per `sq=` segment: its manifest or the page is the way in
+  if (!kind || url.searchParams.has("live") || url.searchParams.get("source") === "yt_live_broadcast") {
+    return null;
+  }
+  YT_NOISE.forEach((name) => url.searchParams.delete(name));
+  const clen = url.searchParams.get("clen");
+  const size = /^\d+$/.test(clen ?? "") ? Number(clen) : null;
+  if (size !== null && size < MIN_SIZE) return null;
+  const itag = url.searchParams.get("itag");
+  const key = `${url.searchParams.get("id")}:${itag}`;
+  return { url: url.href, kind, contentType: mime, size, itag, key };
+}
+
 const isManifest = (item) => item.kind === "hls" || item.kind === "dash";
 const noFragment = (url) => url.split("#")[0];
 
@@ -60,6 +84,10 @@ export function classify(details) {
     .trim()
     .toLowerCase();
   if (contentType === "text/html") return null; // e.g. an error page at a .mp4 URL
+  const parsed = new URL(url);
+  if (/(^|\.)googlevideo\.com$/.test(parsed.hostname) && path === "/videoplayback") {
+    return googlevideo(parsed, contentType);
+  }
 
   const manifest = MANIFEST_TYPES[contentType];
   if (!manifest && (SEGMENT_EXTENSIONS.has(ext) || SEGMENT_TYPES.has(contentType))) {
@@ -78,7 +106,7 @@ export function classify(details) {
 
 /** Appends an item unless its URL is already listed. Returns `items` itself if nothing changed. */
 export function addItem(items, item) {
-  const old = items.find((i) => i.url === item.url);
+  const old = items.find((i) => i.url === item.url || (item.key && i.key === item.key));
   if (!old) return [...items, item].slice(-MAX_ITEMS);
   if (old.size !== null || item.size === null) return items;
   return items.map((i) => (i === old ? { ...old, size: item.size } : i));
@@ -141,6 +169,7 @@ export function pickItem(items, src) {
   const shown = listed(items);
   return (
     items.find((i) => i.url === noFragment(src ?? "")) ??
+    items.find((i) => i.kind === "page") ?? // YouTube: video and audio are separate, yt-dlp merges
     shown.find(isManifest) ?? // the first manifest is usually the master playlist
     shown.toSorted((a, b) => (b.size ?? 0) - (a.size ?? 0))[0]
   );
