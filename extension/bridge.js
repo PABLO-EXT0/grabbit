@@ -13,14 +13,24 @@ function referer(pageUrl, url) {
   return page.href;
 }
 
+/** The web page a stream was found on, for the app to fall back on. */
+function pageAddress(pageUrl) {
+  if (!/^https?:/i.test(pageUrl)) return "";
+  const page = new URL(pageUrl);
+  page.username = page.password = page.hash = "";
+  return page.href;
+}
+
 /** The native host's "add" message for a detected item with its `cookies`. */
 export function toMessage(item) {
+  const stream = item.kind === "hls" || item.kind === "dash";
   const message = {
     type: "add",
     url: item.url,
     kind: item.kind,
     title: item.tabTitle,
     referer: referer(item.pageUrl ?? "", item.url),
+    page_url: stream ? pageAddress(item.pageUrl ?? "") : "",
     user_agent: item.userAgent?.replace(UNSENDABLE, ""),
     cookies: item.cookies
       .map((c) => (c.name ? `${c.name}=${c.value}` : c.value))

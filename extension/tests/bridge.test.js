@@ -56,6 +56,17 @@ test("referer follows the browser's default policy", () => {
   assert.equal(referer("file:///home/me/page.html"), undefined);
 });
 
+test("a stream also says which page it was found on", () => {
+  const pageUrl = "https://user:pw@site.example/watch?v=1#t=2";
+  for (const kind of ["hls", "dash"]) {
+    const message = toMessage(item({ kind, pageUrl }));
+    assert.equal(message.page_url, "https://site.example/watch?v=1");
+  }
+  assert.equal(toMessage(item({ pageUrl })).page_url, undefined);
+  const local = item({ kind: "hls", pageUrl: "file:///home/me/page.html" });
+  assert.equal(toMessage(local).page_url, undefined);
+});
+
 function fakeChrome(send) {
   globalThis.chrome = { runtime: { sendNativeMessage: send } };
 }
