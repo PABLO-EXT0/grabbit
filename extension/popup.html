@@ -14,6 +14,10 @@
       .title { font-weight: 600; }
       .meta { opacity: 0.75; }
       button { padding: 4px 10px; cursor: pointer; }
+      #status { position: sticky; bottom: 0; margin: 8px 0 0; background: Canvas; }
+      #status:not(:empty) { padding: 8px 10px; border: 2px solid #888; border-radius: 6px; }
+      #status.ok { border-color: #2e9d52; }
+      #status.error { border-color: #d93f3f; }
     </style>
   </head>
   <body>

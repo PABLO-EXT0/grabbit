@@ -1,10 +1,43 @@
-/**
- * Stub: logs what would be sent. Phase 4 replaces this with native messaging.
- * `item` is a detected item plus `cookies` (chrome.cookies.Cookie[]).
- */
+const HOST = "com.grabbit.host";
+// the engine rejects anything else in a header value
+const UNSENDABLE = /[^\x20-\x7e]/g;
+
+/** The Referer the browser itself would send by default (strict-origin-when-cross-origin). */
+function referer(pageUrl, url) {
+  if (!/^https?:/i.test(pageUrl)) return "";
+  const page = new URL(pageUrl);
+  const target = new URL(url);
+  if (page.protocol === "https:" && target.protocol === "http:") return "";
+  if (page.origin !== target.origin) return `${page.origin}/`;
+  page.username = page.password = page.hash = "";
+  return page.href;
+}
+
+/** The native host's "add" message for a detected item with its `cookies`. */
+export function toMessage(item) {
+  const message = {
+    type: "add",
+    url: item.url,
+    kind: item.kind,
+    title: item.tabTitle,
+    referer: referer(item.pageUrl ?? "", item.url),
+    user_agent: item.userAgent?.replace(UNSENDABLE, ""),
+    cookies: item.cookies
+      .map((c) => (c.name ? `${c.name}=${c.value}` : c.value))
+      .filter((pair) => pair.search(UNSENDABLE) < 0)
+      .join("; "),
+  };
+  return Object.fromEntries(Object.entries(message).filter(([, value]) => value));
+}
+
+/** Hand `item` to the desktop app. Resolves to {ok: true, id} or {ok: false, error}. */
 export async function sendToApp(item) {
-  const { cookies, ...rest } = item;
-  // cookie values are secrets: log only how many there are
-  console.log("[grabbit] sendToApp (stub)", { ...rest, cookieCount: cookies.length });
-  return { ok: true, stub: true };
+  try {
+    const reply = await chrome.runtime.sendNativeMessage(HOST, toMessage(item));
+    if (reply?.ok) return reply;
+    return { ok: false, error: reply?.error || "Grabbit sent no answer." };
+  } catch (error) {
+    const advice = "Check that scripts/install_host.sh has been run.";
+    return { ok: false, error: `Could not reach Grabbit: ${error.message} ${advice}` };
+  }
 }

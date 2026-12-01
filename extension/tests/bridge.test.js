@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { sendToApp, toMessage } from "../bridge.js";
+
+const item = (extra) => ({
+  url: "https://cdn.example/v.mp4",
+  kind: "video",
+  tabTitle: "A video",
+  pageUrl: "https://cdn.example/watch?v=1#t=2",
+  userAgent: "Browser/1",
+  cookies: [],
+  ...extra,
+});
+
+test("maps a detected item to the host's add message", () => {
+  const cookies = [
+    { name: "a", value: "1" },
+    { name: "", value: "bare" },
+  ];
+  assert.deepEqual(toMessage(item({ cookies })), {
+    type: "add",
+    url: "https://cdn.example/v.mp4",
+    kind: "video",
+    title: "A video",
+    referer: "https://cdn.example/watch?v=1",
+    user_agent: "Browser/1",
+    cookies: "a=1; bare",
+  });
+});
+
+test("leaves out what is empty", () => {
+  const message = toMessage(item({ pageUrl: "", tabTitle: "" }));
+  assert.deepEqual(Object.keys(message), ["type", "url", "kind", "user_agent"]);
+});
+
+test("sends only values the engine accepts", () => {
+  const cookies = [
+    { name: "ok", value: "1" },
+    { name: "bad", value: "é" },
+    { name: "worse", value: "a\r\nb" },
+  ];
+  const message = toMessage(
+    item({ cookies, pageUrl: "https://üser:pw@cdn.example/ü page", userAgent: "Brøwser" }),
+  );
+  assert.equal(message.cookies, "ok=1");
+  assert.equal(message.referer, "https://cdn.example/%C3%BC%20page");
+  assert.equal(message.user_agent, "Brwser");
+});
+
+test("referer follows the browser's default policy", () => {
+  const referer = (pageUrl, url = "https://cdn.example/v.mp4") =>
+    toMessage(item({ pageUrl, url })).referer;
+  assert.equal(referer("https://site.example/private?t=1"), "https://site.example/");
+  assert.equal(referer("https://site.example/p", "http://cdn.example/v.mp4"), undefined);
+  assert.equal(referer("http://site.example/p"), "http://site.example/");
+  assert.equal(referer("file:///home/me/page.html"), undefined);
+});
+
+function fakeChrome(send) {
+  globalThis.chrome = { runtime: { sendNativeMessage: send } };
+}
+
+test("sends to the Grabbit host and returns its reply", async () => {
+  let sent;
+  fakeChrome(async (...args) => ((sent = args), { ok: true, id: 3 }));
+  assert.deepEqual(await sendToApp(item()), { ok: true, id: 3 });
+  assert.deepEqual(sent, ["com.grabbit.host", toMessage(item())]);
+});
+
+test("passes on the app's error", async () => {
+  fakeChrome(async () => ({ ok: false, error: "nope" }));
+  assert.deepEqual(await sendToApp(item()), { ok: false, error: "nope" });
+});
+
+test("an unreachable host is an error with advice", async () => {
+  fakeChrome(async () => {
+    throw new Error("Specified native messaging host not found.");
+  });
+  const reply = await sendToApp(item());
+  assert.equal(reply.ok, false);
+  assert.match(reply.error, /host not found.*install_host\.sh/);
+});
+
+test("an empty reply is an error", async () => {
+  fakeChrome(async () => undefined);
+  const reply = await sendToApp(item());
+  assert.equal(reply.ok, false);
+  assert.ok(reply.error);
+});
