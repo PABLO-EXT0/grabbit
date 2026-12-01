@@ -12,6 +12,7 @@ from pathlib import Path
 
 import httpx
 
+from .categories import category
 from .db import Database, Job, Segment
 from .osutil import pwrite_all, sync_data
 from .probe import FetchError, Info, check_status, fetch, probe
@@ -133,6 +134,8 @@ def reserve(db: Database, job: Job, filename: str, suffix: str | None = None) ->
         target /= filename
     if suffix and target.suffix.lower() != suffix:
         target = target.with_name(target.name + suffix)
+    if job.categorize:
+        target = target.parent / category(target.name) / target.name
     target.parent.mkdir(parents=True, exist_ok=True)
     with db.transaction():
         job.path = unique_path(target, db.claimed_paths(job.id))

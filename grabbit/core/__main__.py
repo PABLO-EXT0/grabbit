@@ -81,7 +81,10 @@ class Progress:
         self.seen[event.job_id] = event.status
         if not (self.tty or changed):
             return
-        job = self.manager.get(event.job_id)
+        try:
+            job = self.manager.get(event.job_id)
+        except KeyError:  # removed in the app meanwhile
+            return
         text = line(event, job.path.name if job.path else job.url)
         if not self.tty:
             print(text, flush=True)
@@ -106,7 +109,7 @@ async def run(manager: Manager, events: asyncio.Queue, target: int) -> None:
         except asyncio.CancelledError:  # Ctrl+C: pause, so nothing restarts unasked
             idle.cancel()
             mine = set(manager.active())
-            if manager.get(target).status == "queued":
+            if any(job.id == target and job.status == "queued" for job in manager.list()):
                 mine.add(target)
             for job_id in mine:
                 if manager.get(job_id).status in ("queued", "running"):

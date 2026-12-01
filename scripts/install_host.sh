@@ -1,23 +1,29 @@
 #!/usr/bin/env bash
 # Register Grabbit's native messaging host with Chrome, Chromium, Brave and Firefox (Linux).
 #
-#   scripts/install_host.sh [CHROME_EXTENSION_ID...]
+#   scripts/install_host.sh [--app PACKAGED_GRABBIT] [CHROME_EXTENSION_ID...]
 #
 # The ID is shown on the extension's card at chrome://extensions (brave://extensions) with
 # Developer mode on. Without an argument, the ID that Chrome gives this folder's extension/
 # when it is added with "Load unpacked" is used. Pass every ID if yours differ.
 # Firefox needs no ID: the manifest fixes it.
 #
-# Run `uv sync` first. The host points into this checkout: run this again after moving it.
+# Without --app the host runs from this checkout: run `uv sync` first, and run this again after
+# moving it. With --app (what scripts/install.sh does) the packaged program is the host.
 set -euo pipefail
 export LC_ALL=C
 
 die() { echo "install_host: $*" >&2; exit 1; }
 
 root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
-python=$root/.venv/bin/python
-host=$root/grabbit/host/host.py
-[[ -x $python ]] || die "$python is missing: run 'uv sync' first"
+if [[ ${1-} == --app ]]; then
+  [[ -x ${2-} && -f $2 ]] || die "not a program: ${2-}"
+  command=("$(realpath -- "$2")" --native-host)
+  shift 2
+else
+  command=("$root/.venv/bin/python" "$root/grabbit/host/host.py")
+  [[ -x ${command[0]} ]] || die "${command[0]} is missing: run 'uv sync' first"
+fi
 
 if (($# == 0)); then
   # Chrome derives an unpacked extension's ID from the SHA-256 of its path
@@ -28,13 +34,14 @@ for id; do
 done
 firefox_id=grabbit@grabbit.local
 
-chmod +x "$host"
 wrapper=${XDG_DATA_HOME:-$HOME/.local/share}/grabbit/grabbit-host
 mkdir -p "$(dirname -- "$wrapper")"
 allowed=$(printf 'chrome-extension://%s/ ' "$@")$firefox_id
 {
   echo '#!/usr/bin/env bash'
-  printf 'GRABBIT_ALLOWED_ORIGINS=%q exec %q %q "$@"\n' "$allowed" "$python" "$host"
+  printf 'GRABBIT_ALLOWED_ORIGINS=%q exec' "$allowed"
+  printf ' %q' "${command[@]}"
+  echo ' "$@"'
 } >"$wrapper"
 chmod 755 "$wrapper"
 

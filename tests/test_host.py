@@ -230,3 +230,11 @@ def test_add_starts_the_real_app_which_downloads(tmp_path, file_server):
                 time.sleep(0.05)
     assert app_pid() is None
     assert not host.socket_path().exists()  # a clean exit removes it
+
+
+def test_a_packaged_app_starts_itself(monkeypatch):
+    seen = []
+    monkeypatch.setattr(host.subprocess, "Popen", lambda command, **_: seen.append(command))
+    monkeypatch.setattr(host.sys, "frozen", True, raising=False)
+    host.start_app()
+    assert seen == [[host.sys.executable, "--background"]]

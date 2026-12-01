@@ -40,6 +40,7 @@ log = logging.getLogger(__name__)
 
 class MainWindow(QMainWindow):
     closed = Signal()
+    notify = Signal(str, str)  # title, text: something the user may be waiting for
 
     def __init__(self, service: AppService):
         super().__init__()
@@ -47,6 +48,9 @@ class MainWindow(QMainWindow):
         self.events: dict[int, Event] = {}  # latest per job, for speed and ETA
         self.statuses: dict[int, str] = {}
         self.ytdlp_ids: set[int] = set()  # failed jobs yt-dlp can be offered for
+        self.close_to_tray = False  # set once there is a tray icon to bring the window back
+        self._quitting = False
+        self._seen: dict[int, str] | None = None  # statuses at the last refresh
         self._tasks: set[asyncio.Task] = set()
         self.setWindowTitle("Grabbit")
         self.resize(960, 480)
@@ -85,12 +89,14 @@ class MainWindow(QMainWindow):
         self.cancel_action = action("Cancel", "Ctrl+K", self._cancel)
         self.remove_action = action("Remove", "Del", self._remove)
         self.ytdlp_action = action("Use yt-dlp", "Ctrl+Y", self._use_ytdlp)
+        self.file_action = action("Open file", "Ctrl+Shift+O", self._open_file)
         self.folder_action = action("Open folder", "Ctrl+O", self._open_folder)
+        self.table.cellDoubleClicked.connect(self._double_clicked)
         toolbar.addSeparator()
         self.settings_action = action("Settings", "Ctrl+,", self._settings)
         quit_action = QAction("Quit", self)
         quit_action.setShortcut(QKeySequence("Ctrl+Q"))
-        quit_action.triggered.connect(self.close)
+        quit_action.triggered.connect(self.quit)
         self.addAction(quit_action)
 
         store = service.settings.store
@@ -100,11 +106,30 @@ class MainWindow(QMainWindow):
             self.table.horizontalHeader().restoreState(header)
         self._update_actions()
 
+    def quit(self) -> None:
+        """Close for good, ending the app, even when closing only hides to the tray."""
+        self._quitting = True
+        self.close()
+
+    def allow_close(self, *_) -> None:
+        """The session is ending: let the window close."""
+        self._quitting = True
+
     def closeEvent(self, event) -> None:
         store = self.service.settings.store
         store.setValue("window/geometry", self.saveGeometry())
         store.setValue("window/columns", self.table.horizontalHeader().saveState())
         store.sync()
+        if self.close_to_tray and not self._quitting:
+            event.ignore()
+            self.hide()
+            if not store.value("tray/explained"):
+                store.setValue("tray/explained", 1)
+                self.notify.emit(
+                    "Grabbit is still running",
+                    "Downloads continue. Use the tray icon to open it or to quit.",
+                )
+            return
         super().closeEvent(event)
         self.closed.emit()
 
@@ -143,6 +168,20 @@ class MainWindow(QMainWindow):
             row = rows[job.id] if job.id in rows else self._append(job.id)
             self._show(row, job)
         self._update_actions()
+        self._announce(jobs)
+
+    def _announce(self, jobs: list[Job]) -> None:
+        """Notify about jobs that finished or failed since the last look."""
+        before, self._seen = self._seen, self.statuses
+        if before is None:  # what happened before the window existed is old news
+            return
+        for job in jobs:
+            if before.get(job.id) == job.status:
+                continue
+            if job.status == "done":
+                self.notify.emit("Download finished", printable(_name(job)))
+            elif job.status == "failed":
+                self.notify.emit("Download failed", printable(f"{_name(job)}: {job.error}"))
 
     def _id(self, row: int) -> int:
         return self.table.item(row, NAME).data(Qt.ItemDataRole.UserRole)
@@ -207,6 +246,7 @@ class MainWindow(QMainWindow):
         self.resume_action.setEnabled(bool(self._selected(RESUMABLE)))
         self.cancel_action.setEnabled(bool(self._selected(CANCELLABLE)))
         self.remove_action.setEnabled(bool(selected))
+        self.file_action.setEnabled(len(self._selected({"done"})) == len(selected) == 1)
         self.folder_action.setEnabled(len(selected) == 1)
         self.ytdlp_action.setEnabled(bool(self.ytdlp_ids.intersection(selected)))
 
@@ -280,6 +320,23 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage(printable(f"Could not do that: {error}"), 10000)
         self.refresh()
 
+    def _open_file(self) -> None:
+        for job_id in self._selected({"done"}):
+            self._open_job(job_id)
+
+    def _double_clicked(self, row: int, column: int) -> None:
+        if self.statuses.get(self._id(row)) == "done":
+            self._open_job(self._id(row))
+
+    def _open_job(self, job_id: int) -> None:
+        path = self.service.manager.get(job_id).path
+        self._open_path(path, path.is_file())
+
+    def _open_path(self, path, exists: bool) -> None:
+        """Hand a file or folder to the desktop's default program."""
+        if not (exists and QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))):
+            self.statusBar().showMessage(printable(f"Could not open {path}"), 10000)
+
     def _open_folder(self) -> None:
         for job_id in self._selected():
             job = self.service.manager.get(job_id)
@@ -290,8 +347,7 @@ class MainWindow(QMainWindow):
             else:
                 folder = os.path.dirname(job.dest)
             folder = os.path.normpath(folder)
-            if not (os.path.isdir(folder) and QDesktopServices.openUrl(QUrl.fromLocalFile(folder))):
-                self.statusBar().showMessage(printable(f"Could not open {folder}"), 10000)
+            self._open_path(folder, os.path.isdir(folder))
 
 
 def _name(job: Job) -> str:

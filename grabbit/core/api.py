@@ -85,12 +85,14 @@ class Manager:
         kind: str | None = None,
         max_height: int | None = None,
         page_url: str | None = None,
+        categorize: bool = False,
     ) -> int:
         """Queue a download into `dest` (a directory or a file name) and return its id.
 
         `kind` is "file" or "stream" (an HLS or DASH manifest, saved as mp4); by default it
         follows the URL's extension. `max_height` limits which stream variant is picked.
-        `page_url` is the web page a stream came from, for `use_ytdlp`.
+        `page_url` is the web page a stream came from, for `use_ytdlp`. With `categorize`
+        the file goes into a subfolder (Video, Audio, ...) chosen by its extension.
         """
         parsed = _web_url(url)
         if parsed is None:
@@ -114,7 +116,7 @@ class Manager:
             if name.lower() not in ENGINE_HEADERS:
                 kept[name] = value
         target = os.path.abspath(dest) + (os.sep if str(dest).endswith(os.sep) else "")
-        job_id = self._db.add(url, kept, target, segments, kind, max_height, page_url)
+        job_id = self._db.add(url, kept, target, segments, kind, max_height, page_url, categorize)
         self._queue.emit(job_id)
         return job_id
 
@@ -127,6 +129,13 @@ class Manager:
     async def cancel(self, job_id: int) -> None:
         """Stop the job and delete its partial file. Finished files are never touched."""
         await self._queue.cancel(job_id)
+
+    async def remove(self, job_id: int) -> None:
+        """Cancel if unfinished, then delete the job and its stored headers (cookies).
+
+        Finished files are never touched.
+        """
+        await self._queue.remove(job_id)
 
     def can_use_ytdlp(self, job: Job) -> bool:
         """Whether to offer yt-dlp: a stream that failed (not for DRM) and its page is known."""

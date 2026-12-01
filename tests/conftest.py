@@ -184,4 +184,6 @@ def runtime_dir(monkeypatch):
     # not tmp_path: unix socket paths are limited to about 100 bytes
     with tempfile.TemporaryDirectory(prefix="grabbit-") as path:
         monkeypatch.setenv("XDG_RUNTIME_DIR", path)
+        # apps started by tests must not notify the real desktop
+        monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
         yield Path(path)

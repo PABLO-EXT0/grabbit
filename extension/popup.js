@@ -5,6 +5,15 @@ const status = document.querySelector("#status");
 const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 const key = `tab:${tab.id}`;
 
+const toggle = document.querySelector("#take-over");
+const settings = await chrome.storage.local.get(["takeOver", "takeOverError"]);
+toggle.checked = Boolean(settings.takeOver);
+document.querySelector("#take-over-error").textContent = settings.takeOverError ?? "";
+toggle.addEventListener("change", () => {
+  document.querySelector("#take-over-error").textContent = "";
+  chrome.storage.local.set({ takeOver: toggle.checked, takeOverError: "" });
+});
+
 function toast(className, text) {
   status.className = className;
   status.textContent = text;

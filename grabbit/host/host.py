@@ -42,8 +42,10 @@ def request(message: object) -> dict:
 
 def start_app() -> subprocess.Popen:
     # Own session and no inherited pipes: the app must outlive us and never write to the browser.
+    # in a packaged build the executable is the app itself
+    module = [] if getattr(sys, "frozen", False) else ["-m", "grabbit.app"]
     return subprocess.Popen(
-        [sys.executable, "-m", "grabbit.app", "--background"],
+        [sys.executable, *module, "--background"],
         start_new_session=True,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
@@ -66,7 +68,8 @@ def forward(message: dict) -> dict:
             except NOT_RUNNING:
                 # exit code 0 means another instance was already starting: keep waiting for it
                 if app.poll() not in (None, 0) or time.monotonic() > deadline:
-                    return _error("Grabbit did not start. Run `python -m grabbit.app` to see why.")
+                    log = data_dir() / "logs" / "grabbit.log"
+                    return _error(f"Grabbit did not start. See {log} for the reason.")
     # Never resend after connecting: the download may already be queued.
     except (OSError, ValueError) as error:
         return _error(f"No answer from Grabbit: {error}")
@@ -113,6 +116,10 @@ def serve(stdin: BinaryIO, stdout: BinaryIO, args: list[str], allowed: str | Non
         reply(_handle(body) if trusted else _error("This extension is not allowed to use Grabbit."))
 
 
-if __name__ == "__main__":
+def main(args: list[str]) -> None:
     allowed = os.environ.get("GRABBIT_ALLOWED_ORIGINS")
-    serve(sys.stdin.buffer, sys.stdout.buffer, sys.argv[1:], allowed)
+    serve(sys.stdin.buffer, sys.stdout.buffer, args, allowed)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

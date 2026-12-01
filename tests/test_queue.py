@@ -129,6 +129,23 @@ async def test_close_leaves_jobs_queued_for_next_start(tmp_path, file_server):
         assert manager.get(job_id).status == "done"
 
 
+async def test_a_paused_job_survives_a_restart_and_resumes(tmp_path, file_server, test_files):
+    file_server.delay = 0.02
+    db = tmp_path / "jobs.db"
+    async with Manager(db, interval=0.05) as manager:
+        job_id = manager.add(file_server.url("50mb.bin"), None, tmp_path)
+        await until(lambda: manager.get(job_id).downloaded > 0)
+        await manager.pause(job_id)
+    file_server.delay = 0
+    async with Manager(db) as manager:
+        job = manager.get(job_id)
+        assert job.status == "paused" and 0 < job.downloaded < job.size
+        manager.resume(job_id)
+        await drain(manager)
+        assert manager.get(job_id).status == "done"
+    assert (tmp_path / "50mb.bin").read_bytes() == test_files["50mb.bin"]
+
+
 async def test_progress_events(manager, file_server, tmp_path):
     events = manager.subscribe()
     file_server.delay = 0.01
@@ -153,3 +170,39 @@ async def test_slow_subscriber_keeps_latest_events(manager, file_server, tmp_pat
     assert events.qsize() == 2
     events.get_nowait()
     assert events.get_nowait().status == "done"
+
+
+async def test_remove_forgets_the_job_and_its_cookies(manager, file_server, tmp_path):
+    secret = "session=s3cretc00kie"
+    job_id = manager.add(file_server.url("1mb.bin"), {"Cookie": secret}, tmp_path)
+    await drain(manager)
+    await manager.remove(job_id)
+    assert manager.list() == []
+    with pytest.raises(KeyError):
+        manager.get(job_id)
+    assert (tmp_path / "1mb.bin").exists()
+    # gone from the files too, not only from the table
+    for file in tmp_path.glob("jobs.db*"):
+        if file.is_file():
+            assert secret.encode() not in file.read_bytes(), file.name
+
+
+async def test_remove_running_job_deletes_its_partial_file(manager, file_server, tmp_path):
+    file_server.delay = 0.05
+    job_id = manager.add(file_server.url("50mb.bin"), None, tmp_path)
+    await until(lambda: manager.get(job_id).downloaded > 0)
+    await manager.remove(job_id)
+    assert manager.list() == []
+    assert not list(tmp_path.glob("50mb.bin*"))
+
+
+async def test_remove_job_run_by_another_manager(tmp_path, file_server):
+    file_server.delay = 0.05
+    db = tmp_path / "jobs.db"
+    async with Manager(db, interval=0.05) as runner:
+        job_id = runner.add(file_server.url("50mb.bin"), None, tmp_path)
+        await until(lambda: runner.get(job_id).downloaded > 0)
+        await Manager(db).remove(job_id)
+        await drain(runner)
+        assert runner.list() == []
+        assert not list(tmp_path.glob("50mb.bin*"))

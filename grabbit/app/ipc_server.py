@@ -105,7 +105,8 @@ def _add(service: AppService, message: dict) -> int:
     return service.add_download(
         url,
         headers,
-        _file_name(_text(message, "title"), url, stream),
+        # a download taken over from the browser already has a name
+        safe_name(_text(message, "filename")) or _file_name(_text(message, "title"), url, stream),
         kind="stream" if stream else "file",
         page_url=_text(message, "page_url") or None,
     )

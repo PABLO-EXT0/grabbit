@@ -238,3 +238,8 @@ async def test_disk_error_fails_the_job(manager, file_server, out):
     job = await fetch(manager, file_server.url("1mb.bin"), out / "file" / "x")
     assert job.status == "failed"
     assert job.error
+
+
+async def test_expired_link_explains_what_to_do(manager, file_server, out):
+    job = await fetch(manager, file_server.url("gone.bin"), out)
+    assert job.error.startswith("HTTP 404 Not Found") and "expired" in job.error

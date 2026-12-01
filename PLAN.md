@@ -27,8 +27,17 @@
 | 6 | Polish, packaging, e2e, README | all | no |
 
 ## Definition of done (whole project)
-- Play a video on a normal site → extension shows it → click → appears in the app → downloads → playable file on disk.
-- HLS and DASH (non-DRM) end up as a single playable mp4.
-- Pause/resume survives app restart.
-- `pytest` green on `main`; README explains install of app + extension + native host.
-- DRM streams are detected and refused with a clear message.
+Ticked only where there is evidence (phase 6, branch `phase-6`; see `handoff/FINAL.md`).
+
+- [ ] Play a video on a normal site → extension shows it → click → appears in the app → downloads → playable file on disk.
+  - Passes in headless Firefox 161 against a local page (`uv run python -m tests.firefox_e2e`).
+    No real website and no visible desktop tried.
+- [x] HLS and DASH (non-DRM) end up as a single playable mp4.
+  - `tests/test_streams.py` (ffprobe and full decode), `scripts/e2e.sh`, `tests.firefox_e2e`.
+- [x] Pause/resume survives app restart.
+  - `test_a_paused_job_survives_a_restart_and_resumes`, `test_resume_after_kill`,
+    `test_close_leaves_jobs_queued_for_next_start`.
+- [ ] `pytest` green on `main`; README explains install of app + extension + native host.
+  - `README.md` has all three, and `pytest` is green on `phase-6`. Tick after running it on `main`.
+- [x] DRM streams are detected and refused with a clear message.
+  - `tests/test_streams.py` (`*drm*`): "Protected (DRM) content can't be downloaded".

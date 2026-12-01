@@ -14,6 +14,8 @@
       .title { font-weight: 600; }
       .meta { opacity: 0.75; }
       button { padding: 4px 10px; cursor: pointer; }
+      .option { display: flex; gap: 6px; align-items: center; padding-top: 8px; border-top: 1px solid #8884; }
+      #take-over-error:empty { display: none; }
       #status { position: sticky; bottom: 0; margin: 8px 0 0; background: Canvas; }
       #status:not(:empty) { padding: 8px 10px; border: 2px solid #888; border-radius: 6px; }
       #status.ok { border-color: #2e9d52; }
@@ -24,6 +26,11 @@
     <h1>Detected media</h1>
     <p id="empty" hidden>Nothing detected on this tab. Start playing a video, or reload the page.</p>
     <ul id="items"></ul>
+    <label class="option">
+      <input type="checkbox" id="take-over">
+      Take over browser downloads of 10 MB and more
+    </label>
+    <p id="take-over-error" class="meta" role="alert"></p>
     <p id="status" role="status"></p>
     <script type="module" src="popup.js"></script>
   </body>

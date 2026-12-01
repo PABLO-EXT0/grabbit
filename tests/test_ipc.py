@@ -215,3 +215,9 @@ async def test_running_app_accepts_downloads(qapp, tmp_path, service, file_serve
         with suppress(asyncio.CancelledError):
             await app
     assert not host.socket_path().exists()
+
+
+async def test_add_uses_the_browsers_file_name(server, service, tmp_path):
+    message = add(url="http://127.0.0.1:1/get?id=3", kind="file", filename="/home/x/..My.iso")
+    assert (await send(message))["ok"]
+    assert service.manager.get(1).dest == str(tmp_path / "downloads" / "My.iso")

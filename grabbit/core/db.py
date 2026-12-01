@@ -41,6 +41,7 @@ ADDED_COLUMNS = {
     "kind": "TEXT NOT NULL DEFAULT 'file'",  # file, stream or ytdlp
     "max_height": "INTEGER",  # streams: best variant no taller than this
     "page_url": "TEXT",  # the web page the media was found on, for the yt-dlp fallback
+    "categorize": "INTEGER NOT NULL DEFAULT 0",  # sort into a subfolder by file type
 }
 
 
@@ -62,6 +63,7 @@ class Job:
     kind: str  # for streams, size and downloaded count segments instead of bytes
     max_height: int | None
     page_url: str | None
+    categorize: int
 
 
 @dataclass
@@ -84,6 +86,7 @@ class Database:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA foreign_keys=ON")
+        self._db.execute("PRAGMA secure_delete=ON")  # a removed job's cookies are overwritten
         self._db.executescript(SCHEMA)
         with self.transaction():
             have = {row["name"] for row in self._db.execute("PRAGMA table_info(jobs)")}
@@ -111,11 +114,12 @@ class Database:
         kind: str = "file",
         max_height: int | None = None,
         page_url: str | None = None,
+        categorize: bool = False,
     ) -> int:
         return self._db.execute(
-            "INSERT INTO jobs (url, headers, dest, segments, kind, max_height, page_url)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (url, json.dumps(headers), dest, segments, kind, max_height, page_url),
+            "INSERT INTO jobs (url, headers, dest, segments, kind, max_height, page_url,"
+            " categorize) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (url, json.dumps(headers), dest, segments, kind, max_height, page_url, categorize),
         ).lastrowid
 
     def get(self, job_id: int) -> Job:
@@ -141,6 +145,12 @@ class Database:
             query += " AND status = ?"
             values.append(only_if)
         self._db.execute(query, values)
+
+    def delete(self, job_id: int) -> None:
+        """Forget a job, its segments and its headers."""
+        self._db.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        # The write-ahead log still holds older copies of the row until it is emptied.
+        self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
     def claimed_paths(self, excluding: int) -> set[str]:
         """Destination files that other unfinished jobs will write to."""
