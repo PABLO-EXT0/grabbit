@@ -34,6 +34,7 @@ def isolate(home: Path) -> None:
     (home / "run").mkdir(mode=0o700)
     os.environ |= {
         "HOME": str(home),
+        "USERPROFILE": str(home),  # what Windows goes by
         "GRABBIT_HOME": str(home / "data"),
         "XDG_RUNTIME_DIR": str(home / "run"),
         "QT_QPA_PLATFORM": "offscreen",
@@ -79,7 +80,10 @@ def run(home: Path, packaged: str | None) -> None:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     isolate(home)
     if packaged:
-        app_command, host_command = [packaged], [packaged, "--native-host"]
+        program = Path(packaged)
+        beside = program.with_name(f"grabbit-host{program.suffix}")  # the Windows build's own
+        app_command = [packaged]
+        host_command = [str(beside)] if beside.is_file() else [packaged, "--native-host"]
     else:
         app_command = [sys.executable, "-m", "grabbit.app"]
         host_command = [sys.executable, host.__file__]
@@ -108,12 +112,13 @@ def run(home: Path, packaged: str | None) -> None:
             print(f"ok  {title}: {target.name}, {target.stat().st_size} bytes")
         cookies = {h.get("cookie") for _, _, h in server.requests}
         assert cookies == {f"session={SECRET}"}, cookies
-        app.send_signal(signal.SIGTERM)
-        assert app.wait(timeout=30) == 0, f"the app exited with {app.returncode}"
-        assert not host.socket_path().exists()
-        text = log.read_text()
+        if os.name == "posix":  # Windows cannot ask another process to quit
+            app.send_signal(signal.SIGTERM)
+            assert app.wait(timeout=30) == 0, f"the app exited with {app.returncode}"
+            assert not host.socket_path().exists()
+        text = log.read_text(encoding="utf-8")
         assert "Grabbit starting" in text and SECRET not in text
-        print("ok  clean exit, log written without cookies")
+        print("ok  log written without cookies")
     except BaseException:
         if log.is_file():
             print(log.read_text()[-4000:], file=sys.stderr)

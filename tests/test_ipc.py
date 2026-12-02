@@ -1,4 +1,7 @@
-"""The app's end of the IPC socket: real AppService, real Manager, real unix socket."""
+"""The app's end of the IPC socket: real AppService, real Manager, real socket.
+
+Every test runs over the unix socket and over the loopback port Windows uses.
+"""
 
 import asyncio
 import json
@@ -19,6 +22,21 @@ from grabbit.app.service import AppService, Settings
 from grabbit.core.api import Manager
 from grabbit.host import host
 from tests.helpers import until
+
+
+@pytest.fixture(autouse=True, params=["unix", "tcp"])
+def transport(request, monkeypatch):
+    if request.param == "unix" and not hasattr(socket, "AF_UNIX"):
+        pytest.skip("no unix sockets here")
+    monkeypatch.setattr(host, "USE_TCP", request.param == "tcp")
+    return request.param
+
+
+async def connect():
+    """A raw connection that is past the handshake."""
+    sock = await asyncio.to_thread(host._connect)
+    sock.setblocking(False)
+    return await asyncio.open_connection(sock=sock)
 
 
 @pytest.fixture(scope="session")
@@ -152,7 +170,7 @@ async def test_a_video_is_not_turned_into_a_stream(server, service):
 
 
 async def test_invalid_json_gets_an_error_reply(server):
-    reader, writer = await asyncio.open_unix_connection(host.socket_path())
+    reader, writer = await connect()
     writer.write(b"not json\n")
     assert json.loads(await reader.readline())["ok"] is False
     writer.close()
@@ -165,16 +183,16 @@ async def test_ping_and_show(server, shown):
     assert shown == [True]
 
 
-async def test_socket_is_private_and_removed_afterwards(service):
+async def test_socket_is_private_and_removed_afterwards(service, transport):
     async with ipc_server.serve(service, lambda: None):
         mode = host.socket_path().stat().st_mode
-        assert stat.S_ISSOCK(mode) and stat.S_IMODE(mode) == 0o600
+        if os.name == "posix":
+            assert stat.S_ISSOCK(mode) == (transport == "unix") and stat.S_IMODE(mode) == 0o600
     assert not host.socket_path().exists()
 
 
 async def test_stale_socket_is_replaced(service):
-    with socket.socket(socket.AF_UNIX) as dead:
-        dead.bind(str(host.socket_path()))
+    host.socket_path().write_text("left behind")
     async with ipc_server.serve(service, lambda: None):
         assert await send({"type": "ping"}) == {"ok": True}
 
@@ -190,7 +208,7 @@ def test_only_one_instance_can_claim_the_socket():
 async def test_silent_client_does_not_block_shutdown(service):
     async with asyncio.timeout(5):
         async with ipc_server.serve(service, lambda: None):
-            _, writer = await asyncio.open_unix_connection(host.socket_path())
+            _, writer = await connect()
     writer.close()
 
 
@@ -232,3 +250,42 @@ async def test_a_page_goes_to_ytdlp_when_installed(server, service, monkeypatch)
     assert (await send(message))["ok"]
     job = service.manager.get(1)
     assert (job.kind, job.url, job.page_url) == ("ytdlp", message["url"], message["url"])
+
+
+@pytest.fixture
+def tcp(monkeypatch, transport):
+    if transport != "tcp":
+        pytest.skip("only the port needs a secret")
+
+
+@pytest.mark.parametrize(
+    "first",
+    [b'{"type": "add", "url": "http://x/"}\n', b'{"nonce": "n"}\n{"proof": "guess"}\n', b"[]\n"],
+    ids=["no handshake", "wrong secret", "junk"],
+)
+async def test_a_caller_without_the_secret_is_dropped(tcp, server, service, first):
+    port = json.loads(host.socket_path().read_text())["port"]
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    writer.write(first + json.dumps(add()).encode() + b"\n")
+    with suppress(ConnectionError):
+        await asyncio.wait_for(reader.read(), 5)  # until the app hangs up
+    writer.close()
+    assert service.manager.list() == []
+
+
+async def test_nothing_is_sent_to_whoever_took_over_the_port(tcp):
+    received = []
+
+    async def squatter(reader, writer):
+        received.append(await reader.readline())
+        writer.write(b'{"nonce": "n", "proof": "guess"}\n')
+        received.append(await reader.read())
+        writer.close()
+
+    async with await asyncio.start_server(squatter, "127.0.0.1", 0) as other:
+        port = other.sockets[0].getsockname()[1]
+        host.socket_path().write_text(json.dumps({"port": port, "token": "secret"}))
+        with pytest.raises(host.NOT_RUNNING):
+            await send(add(cookies="session=private"))
+        await until(lambda: len(received) == 2)
+    assert received[1] == b"" and b"private" not in received[0]

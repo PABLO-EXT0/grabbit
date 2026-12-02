@@ -5,14 +5,12 @@ no cookies: they were captured for the media server, not for whatever the page l
 """
 
 import asyncio
-import os
-import shutil
 import sqlite3
 from collections import deque
 from contextlib import suppress
 
 from ..db import Database, Job
-from ..osutil import kill_group
+from ..osutil import find_tool, kill_group, own_session, replace
 from ..segmenter import part_path, parts_dir, reserve
 from .base import DRM_MESSAGE, StreamError, output_name
 from .mux import tools
@@ -30,14 +28,14 @@ def usable(job: Job) -> bool:
         and job.status == "failed"
         and job.page_url
         and job.error != DRM_MESSAGE
-        and shutil.which("yt-dlp")
+        and find_tool("yt-dlp")
     )
 
 
 async def download_ytdlp(
     db: Database, job: Job, client, *, retries: int, backoff: float, interval: float, report
 ) -> None:
-    program = shutil.which("yt-dlp")
+    program = find_tool("yt-dlp")
     if not program:
         raise StreamError("yt-dlp is not installed.")
     ffmpeg, _ = tools()
@@ -66,7 +64,7 @@ async def download_ytdlp(
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        start_new_session=True,  # so that stopping also stops the ffmpeg it starts
+        **own_session(),  # so that stopping also stops the ffmpeg it starts
     )
     errors = deque(maxlen=20)
 
@@ -89,7 +87,7 @@ async def download_ytdlp(
     if not result.is_file():
         raise StreamError("yt-dlp finished without producing an mp4 file")
     size = result.stat().st_size
-    os.replace(result, part_path(path))
+    replace(result, part_path(path))
     db.update(job.id, size=size, downloaded=size)
 
 

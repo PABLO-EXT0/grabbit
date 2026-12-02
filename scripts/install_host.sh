@@ -4,8 +4,9 @@
 #   scripts/install_host.sh [--app PACKAGED_GRABBIT] [CHROME_EXTENSION_ID...]
 #
 # The ID is shown on the extension's card at chrome://extensions (brave://extensions) with
-# Developer mode on. Without an argument, the ID that Chrome gives this folder's extension/
-# when it is added with "Load unpacked" is used. Pass every ID if yours differ.
+# Developer mode on. Without an argument, two IDs are allowed: the one Chrome gives this folder's
+# extension/ when it is added with "Load unpacked", and the fixed one of the folder that
+# scripts/build_extension.py makes. Pass every ID if yours differ.
 # Firefox needs no ID: the manifest fixes it.
 #
 # Without --app the host runs from this checkout: run `uv sync` first, and run this again after
@@ -27,7 +28,8 @@ fi
 
 if (($# == 0)); then
   # Chrome derives an unpacked extension's ID from the SHA-256 of its path
-  set -- "$(printf %s "$root/extension" | sha256sum | cut -c1-32 | tr 0-9a-f a-p)"
+  set -- "$(printf %s "$root/extension" | sha256sum | cut -c1-32 | tr 0-9a-f a-p)" \
+    pfjkjiofebbihjobolidpbeombgkfgpn # the key in build_extension.py
 fi
 for id; do
   [[ $id =~ ^[a-p]{32}$ ]] || die "not a Chrome extension ID (32 letters a-p): $id"

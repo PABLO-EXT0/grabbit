@@ -1,6 +1,6 @@
 # Grabbit
 
-A download manager for Linux with a browser extension that finds the video and audio playing on
+A download manager for Linux and Windows with a browser extension that finds the video and audio playing on
 a page and sends it to the app with one click.
 
 ## Features
@@ -8,15 +8,15 @@ a page and sends it to the app with one click.
 - Fast, resumable downloads over several connections. Pause and resume survive a restart.
 - HLS and DASH streams saved as a single mp4 (needs `ffmpeg`). If a stream fails and `yt-dlp`
   is installed, you can try it on the page instead.
-- Firefox, Chrome, Chromium and Brave extension: a list of detected media in the toolbar popup
+- Firefox, Chrome, Chromium, Brave and (on Windows) Edge extension: a list of detected media in the toolbar popup
   and a Download button over every visible video. If nothing was detected for a video
   (e.g. a custom player), the button hands the page to `yt-dlp` when it is installed.
 - Optional "Take over browser downloads of 10 MB and more".
 - Tray icon, notifications, Open file / Open folder, optional subfolders by file type.
 
-## Install
+## Install on Linux
 
-Needs Linux, `ffmpeg` and `ffprobe` (for streams), and `yt-dlp` if you want that fallback.
+For Windows, see [Windows](#windows). Needs `ffmpeg` and `ffprobe` (for streams), and `yt-dlp` if you want that fallback.
 `notify-send` is only used for notifications when there is no system tray.
 Building or running from a checkout needs [uv](https://docs.astral.sh/uv/).
 
@@ -70,10 +70,74 @@ a restart. A permanent install needs a copy signed by Mozilla, which this projec
 Firefox reads the host registration from `~/.mozilla/native-messaging-hosts/`, also when your
 profile lives under `~/.config/mozilla/firefox`. Flatpak and Snap browsers are not covered.
 
-**Chrome, Chromium, Brave:** open `chrome://extensions` (or `brave://extensions`), turn on
-**Developer mode**, click **Load unpacked** and choose the extension folder. If the ID on the
-extension's card is not one the install script printed, register it:
-`scripts/install_host.sh <ID>` (packaged: `scripts/install.sh <ID>`).
+**Chrome, Chromium, Brave:** build their folder, which leaves Firefox's settings out of the
+manifest:
+
+```bash
+make extension
+```
+
+Then open `chrome://extensions` (or `brave://extensions`), turn on **Developer mode**, click
+**Load unpacked** and choose `dist/chrome-extension` (the same files are zipped as
+`dist/grabbit-chrome-extension-<version>.zip`; unzip before loading). The install scripts allow
+its ID, `pfjkjiofebbihjobolidpbeombgkfgpn`. The plain extension folder loads in Chrome too, which
+may warn about the settings meant for Firefox. If the ID on the extension's card is not one the install script printed,
+register it: `scripts/install_host.sh <ID>` (packaged: `scripts/install.sh <ID>`).
+
+## Windows
+
+The build is made for 64-bit Windows 10 and 11 by GitHub Actions (see
+[Releases](#cutting-a-release)). It is not code-signed, so Windows may warn about it.
+
+### Install
+
+1. Unzip `Grabbit-windows-x64.zip`.
+2. In that folder, run (no administrator needed):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install_windows.ps1
+```
+
+This copies Grabbit to `%LOCALAPPDATA%\Grabbit`, adds a Start menu shortcut and registers the
+native host for Firefox, Chrome, Chromium, Edge and Brave (under `HKEY_CURRENT_USER`). To
+upgrade, quit Grabbit and run the new zip's script.
+
+### ffmpeg and yt-dlp
+
+Neither is in the zip: ffmpeg builds that can be passed on come with their own GPL or LGPL
+duties and weigh about 100 MB, and yt-dlp is only useful while it is new. Streams need
+`ffmpeg.exe` and `ffprobe.exe`; `yt-dlp.exe` is optional. Grabbit looks on `PATH`, then in its
+program folder, then in `%LOCALAPPDATA%\Grabbit\tools`, which upgrades leave alone. Either copy
+the programs into `tools`, or:
+
+```powershell
+winget install Gyan.FFmpeg
+```
+```powershell
+winget install yt-dlp.yt-dlp
+```
+
+After changing `PATH`, quit Grabbit and the browser, then start them again.
+
+### Browser extension
+
+**Chrome, Edge, Brave, Chromium:** open `chrome://extensions` (`edge://extensions`,
+`brave://extensions`), turn on **Developer mode**, click **Load unpacked** and choose
+`%LOCALAPPDATA%\Grabbit\chrome-extension`. Its ID is always
+`pfjkjiofebbihjobolidpbeombgkfgpn`, which the installer allows. After an upgrade, press the
+reload button on the extension's card.
+
+If you load a copy that shows another ID, allow it too:
+`install_windows.ps1 -ExtensionId <ID>`.
+
+**Firefox:** as [below](#2-extension), with `%LOCALAPPDATA%\Grabbit\extension\manifest.json`.
+
+### Uninstall
+
+Quit Grabbit and remove the extension. Delete `%LOCALAPPDATA%\Grabbit` (program, job list with
+cookies, settings, logs), the Start menu shortcut `Grabbit`, and the key
+`NativeMessagingHosts\com.grabbit.host` under `HKEY_CURRENT_USER\Software\` in `Mozilla`,
+`Google\Chrome`, `Chromium`, `Microsoft\Edge` and `BraveSoftware\Brave-Browser`.
 
 ## Usage
 
@@ -118,9 +182,10 @@ leaves out cookies and the query part of addresses.
 | 403 or "link expired" | Open the page again and send the media again. |
 
 Log file: `~/.local/share/grabbit/logs/grabbit.log` (or under `$XDG_DATA_HOME` /
-`$GRABBIT_HOME`).
+`$GRABBIT_HOME`); on Windows `%LOCALAPPDATA%\Grabbit\data\logs\grabbit.log`. On Windows, run
+the installer where these say to run `install_host.sh`.
 
-## Uninstall
+## Uninstall (Linux)
 
 Quit Grabbit and remove the extension in the browser. Then delete:
 
@@ -150,3 +215,29 @@ scripts/e2e.sh
 `scripts/e2e.sh dist/grabbit/grabbit` runs the same test against the packaged build.
 `uv run python -m tests.firefox_e2e` checks the extension in your installed Firefox, headless,
 with a temporary HOME and profile. All tests use local servers only.
+
+### Cutting a release
+
+`.github/workflows/windows.yml` tests and builds on Windows for every push, and attaches
+`Grabbit-windows-x64.zip` and the Chrome extension zip to a GitHub release for a tag `v*`. This
+repository has no remote yet: create one on GitHub and push first. Then raise `version` in
+`extension/manifest.json`, commit, and:
+
+```bash
+git tag v0.1.2
+```
+```bash
+git push origin main v0.1.2
+```
+
+To build on a Windows machine instead, with uv installed:
+
+```powershell
+uv run --group package pyinstaller --noconfirm --clean packaging/windows.spec
+```
+```powershell
+uv run python scripts/build_extension.py
+```
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/install_windows.ps1
+```

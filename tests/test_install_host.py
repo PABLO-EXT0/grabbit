@@ -4,11 +4,15 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
+from scripts.build_extension import CHROME_ID
 from tests.test_host import frame, unframe
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="bash scripts")
 
 ROOT = Path(__file__).parent.parent
 SCRIPT = ROOT / "scripts" / "install_host.sh"
@@ -65,9 +69,10 @@ def test_installed_host_serves_only_allowed_extensions(tmp_path, caller, ok):
     assert unframe(result.stdout)[0]["ok"] is ok
 
 
-def test_without_an_id_uses_the_one_of_the_unpacked_extension(tmp_path):
+def test_without_an_id_allows_the_unpacked_and_the_built_extension(tmp_path):
     assert install(tmp_path).returncode == 0
-    [origin] = manifest(tmp_path, BROWSERS[0])["allowed_origins"]
+    origin, built = manifest(tmp_path, BROWSERS[0])["allowed_origins"]
+    assert built == f"chrome-extension://{CHROME_ID}/"
     # Chrome: SHA-256 of the folder path, first 32 hex digits written as a-p
     digest = hashlib.sha256(str((ROOT / "extension").resolve()).encode()).hexdigest()[:32]
     expected = digest.translate(str.maketrans("0123456789abcdef", "abcdefghijklmnop"))

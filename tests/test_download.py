@@ -148,6 +148,7 @@ def test_add_rejects_bad_input(tmp_path, url, headers):
     assert manager.list() == []
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Windows has no file modes")
 def test_database_is_private(tmp_path):
     Manager(tmp_path / "data" / "jobs.db").add("http://x/", {"Cookie": "s=1"}, tmp_path)
     assert (tmp_path / "data" / "jobs.db").stat().st_mode & 0o077 == 0

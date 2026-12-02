@@ -1,24 +1,28 @@
 """The app's end of the socket the native messaging host talks to.
 
 Who may connect is decided by file permissions: the socket is readable by its owner only.
+On Windows it is a loopback port, and who may connect is who can read the secret in the
+user's own %LOCALAPPDATA% (see `host.socket_path`).
 """
 
 import asyncio
+import hmac
 import json
 import logging
 import os
 import re
-import shutil
+import secrets
 import socket
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from functools import partial
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import IO
 from urllib.parse import urlsplit
 
-from grabbit.core.osutil import try_lock
+from grabbit.core.osutil import BINARY, find_tool, replace, try_lock
 from grabbit.core.probe import safe_name
+from grabbit.host import host
 from grabbit.host.host import socket_path
 
 from .service import AppService
@@ -38,16 +42,20 @@ async def serve(service: AppService, show: Callable[[], None]):
     """Accept requests. The caller must hold the lock from `claim()`."""
     path = socket_path()
     path.unlink(missing_ok=True)  # left behind by a crash
-    sock = socket.socket(socket.AF_UNIX)
-    old = os.umask(0o177)  # private from the moment it exists
-    try:
-        sock.bind(str(path))
-    finally:
-        os.umask(old)
     clients: set[asyncio.StreamWriter] = set()
-    server = await asyncio.start_unix_server(
-        partial(_client, service, show, clients), sock=sock, limit=LIMIT
-    )
+    token = secrets.token_hex(32) if host.USE_TCP else None
+    handler = partial(_client, service, show, clients, token)
+    if token:
+        server = await asyncio.start_server(handler, "127.0.0.1", 0, limit=LIMIT)
+        _publish(path, server.sockets[0].getsockname()[1], token)
+    else:
+        sock = socket.socket(socket.AF_UNIX)
+        old = os.umask(0o177)  # private from the moment it exists
+        try:
+            sock.bind(str(path))
+        finally:
+            os.umask(old)
+        server = await asyncio.start_unix_server(handler, sock=sock, limit=LIMIT)
     try:
         yield
     finally:
@@ -57,10 +65,22 @@ async def serve(service: AppService, show: Callable[[], None]):
         path.unlink(missing_ok=True)
 
 
-async def _client(service, show, clients, reader, writer) -> None:
+def _publish(path: Path, port: int, token: str) -> None:
+    """Tell the native host where to connect, in one step and for this user only."""
+    temporary = path.with_name(path.name + ".new")
+    temporary.unlink(missing_ok=True)
+    fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | BINARY, 0o600)
+    with open(fd, "w", encoding="utf-8") as file:
+        json.dump({"port": port, "token": token}, file)
+    replace(temporary, path)
+
+
+async def _client(service, show, clients, token, reader, writer) -> None:
     clients.add(writer)
     try:
         async with asyncio.timeout(READ_TIMEOUT):
+            if token and not await _authenticate(reader, writer, token):
+                return
             line = await reader.readline()
         if line:
             writer.write(json.dumps(_answer(service, show, line)).encode() + b"\n")
@@ -70,6 +90,17 @@ async def _client(service, show, clients, reader, writer) -> None:
     finally:
         clients.discard(writer)
         writer.close()
+
+
+async def _authenticate(reader, writer, token: str) -> bool:
+    try:
+        nonce, mine = str(json.loads(await reader.readline())["nonce"]), secrets.token_hex(16)
+        hello = {"nonce": mine, "proof": host.proof(token, "server", nonce, mine)}
+        writer.write(json.dumps(hello).encode() + b"\n")
+        answer = str(json.loads(await reader.readline())["proof"])
+        return hmac.compare_digest(answer, host.proof(token, "client", nonce, mine))
+    except (KeyError, TypeError, RecursionError):
+        return False
 
 
 def _answer(service: AppService, show: Callable[[], None], line: bytes) -> dict:
@@ -92,7 +123,7 @@ def _answer(service: AppService, show: Callable[[], None], line: bytes) -> dict:
 def _add(service: AppService, message: dict) -> int:
     url = _text(message, "url")
     if _text(message, "kind") == "page":
-        if not shutil.which("yt-dlp"):
+        if not find_tool("yt-dlp"):
             raise ValueError("No downloadable stream found on this page. Install yt-dlp to try it.")
         return service.add_download(url, kind="ytdlp", page_url=url)
     stream = _text(message, "kind") in ("hls", "dash")

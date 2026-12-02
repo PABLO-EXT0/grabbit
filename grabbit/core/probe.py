@@ -7,6 +7,8 @@ from urllib.parse import unquote
 
 import httpx
 
+from .osutil import portable_name
+
 SECRET_HEADERS = {"cookie", "authorization", "proxy-authorization"}
 MAX_REDIRECTS = 10
 MAX_NAME_BYTES = 200  # leaves room under the usual 255 for " (n)" and ".part"
@@ -155,9 +157,9 @@ def safe_name(name: str) -> str:
     name = re.split(r"[/\\]", name)[-1]
     name = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", name).strip().lstrip(".").strip()
     if len(name.encode(errors="replace")) <= MAX_NAME_BYTES:
-        return name
+        return portable_name(name)
     stem, dot, suffix = name.rpartition(".")
     if not dot or len(suffix.encode()) > 16:
         stem, dot, suffix = name, "", ""
     room = MAX_NAME_BYTES - len((dot + suffix).encode())
-    return stem.encode()[:room].decode(errors="ignore") + dot + suffix
+    return portable_name(stem.encode()[:room].decode(errors="ignore") + dot + suffix)

@@ -4,8 +4,10 @@
 stdin/stdout carry 4-byte length-prefixed JSON, so nothing else may be printed.
 """
 
+import hmac
 import json
 import os
+import secrets
 import socket
 import struct
 import subprocess
@@ -14,24 +16,29 @@ import time
 from pathlib import Path
 from typing import BinaryIO
 
-from grabbit.core.osutil import data_dir
+from grabbit.core.osutil import WINDOWS, data_dir, start_detached
 
 MAX_MESSAGE = 1 << 20
 START_TIMEOUT = 20.0
 REPLY_TIMEOUT = 30.0
+HANDSHAKE_TIMEOUT = 5.0
+USE_TCP = WINDOWS  # Python has no unix sockets there
 NOT_RUNNING = (FileNotFoundError, ConnectionRefusedError)
 
 
 def socket_path() -> Path:
-    """Where the app listens: one JSON line in, one JSON line out."""
+    """Where the app listens: one JSON line in, one JSON line out.
+
+    With USE_TCP the file holds the app's port on 127.0.0.1 and a secret instead of
+    being a socket; both ends prove they know the secret before anything else is said.
+    """
     return Path(os.environ.get("XDG_RUNTIME_DIR") or data_dir()) / "grabbit.sock"
 
 
 def request(message: object) -> dict:
     """Ask the running app. Raises one of NOT_RUNNING if there is none."""
-    with socket.socket(socket.AF_UNIX) as sock:
+    with _connect() as sock:
         sock.settimeout(REPLY_TIMEOUT)
-        sock.connect(str(socket_path()))
         sock.sendall(json.dumps(message).encode() + b"\n")
         with sock.makefile("rb") as stream:
             reply = json.loads(stream.readline(MAX_MESSAGE))
@@ -40,17 +47,55 @@ def request(message: object) -> dict:
     return reply
 
 
+def proof(token: str, side: str, client: str, server: str) -> str:
+    return hmac.new(token.encode(), f"{side}:{client}:{server}".encode(), "sha256").hexdigest()
+
+
+def _connect() -> socket.socket:
+    if USE_TCP:
+        return _connect_tcp()
+    sock = socket.socket(socket.AF_UNIX)
+    try:
+        sock.settimeout(REPLY_TIMEOUT)
+        sock.connect(str(socket_path()))
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
+def _connect_tcp() -> socket.socket:
+    """Anyone may take over a port the app left behind, so it has to prove itself first."""
+    sock = None
+    try:
+        endpoint = json.loads(socket_path().read_text(encoding="utf-8"))
+        token = str(endpoint["token"])
+        sock = socket.create_connection(("127.0.0.1", int(endpoint["port"])), HANDSHAKE_TIMEOUT)
+        nonce = secrets.token_hex(16)
+        sock.sendall(json.dumps({"nonce": nonce}).encode() + b"\n")
+        with sock.makefile("rb") as stream:
+            hello = json.loads(stream.readline(1024))
+        theirs = str(hello["nonce"])
+        if not hmac.compare_digest(str(hello["proof"]), proof(token, "server", nonce, theirs)):
+            raise ValueError("not Grabbit")
+        mine = {"proof": proof(token, "client", nonce, theirs)}
+        sock.sendall(json.dumps(mine).encode() + b"\n")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        if sock:
+            sock.close()
+        # nothing of the request has been sent, so this is as good as no app
+        raise ConnectionRefusedError(f"Grabbit is not listening: {error}") from error
+    return sock
+
+
 def start_app() -> subprocess.Popen:
-    # Own session and no inherited pipes: the app must outlive us and never write to the browser.
-    # in a packaged build the executable is the app itself
-    module = [] if getattr(sys, "frozen", False) else ["-m", "grabbit.app"]
-    return subprocess.Popen(
-        [sys.executable, *module, "--background"],
-        start_new_session=True,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    if not getattr(sys, "frozen", False):
+        command = [sys.executable, "-m", "grabbit.app"]
+    elif WINDOWS:  # the host is a console program of its own beside the app
+        command = [str(Path(sys.executable).with_name("Grabbit.exe"))]
+    else:  # in a packaged build the executable is the app itself
+        command = [sys.executable]
+    return start_detached([*command, "--background"])
 
 
 def forward(message: dict) -> dict:
@@ -116,9 +161,18 @@ def serve(stdin: BinaryIO, stdout: BinaryIO, args: list[str], allowed: str | Non
         reply(_handle(body) if trusted else _error("This extension is not allowed to use Grabbit."))
 
 
-def main(args: list[str]) -> None:
+def allowed_origins() -> str | None:
+    """Set by the Linux wrapper script; on Windows, a file the installer puts beside the host."""
     allowed = os.environ.get("GRABBIT_ALLOWED_ORIGINS")
-    serve(sys.stdin.buffer, sys.stdout.buffer, args, allowed)
+    if allowed is None and getattr(sys, "frozen", False):
+        file = Path(sys.executable).with_name("allowed-origins.txt")
+        if file.is_file():
+            return file.read_text(encoding="utf-8-sig")
+    return allowed
+
+
+def main(args: list[str]) -> None:
+    serve(sys.stdin.buffer, sys.stdout.buffer, args, allowed_origins())
 
 
 if __name__ == "__main__":

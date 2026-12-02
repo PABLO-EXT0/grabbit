@@ -109,7 +109,8 @@ async def run(
 
 
 def _log_to_file() -> None:
-    logging.basicConfig(level=logging.INFO)  # and to the terminal, if there is one
+    if sys.stderr:  # a windowed Windows program has none
+        logging.basicConfig(level=logging.INFO)  # to the terminal too
     try:
         setup_logging(data_dir() / "logs" / "grabbit.log")
     except OSError:  # a full or read-only disk must not keep the app from starting
