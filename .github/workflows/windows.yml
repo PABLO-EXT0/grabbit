@@ -1,4 +1,4 @@
-name: Windows
+name: Build
 
 on: [push, pull_request, workflow_dispatch]
 
@@ -63,9 +63,42 @@ jobs:
             dist/grabbit-chrome-extension-*.zip
           if-no-files-found: error
 
+  linux:
+    runs-on: ubuntu-22.04 # an old glibc, so that the build runs on most distributions
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg libegl1 libgl1 libxkbcommon-x11-0 libdbus-1-3 libfontconfig1 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 libxcb-xkb1
+      - run: scripts/package.sh
+      - name: Tarball
+        run: |
+          out=dist/package/grabbit-linux-x64
+          mkdir -p $out/dist $out/scripts $out/grabbit/app
+          cp -R dist/grabbit $out/dist/
+          cp scripts/install.sh scripts/install_host.sh $out/scripts/
+          cp grabbit/app/icon.png $out/grabbit/app/
+          cp -R extension $out/
+          rm -rf $out/extension/tests $out/extension/package.json
+          cp README.md $out/
+          tar -C dist/package -czf dist/grabbit-linux-x64.tar.gz grabbit-linux-x64
+      - name: Install the tarball and run end to end against it
+        run: |
+          mkdir -p "$RUNNER_TEMP/unpacked" "$RUNNER_TEMP/home"
+          tar -C "$RUNNER_TEMP/unpacked" -xzf dist/grabbit-linux-x64.tar.gz
+          env -u XDG_CONFIG_HOME -u XDG_DATA_HOME HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/unpacked/grabbit-linux-x64/scripts/install.sh"
+          uv run python -m tests.e2e "$RUNNER_TEMP/home/.local/share/grabbit/app/grabbit"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: grabbit-linux
+          path: dist/grabbit-linux-x64.tar.gz
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, build]
+    needs: [test, build, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -73,6 +106,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: grabbit-windows
-      - run: gh release create "$GITHUB_REF_NAME" *.zip --repo "$GITHUB_REPOSITORY" --generate-notes --verify-tag
+      - uses: actions/download-artifact@v4
+        with:
+          name: grabbit-linux
+      - run: mv grabbit-chrome-extension-*.zip grabbit-chrome-extension.zip # a name the README can link
+      - run: gh release create "$GITHUB_REF_NAME" *.zip *.tar.gz --repo "$GITHUB_REPOSITORY" --generate-notes --verify-tag
         env:
           GH_TOKEN: ${{ github.token }}
