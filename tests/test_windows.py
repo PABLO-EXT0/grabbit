@@ -1,5 +1,6 @@
 """Windows-only behaviour, exercised on any OS by switching the flag."""
 
+import json
 import os
 import subprocess
 import sys
@@ -9,6 +10,7 @@ import pytest
 from grabbit.core import osutil
 from grabbit.core.probe import safe_name
 from grabbit.host import host
+from scripts import build_extension
 
 
 @pytest.fixture
@@ -111,3 +113,15 @@ def test_packaged_host_reads_who_is_allowed_from_beside_it(monkeypatch, tmp_path
     assert host.allowed_origins() is None
     (tmp_path / "allowed-origins.txt").write_bytes(b"\xef\xbb\xbfone two\r\n")
     assert host.allowed_origins().split() == ["one", "two"]
+
+
+def test_the_installer_agrees_with_the_rest():
+    """It cannot run here: at least its names must be the ones used everywhere else."""
+    script = (build_extension.ROOT / "scripts" / "install_windows.ps1").read_bytes()
+    text = script.decode("ascii")  # Windows PowerShell reads a file without a BOM as ANSI
+    manifest = json.loads((build_extension.SOURCE / "manifest.json").read_text(encoding="utf-8"))
+    assert f'$ChromeId = "{build_extension.CHROME_ID}"' in text
+    assert f'$FirefoxId = "{manifest["browser_specific_settings"]["gecko"]["id"]}"' in text
+    assert '$HostName = "com.grabbit.host"' in text
+    for browser in ("Mozilla", r"Google\Chrome", "Chromium", r"Microsoft\Edge", "Brave-Browser"):
+        assert browser in text, browser

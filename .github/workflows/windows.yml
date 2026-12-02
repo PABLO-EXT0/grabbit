@@ -1,0 +1,78 @@
+name: Windows
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+  QT_QPA_PLATFORM: offscreen
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: choco install ffmpeg -y --no-progress
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest
+
+  # Apart from the tests, so that there is a build to try even while one of them fails.
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: choco install ffmpeg -y --no-progress
+      - run: uv run --group package pyinstaller --noconfirm --clean --log-level WARN packaging/windows.spec
+      - run: uv run python scripts/build_extension.py
+      - name: End to end against the build
+        run: uv run python -m tests.e2e dist/Grabbit/Grabbit.exe
+      - name: Zip
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force dist/package | Out-Null
+          Copy-Item -Recurse dist/Grabbit dist/package/app
+          Copy-Item -Recurse dist/chrome-extension dist/package/chrome-extension
+          Copy-Item -Recurse extension dist/package/extension
+          Remove-Item -Recurse -Force dist/package/extension/tests, dist/package/extension/package.json
+          Copy-Item scripts/install_windows.ps1, README.md dist/package/
+          Compress-Archive -Path dist/package/* -DestinationPath dist/Grabbit-windows-x64.zip
+      - name: Install the zip and ask the installed host
+        shell: powershell # Windows PowerShell 5.1, what a user has
+        run: |
+          $ErrorActionPreference = "Stop"
+          Expand-Archive dist/Grabbit-windows-x64.zip "$env:RUNNER_TEMP/unzipped"
+          & "$env:RUNNER_TEMP/unzipped/install_windows.ps1"
+          uv run python -m tests.windows_install
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: grabbit-windows
+          path: |
+            dist/Grabbit-windows-x64.zip
+            dist/grabbit-chrome-extension-*.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: grabbit-windows
+      - run: gh release create "$GITHUB_REF_NAME" *.zip --repo "$GITHUB_REPOSITORY" --generate-notes --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}
