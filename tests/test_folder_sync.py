@@ -1,3 +1,4 @@
+import asyncio
 import os
 
 import pytest
@@ -80,3 +81,11 @@ async def test_find_duplicates_ignores_cancelled_jobs(manager, file_server, tmp_
     assert [j.id for j in manager.find_duplicates(url)] == [first]
     await until(lambda: manager.get(first).status == "done")
     assert manager.find_duplicates(file_server.url("other")) == []
+
+
+async def test_a_job_seen_as_done_is_no_longer_busy(manager, file_server, tmp_path):
+    job_id = manager.add(file_server.url("1mb.bin"), None, tmp_path)
+    async with asyncio.timeout(20):
+        while manager.get(job_id).status != "done":  # noqa: ASYNC110 - on purpose
+            await asyncio.sleep(0)  # look at every turn of the loop, as an unlucky timer does
+    manager.redownload(job_id)
