@@ -14,7 +14,7 @@ import httpx
 
 from .categories import category
 from .db import Database, Job, Segment
-from .osutil import pwrite_all, sync_data
+from .osutil import BINARY, pwrite_all, sync_data
 from .probe import FetchError, Info, check_status, fetch, probe
 
 MIN_SEGMENT = 64 * 1024
@@ -150,7 +150,7 @@ class _Transfer:
         self.part, self.segments = part, segments
 
     async def run(self, ranged, retries, backoff, interval, report: Report) -> None:
-        self.fd = os.open(self.part, os.O_WRONLY)
+        self.fd = os.open(self.part, os.O_WRONLY | BINARY)
         ticker = asyncio.create_task(self._tick(interval, report))
         try:
             if not ranged:

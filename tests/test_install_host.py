@@ -4,11 +4,14 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from tests.test_host import frame, unframe
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="bash scripts")
 
 ROOT = Path(__file__).parent.parent
 SCRIPT = ROOT / "scripts" / "install_host.sh"

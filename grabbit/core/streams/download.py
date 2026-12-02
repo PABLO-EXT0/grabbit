@@ -7,7 +7,6 @@ so whatever is there can be skipped on resume.
 import asyncio
 import hashlib
 import json
-import os
 import shutil
 import sqlite3
 from collections import deque
@@ -20,7 +19,7 @@ from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from ..db import Database, Job
-from ..osutil import sync_data
+from ..osutil import replace, sync_data
 from ..probe import check_status, fetch, scoped
 from ..segmenter import SPEED_WINDOW, part_path, parts_dir, reserve, retrying
 from . import dash, hls
@@ -179,7 +178,7 @@ class _Stream:
             temporary.write_bytes(_decrypt(temporary.read_bytes(), self.keys[url], iv))
         with open(temporary, "rb+") as handle:
             sync_data(handle.fileno())
-        os.replace(temporary, file)
+        replace(temporary, file)
 
     async def _tick(self, total: int, interval: float, report) -> None:
         loop = asyncio.get_running_loop()

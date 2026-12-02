@@ -9,6 +9,7 @@ import os
 import shutil
 from pathlib import Path
 
+from ..osutil import find_tool, quiet
 from .base import StreamError
 
 MISSING = "ffmpeg is not installed. Install it to download streams."
@@ -21,8 +22,8 @@ CHUNK = 1024 * 1024
 
 def tools() -> tuple[str, str]:
     """Paths of ffmpeg and ffprobe; GRABBIT_FFMPEG overrides the ffmpeg used."""
-    ffmpeg = shutil.which(os.environ.get("GRABBIT_FFMPEG", "ffmpeg"))
-    ffprobe = shutil.which("ffprobe")
+    ffmpeg = find_tool(os.environ.get("GRABBIT_FFMPEG", "ffmpeg"))
+    ffprobe = find_tool("ffprobe")
     if not (ffmpeg and ffprobe):
         raise StreamError(MISSING)
     return ffmpeg, ffprobe
@@ -123,6 +124,7 @@ async def _run(command: list[str]) -> str:
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        **quiet(),
     )
     try:
         out, errors = await process.communicate()

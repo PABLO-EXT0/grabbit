@@ -19,7 +19,7 @@ import httpx
 
 from .db import Database, Job
 from .errors import describe
-from .osutil import try_lock
+from .osutil import replace, try_lock
 from .probe import FetchError
 from .segmenter import download, part_path, parts_dir, unique_path
 from .streams.base import StreamError
@@ -282,7 +282,7 @@ class JobQueue:
             path = job.path
             if os.path.lexists(path):  # appeared while we were downloading
                 path = unique_path(path, self.db.claimed_paths(job_id))
-            os.replace(part_path(job.path), path)
+            replace(part_path(job.path), path)
             self.db.update(job_id, status="done", path=path)
         log.info("job %s done: %s", job_id, path)
         _remove_parts(job)

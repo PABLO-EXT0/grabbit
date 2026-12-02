@@ -15,7 +15,10 @@ from pathlib import Path
 
 import pytest
 
+from grabbit.core import osutil
 from grabbit.host import host
+
+unix = pytest.mark.skipif(not hasattr(socket, "AF_UNIX"), reason="stands in for the app")
 
 SCRIPT = Path(host.__file__)
 EXTENSION = "chrome-extension://" + "a" * 32 + "/"
@@ -120,6 +123,7 @@ def test_other_callers_are_refused(args, allowed, monkeypatch):
     assert reply == {"ok": False, "error": "This extension is not allowed to use Grabbit."}
 
 
+@unix
 def test_add_is_forwarded_to_the_running_app(monkeypatch):
     monkeypatch.setattr(host, "start_app", lambda: pytest.fail("the app is already running"))
     seen = []
@@ -129,6 +133,7 @@ def test_add_is_forwarded_to_the_running_app(monkeypatch):
     assert seen == [message]
 
 
+@unix
 @pytest.mark.parametrize("stale", [False, True], ids=["no socket", "stale socket"])
 def test_app_not_running_is_started_and_retried(monkeypatch, stale):
     if stale:
@@ -160,6 +165,7 @@ def test_app_that_does_not_come_up_is_an_error(monkeypatch, returncode):
     assert reply["ok"] is False and "did not start" in reply["error"]
 
 
+@unix
 def test_app_hanging_up_without_a_reply_is_an_error_and_is_not_resent(monkeypatch):
     monkeypatch.setattr(host, "start_app", lambda: pytest.fail("must not send twice"))
     server = socket.socket(socket.AF_UNIX)
@@ -176,6 +182,7 @@ def test_app_hanging_up_without_a_reply_is_an_error_and_is_not_resent(monkeypatc
 
 def test_start_app_runs_it_in_the_background_away_from_our_pipes(monkeypatch):
     calls = []
+    monkeypatch.setattr(osutil, "WINDOWS", False)
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: calls.append((a, k)))
     host.start_app()
     [((command,), options)] = calls
@@ -200,6 +207,7 @@ def app_pid() -> int | None:
     return None
 
 
+@unix
 def test_add_starts_the_real_app_which_downloads(tmp_path, file_server):
     env = os.environ | {
         "HOME": str(tmp_path),

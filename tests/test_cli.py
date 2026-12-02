@@ -96,6 +96,7 @@ def test_pause_and_cancel_from_second_terminal(cli, file_server, tmp_path):
     assert not (tmp_path / "50mb.bin.part").exists()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGINT can't be sent to a process")
 def test_ctrl_c_pauses(cli, file_server, tmp_path):
     file_server.delay = 0.05
     proc = cli.start("add", file_server.url("50mb.bin"))

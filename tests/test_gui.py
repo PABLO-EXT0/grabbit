@@ -375,6 +375,7 @@ def test_download_under_qasync_and_requeue_on_close(qapp, tmp_path, settings, fi
     assert [job.status for job in Manager(db).list()] == ["done", "queued"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="no signals to a process")
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
 def test_app_downloads_and_quits_on_signal(tmp_path, file_server, signum):
     file_server.delay = 0.05
