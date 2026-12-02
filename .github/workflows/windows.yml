@@ -18,10 +18,10 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
-      - run: choco install ffmpeg -y --no-progress
+      - run: choco install ffmpeg yt-dlp -y --no-progress # the tests run both for real
       - run: uv run ruff check .
       - run: uv run ruff format --check .
-      - run: uv run pytest
+      - run: uv run pytest -rs # say why anything was skipped
 
   # Apart from the tests, so that there is a build to try even while one of them fails.
   build:
