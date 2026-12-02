@@ -53,9 +53,11 @@ Categories=Network;FileTransfer;
 StartupWMClass=grabbit
 DESKTOP
 
-# The extension folder installed here is the one to load, so Chrome's ID comes from its path.
+# Chrome's ID for the extension folder installed here comes from its path. The second ID is the
+# fixed one of the folder that scripts/build_extension.py makes.
 if (($# == 0)); then
-  set -- "$(printf %s "$data/extension" | sha256sum | cut -c1-32 | tr 0-9a-f a-p)"
+  set -- "$(printf %s "$data/extension" | sha256sum | cut -c1-32 | tr 0-9a-f a-p)" \
+    pfjkjiofebbihjobolidpbeombgkfgpn
 fi
 "$root/scripts/install_host.sh" --app "$program" "$@"
 
