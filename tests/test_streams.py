@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from grabbit.core.api import Manager
+from grabbit.core.osutil import WINDOWS
 from grabbit.core.streams import DRM_MESSAGE
 from tests import media
 from tests.helpers import drain, until
@@ -427,6 +428,14 @@ async def test_pausing_stops_ytdlp_and_resume_finishes(manager, server, out, pag
 
 def running_in(folder) -> list[int]:
     """Processes whose working directory is inside `folder`."""
+    if WINDOWS:  # no /proc, but a folder that is some process's working directory can't move
+        busy = []
+        for sub in (p for p in folder.iterdir() if p.is_dir()):
+            try:
+                sub.rename(sub.with_name("moved")).rename(sub)
+            except PermissionError:
+                busy.append(sub)
+        return busy
     found = []
     for process in Path("/proc").glob("[0-9]*"):
         with suppress(OSError):

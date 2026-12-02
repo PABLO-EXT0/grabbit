@@ -20,6 +20,7 @@ from grabbit.app import ipc_server
 from grabbit.app.__main__ import run
 from grabbit.app.service import AppService, Settings
 from grabbit.core.api import Manager
+from grabbit.core.osutil import portable_name
 from grabbit.host import host
 from tests.helpers import until
 
@@ -117,7 +118,8 @@ async def test_add_needs_only_a_url(server, service, tmp_path):
 )
 async def test_title_becomes_a_safe_file_name(server, service, tmp_path, title, url, name):
     assert (await send(add(url="http://127.0.0.1:1" + url, title=title)))["ok"]
-    assert service.manager.get(1).dest == str(tmp_path / "downloads") + os.sep + name
+    expected = str(tmp_path / "downloads") + os.sep + portable_name(name)  # no "?" on Windows
+    assert service.manager.get(1).dest == expected
 
 
 @pytest.mark.parametrize(

@@ -3,6 +3,7 @@ import os
 import pytest
 
 from grabbit.core.api import Manager
+from grabbit.core.osutil import WINDOWS
 from tests.helpers import until
 
 
@@ -38,7 +39,14 @@ async def test_file_deleted_while_downloading_stops_the_job(manager, file_server
     file_server.delay = 0.05
     job_id = manager.add(file_server.url("50mb.bin"), None, tmp_path, segments=4)
     await until(lambda: manager.get(job_id).downloaded > 0)
-    os.unlink(str(manager.get(job_id).path) + ".part")
+    part = str(manager.get(job_id).path) + ".part"
+    if WINDOWS:  # the open file can't be deleted there, so the download just carries on
+        with pytest.raises(PermissionError):
+            os.unlink(part)
+        assert await manager.check_files() == set()
+        assert manager.get(job_id).status == "running"
+        return
+    os.unlink(part)
     await manager.check_files()
     await until(lambda: not manager.active())
     job = manager.get(job_id)
