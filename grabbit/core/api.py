@@ -115,7 +115,8 @@ class Manager:
                 raise ValueError(f"invalid value for header {name}")
             if name.lower() not in ENGINE_HEADERS:
                 kept[name] = value
-        target = os.path.abspath(dest) + (os.sep if str(dest).endswith(os.sep) else "")
+        folder = str(dest).endswith((os.sep, os.altsep or os.sep))  # Windows also takes "/"
+        target = os.path.abspath(dest) + (os.sep if folder else "")
         job_id = self._db.add(url, kept, target, segments, kind, max_height, page_url, categorize)
         self._queue.emit(job_id)
         return job_id

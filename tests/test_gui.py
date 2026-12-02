@@ -258,7 +258,9 @@ async def test_toolbar_remove_finished_job_without_asking(window, service, file_
 async def test_open_folder(window, service, file_server, tmp_path, monkeypatch):
     opened = []
     monkeypatch.setattr(
-        QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()) or True
+        QDesktopServices,
+        "openUrl",
+        lambda url: opened.append(os.path.normpath(url.toLocalFile())) or True,
     )
     service.add_download(file_server.url("1mb.bin"))
     await until(lambda: status_is(window, "done"))

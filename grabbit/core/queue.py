@@ -232,7 +232,7 @@ class JobQueue:
         self.recover()
         while claimed := self._claim():
             job, lock = claimed
-            task = asyncio.create_task(self._run(job))
+            task = asyncio.create_task(self._run(job, lock))
             self.tasks[job.id] = task
             # A callback, not `finally`: it also runs for a task cancelled before it started.
             task.add_done_callback(partial(self._finished, job.id, lock))
@@ -249,7 +249,7 @@ class JobQueue:
                     return job, lock
         return None
 
-    async def _run(self, job: Job) -> None:
+    async def _run(self, job: Job, lock) -> None:
         log.info("job %s started (%s)", job.id, job.kind)
         limits = httpx.Limits(max_connections=None, max_keepalive_connections=None)
         try:
@@ -273,6 +273,9 @@ class JobQueue:
             folder = os.path.dirname(current.path or current.dest)
             message = describe(error, folder)
             self.db.update(job.id, only_if="running", status="failed", error=message)
+        # Whoever sees 'done' or 'failed' may act on the job at once, before `_finished` runs.
+        if self.db.get(job.id).status in ("done", "failed"):
+            lock.close()
 
     def _complete(self, job_id: int) -> None:
         with self.db.transaction():

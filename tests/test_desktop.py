@@ -76,7 +76,9 @@ async def test_old_downloads_are_not_announced_at_start(service, file_server):
 async def test_open_file(window, service, file_server, tmp_path, monkeypatch):
     opened = []
     monkeypatch.setattr(
-        QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()) or True
+        QDesktopServices,
+        "openUrl",
+        lambda url: opened.append(os.path.normpath(url.toLocalFile())) or True,
     )
     file_server.delay = 0.05
     service.add_download(file_server.url("50mb.bin"))

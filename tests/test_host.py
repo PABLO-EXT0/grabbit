@@ -244,5 +244,6 @@ def test_a_packaged_app_starts_itself(monkeypatch):
     seen = []
     monkeypatch.setattr(host.subprocess, "Popen", lambda command, **_: seen.append(command))
     monkeypatch.setattr(host.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(host, "WINDOWS", False)  # the Windows layout is in test_windows.py
     host.start_app()
     assert seen == [[host.sys.executable, "--background"]]
