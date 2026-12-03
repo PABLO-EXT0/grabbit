@@ -2,12 +2,14 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
-from grabbit.core import osutil
+from grabbit.core import osutil, update
 from grabbit.core.probe import safe_name
 from grabbit.host import host
 from scripts import build_extension
@@ -125,3 +127,28 @@ def test_the_installer_agrees_with_the_rest():
     assert '$HostName = "com.grabbit.host"' in text
     for browser in ("Mozilla", r"Google\Chrome", "Chromium", r"Microsoft\Edge", "Brave-Browser"):
         assert browser in text, browser
+
+
+@pytest.mark.skipif(not osutil.WINDOWS, reason="Windows PowerShell")
+@pytest.mark.parametrize(
+    ("ids", "stops_at"),
+    [
+        ("", "Missing "),
+        (f"{'a' * 32} {'b' * 32}", "Missing "),
+        (f"{'a' * 32} nope", "Not a Chrome extension ID"),
+    ],
+)
+def test_the_install_script_takes_the_ids_as_the_update_helper_hands_them_over(
+    tmp_path, ids, stops_at
+):
+    # alone in a folder the script has no build: it stops there, past the IDs, touching nothing
+    source = Path(__file__).parent.parent / "scripts" / "install_windows.ps1"
+    script = shutil.copy(source, tmp_path)
+    call = f'& "{script}" -ExtensionId "$env:GRABBIT_UPDATE_IDS"'
+    done = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", call],
+        env=update.child_env(GRABBIT_UPDATE_IDS=ids),
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode and stops_at in done.stderr, done.stderr
