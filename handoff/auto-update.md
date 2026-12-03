@@ -26,6 +26,9 @@ scripts/package.sh   # then make the tarball as .github/workflows/windows.yml do
 uv run python -m tests.update_e2e dist/grabbit-linux-x64.tar.gz
 ```
 
+CI on e703007 is green (run 47168746917): Windows tests, Windows build and Linux, both builds
+including the update end to end. The release job runs for tags only, so it has never run.
+
 ## Files / modules added or changed
 - `grabbit/core/update.py`: check, download, verify, unpack, helper scripts.
 - `grabbit/app/updates.py`: status bar button, questions, schedule.
@@ -45,6 +48,10 @@ uv run python -m tests.update_e2e dist/grabbit-linux-x64.tar.gz
 - `GRABBIT_NO_UPDATE_CHECK` turns the automatic check off; tests and e2e scripts set it.
 
 ## Known issues / tech debt
+- Fixed after the first CI runs: the helper cleared the "updating" marker before removing its work
+  folder; a GUI test assumed fast checks on Windows; `update_e2e.py` replaced `USERPROFILE` (the
+  install script then found no Start menu folder) and asked the host without naming a caller, which
+  it rightly refuses. `install_windows.ps1` no longer lists the built-in Chrome ID twice.
 - `SHA256SUMS` comes from the same release as the files: it catches damage, not a taken-over
   GitHub account. Signed releases would need a key kept outside the repository.
 - The GUI button was tested from source against a local server; the packaged path was tested by
