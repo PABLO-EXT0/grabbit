@@ -26,7 +26,7 @@ scripts/package.sh   # then make the tarball as .github/workflows/windows.yml do
 uv run python -m tests.update_e2e dist/grabbit-linux-x64.tar.gz
 ```
 
-CI on e703007 is green (run 47168746917): Windows tests, Windows build and Linux, both builds
+CI on 0fb0afa is green (run 47183846211; its Linux job was restarted once after apt-get stalled): Windows tests, Windows build and Linux, both builds
 including the update end to end. The release job runs for tags only, so it has never run.
 
 ## Files / modules added or changed
@@ -57,7 +57,18 @@ including the update end to end. The release job runs for tags only, so it has n
 - The GUI button was tested from source against a local server; the packaged path was tested by
   `tests/update_e2e.py`, which calls the updater itself instead of clicking.
 - Not tried in a real Chrome profile (reload) or with a signed xpi (Firefox update, `web-ext sign`).
-- One full test run on this machine ended in a segfault (not reproduced in the next full run).
+- The test segfault (about 3 in 17 runs of the three GUI test files) is fixed. Root cause, from
+  the core dumps: Shiboken 6.12 queues Python-owned Qt objects that a garbage collection finds off
+  the main thread, and `runDeletionInMainThread` walks that vector unguarded; entries added during
+  the walk move it. Tests left whole windows as garbage and their server threads ran the collector.
+  `tests/conftest.py` now turns automatic collection off and collects between tests.
+  Reproducer (segfaults every time): `MALLOC_PERTURB_=165`, `gc.disable()`, 20000 + 40000
+  self-referencing `QWidget`s; `gc.collect()` on a thread for the first set, and from their
+  `destroyed` signal drop the second set and collect on another thread.
+- The shipped app is not changed: opening its dialogs, and downloading under its real event loop,
+  left no Python-owned Qt object for a collection to find. Keep it so: give every `QObject` made
+  at run time a parent. Not examined: the collection at exit.
+- With the fix, the three GUI test files ran 65 times in a row without a failure.
 
 ## What's next
 - **Next:** merge, tag `v0.2.0`, then sign the xpi (or add the AMO secrets first).

@@ -7,6 +7,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import weakref
 from contextlib import suppress
@@ -64,6 +65,23 @@ async def window(service):
     with suppress(asyncio.CancelledError):
         await watcher
     window.close()
+
+
+def test_garbage_is_only_collected_on_the_main_thread(qapp):
+    """Shiboken segfaults when other threads' collections find Qt objects (see conftest.py)."""
+    collectors = []
+
+    def collecting(phase, info):
+        collectors.append(threading.current_thread())
+
+    gc.callbacks.append(collecting)
+    try:
+        thread = threading.Thread(target=lambda: [[] for _ in range(100_000)])
+        thread.start()
+        thread.join()
+    finally:
+        gc.callbacks.remove(collecting)
+    assert thread not in collectors
 
 
 def text(window, column, row=0):

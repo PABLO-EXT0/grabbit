@@ -1,5 +1,6 @@
 """Local Range-capable HTTP server shared by all tests."""
 
+import gc
 import os
 import re
 import tempfile
@@ -11,6 +12,15 @@ from pathlib import Path
 import pytest
 
 MB = 1024 * 1024
+
+# Shiboken 6.12 queues the Qt objects a collection finds on another thread and walks that queue
+# unguarded; another one found meanwhile moves it, and Python segfaults. Tests drop whole windows as
+# garbage and serve files from threads, so collect only here, on the main thread, between tests.
+gc.disable()
+
+
+def pytest_runtest_logfinish():
+    gc.collect()
 
 
 class FileServer(ThreadingHTTPServer):
