@@ -26,6 +26,7 @@ from grabbit.core.probe import filename_from
 from grabbit.core.streams import output_name
 
 from .dialogs import AddDialog, SettingsDialog
+from .playlist_dialog import PlaylistDialog, duration_text
 from .service import FINISHED, AppService
 from .theme import MUTED, STATUS_COLORS, WARNING
 
@@ -57,6 +58,7 @@ class MainWindow(QMainWindow):
         self._quitting = False
         self._seen: dict[int, str] | None = None  # statuses at the last refresh
         self._tasks: set[asyncio.Task] = set()
+        self.listings: set[asyncio.Task] = set()  # playlists being listed
         self.setWindowTitle("Grabbit")
         self.resize(960, 480)
 
@@ -88,6 +90,7 @@ class MainWindow(QMainWindow):
             return created
 
         self.add_action = action("Add URL", "Ctrl+N", self._add)
+        self.playlist_action = action("Add playlist", "Ctrl+L", self._add_playlist)
         toolbar.addSeparator()
         self.pause_action = action("Pause", "Ctrl+P", self._pause)
         self.resume_action = action("Resume", "Ctrl+R", self._resume)
@@ -138,6 +141,8 @@ class MainWindow(QMainWindow):
                     "Downloads continue. Use the tray icon to open it or to quit.",
                 )
             return
+        for dialog in self.findChildren(PlaylistDialog):
+            dialog.reject()  # stops a listing in progress
         super().closeEvent(event)
         self.closed.emit()
 
@@ -235,7 +240,7 @@ class MainWindow(QMainWindow):
             NAME: (name, f"{name}\n{printable(job.url)}"),
             SIZE: (size_text(job), ""),
             SPEED: (f"{human(live.speed)}/s" if live and live.speed > 0 else "", ""),
-            ETA: (_duration(live.eta) if live and live.eta is not None else "", ""),
+            ETA: (duration_text(live.eta) if live and live.eta is not None else "", ""),
             STATUS: (status, hint),
         }
         for column, (text, tooltip) in values.items():
@@ -286,11 +291,28 @@ class MainWindow(QMainWindow):
     def _settings(self) -> None:
         self._open(SettingsDialog)
 
+    def _add_playlist(self) -> None:
+        self.open_playlist()
+
+    def open_playlist(self, url: str = "") -> PlaylistDialog:
+        """Show the playlist dialog; with a `url` it starts listing at once."""
+        return self._present(PlaylistDialog(self.service, self, url))
+
+    async def close_playlists(self) -> None:
+        """Wait until every listing, and the yt-dlp it runs, has stopped."""
+        for dialog in self.findChildren(PlaylistDialog):
+            dialog.reject()
+        if self.listings:
+            await asyncio.wait(self.listings)
+
     def _open(self, dialog_type) -> None:
-        dialog = dialog_type(self.service, self)
+        self._present(dialog_type(self.service, self))
+
+    def _present(self, dialog):
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dialog.accepted.connect(self.refresh)
         dialog.open()  # not exec(): a nested event loop does not mix with asyncio
+        return dialog
 
     def _pause(self) -> None:
         self._start(self.service.manager.pause, self._selected(PAUSABLE))
@@ -413,9 +435,3 @@ def _name(job: Job) -> str:
     if job.dest.endswith(os.sep) or os.path.isdir(job.dest):
         return filename_from(None, job.url) if job.kind == "file" else output_name(job.url)
     return os.path.basename(job.dest)
-
-
-def _duration(seconds: float) -> str:
-    minutes, seconds = divmod(int(seconds), 60)
-    hours, minutes = divmod(minutes, 60)
-    return f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes}:{seconds:02}"

@@ -21,8 +21,14 @@ function pageAddress(pageUrl) {
   return page.href;
 }
 
-/** The native host's "add" message for a detected item with its `cookies`. */
+/** The native host's message: "add" for a detected item with its `cookies`, or "playlist". */
 export function toMessage(item) {
+  if (item.kind === "playlist") {
+    // the address as shown: the part after # can name the playlist. No cookies.
+    const page = new URL(item.url);
+    page.username = page.password = "";
+    return { type: "playlist", url: page.href };
+  }
   if (item.kind === "page") {
     // nothing was detected: the app tries the page with yt-dlp, which gets no cookies
     const url = pageAddress(item.url);
@@ -53,6 +59,9 @@ export async function sendToApp(item) {
   try {
     const reply = await chrome.runtime.sendNativeMessage(HOST, toMessage(item));
     if (reply?.ok) return reply;
+    if (item.kind === "playlist" && reply?.error === "Unknown request.") {
+      return { ok: false, error: "Playlists need a newer version: update the Grabbit app." };
+    }
     return { ok: false, error: reply?.error || "Grabbit sent no answer." };
   } catch (error) {
     const advice = "Check that scripts/install_host.sh has been run.";

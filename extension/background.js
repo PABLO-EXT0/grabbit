@@ -187,6 +187,9 @@ async function handle(message, sender) {
   // only our own pages (the popup) may name a tab; content scripts act on their own
   const ours = sender.url?.startsWith(chrome.runtime.getURL(""));
   const tabId = ours ? message.tabId : sender.tab.id;
+  if (message.type === "playlist" && ours) {
+    return sendToApp({ kind: "playlist", url: (await chrome.tabs.get(tabId)).url });
+  }
   const items = await getItems(tabId);
   if (message.type === "count") return { count: listed(items).length };
   if (message.type === "download") {

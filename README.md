@@ -6,6 +6,8 @@ playing on a page and sends it to the app in one click.
 - Fast downloads over several connections; pause and resume survive a restart.
 - HLS and DASH streams saved as a single mp4. `yt-dlp` fallback for pages it cannot read.
 - A Download button on every video, and optional takeover of large browser downloads.
+- Playlists: pick the videos a page lists and save them, numbered, in one folder (needs `yt-dlp`;
+  no logins).
 
 ## Download
 
@@ -58,7 +60,8 @@ Installs into your home folder. Start Grabbit from the application menu. Install
 ## Use
 
 Play a video, then click the button over it, or open the Grabbit toolbar button and press
-**Download**. The app starts by itself. In the app, `Ctrl+N` adds an address by hand.
+**Download**. The app starts by itself. In the app, `Ctrl+N` adds an address by hand and
+`Ctrl+L` adds a playlist; the popup has **Get playlist from this page**.
 
 ## Good to know
 

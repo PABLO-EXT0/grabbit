@@ -3,11 +3,13 @@
 import os
 from collections.abc import Mapping
 from contextlib import suppress
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, QStandardPaths
 
 from grabbit.core.api import DEFAULT_SEGMENTS, MAX_SEGMENTS, Job, Manager
+from grabbit.core.playlist import Entry, choose, file_name, folder_name
 from grabbit.core.probe import safe_name
 
 FINISHED = {"done", "cancelled"}
@@ -66,6 +68,8 @@ class AppService:
         segments: int | None = None,
         kind: str | None = None,
         page_url: str | None = None,
+        max_height: int | None = None,
+        categorize: bool | None = None,
     ) -> int:
         """Queue a download and return its id. Raises ValueError for bad input.
 
@@ -82,7 +86,27 @@ class AppService:
             segments=segments,
             kind=kind,
             page_url=page_url,
-            categorize=self.settings.categorize,
+            max_height=max_height,
+            categorize=self.settings.categorize if categorize is None else categorize,
+        )
+
+    def add_entry(
+        self, entry: Entry, title: str | None, folder: Path | str, max_height: int | None
+    ) -> int:
+        """Queue a listed video; with a playlist `title`, numbered, in a folder of that name."""
+        url, ext = choose(entry, max_height)
+        folder = Path(folder or self.settings.folder)
+        if title is not None:
+            folder /= folder_name(title)
+        return self.add_download(
+            url,
+            {"Referer": entry.referer} if entry.referer else None,
+            file_name(replace(entry, ext=ext), numbered=title is not None),
+            folder=folder,
+            kind=entry.kind,
+            page_url=url if entry.kind == "ytdlp" else None,
+            max_height=max_height,
+            categorize=None if title is None else False,  # a playlist stays in its folder
         )
 
     def jobs(self) -> list[Job]:

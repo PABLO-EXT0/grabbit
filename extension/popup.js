@@ -21,6 +21,22 @@ toggle.addEventListener("change", () => {
   chrome.storage.local.set({ takeOver: toggle.checked, takeOverError: "" });
 });
 
+const playlist = document.querySelector("#playlist");
+playlist.disabled = !/^https?:/i.test(tab.url ?? "");
+playlist.addEventListener("click", async () => {
+  playlist.disabled = true;
+  toast("", "Opening the playlist in Grabbit…", "spinner");
+  let reply;
+  try {
+    reply = await chrome.runtime.sendMessage({ type: "playlist", tabId: tab.id });
+  } catch (error) {
+    reply = { ok: false, error: error.message };
+  }
+  playlist.disabled = false;
+  if (reply?.ok) toast("ok", "Choose the videos in Grabbit.", "check");
+  else toast("error", `Could not get the playlist: ${reply?.error}`, "alert");
+});
+
 const ICONS = {
   download: "M8 2v8m0 0L5 7m3 3 3-3M3 13h10",
   copy: "M5.5 5.5h7v8h-7zM3.5 10.5v-8h7",

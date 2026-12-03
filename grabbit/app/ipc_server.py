@@ -20,7 +20,9 @@ from pathlib import Path, PurePosixPath
 from typing import IO
 from urllib.parse import urlsplit
 
+from grabbit.core.api import _web_url
 from grabbit.core.osutil import BINARY, find_tool, replace, try_lock
+from grabbit.core.playlist import MEDIA_SUFFIXES
 from grabbit.core.probe import safe_name
 from grabbit.host import host
 from grabbit.host.host import socket_path
@@ -29,7 +31,6 @@ from .service import AppService
 
 LIMIT = 8 << 20  # escaping can make a request several times the browser message's size
 READ_TIMEOUT = 10
-MEDIA_SUFFIXES = set(".mp4 .m4v .webm .mkv .mov .ogv .mp3 .m4a .aac .ogg .opus .flac .wav".split())
 
 
 def claim() -> IO | None:
@@ -38,13 +39,13 @@ def claim() -> IO | None:
 
 
 @asynccontextmanager
-async def serve(service: AppService, show: Callable[[], None]):
+async def serve(service: AppService, show: Callable[[], None], playlist: Callable[[str], None]):
     """Accept requests. The caller must hold the lock from `claim()`."""
     path = socket_path()
     path.unlink(missing_ok=True)  # left behind by a crash
     clients: set[asyncio.StreamWriter] = set()
     token = secrets.token_hex(32) if host.USE_TCP else None
-    handler = partial(_client, service, show, clients, token)
+    handler = partial(_client, service, show, playlist, clients, token)
     if token:
         server = await asyncio.start_server(handler, "127.0.0.1", 0, limit=LIMIT)
         _publish(path, server.sockets[0].getsockname()[1], token)
@@ -75,7 +76,7 @@ def _publish(path: Path, port: int, token: str) -> None:
     replace(temporary, path)
 
 
-async def _client(service, show, clients, token, reader, writer) -> None:
+async def _client(service, show, playlist, clients, token, reader, writer) -> None:
     clients.add(writer)
     try:
         async with asyncio.timeout(READ_TIMEOUT):
@@ -83,7 +84,7 @@ async def _client(service, show, clients, token, reader, writer) -> None:
                 return
             line = await reader.readline()
         if line:
-            writer.write(json.dumps(_answer(service, show, line)).encode() + b"\n")
+            writer.write(json.dumps(_answer(service, show, playlist, line)).encode() + b"\n")
             await writer.drain()
     except (OSError, ValueError, TimeoutError):  # gone, too long or too slow
         pass
@@ -103,13 +104,18 @@ async def _authenticate(reader, writer, token: str) -> bool:
         return False
 
 
-def _answer(service: AppService, show: Callable[[], None], line: bytes) -> dict:
+def _answer(service: AppService, show, playlist, line: bytes) -> dict:
     try:
         message = json.loads(line)
         kind = message.get("type") if isinstance(message, dict) else None
         if kind == "add":
             return {"ok": True, "id": _add(service, message)}
-        if kind == "show":
+        if kind == "playlist":  # only opens the dialog: the user still picks and confirms
+            url = _text(message, "url")
+            if _web_url(url) is None:
+                raise ValueError("Only http and https pages can be listed.")
+            playlist(url)
+        elif kind == "show":
             show()
         elif kind != "ping":
             raise ValueError("Unknown request.")
