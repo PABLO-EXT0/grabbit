@@ -77,6 +77,10 @@ async def run(
         window.raise_()
         window.activateWindow()
 
+    def playlist(url: str) -> None:
+        show()
+        window.open_playlist(url)
+
     tray = Tray(window, show) if QSystemTrayIcon.isSystemTrayAvailable() else None
 
     def tell(title: str, text: str) -> None:
@@ -90,7 +94,7 @@ async def run(
     app = QApplication.instance()
     app.commitDataRequest.connect(window.allow_close)
     with lock:
-        async with manager, ipc_server.serve(service, show):
+        async with manager, ipc_server.serve(service, show, playlist):
             await service.forget_hidden()
             if not background:
                 window.show()
@@ -104,6 +108,7 @@ async def run(
                 await asyncio.wait([watcher])
                 app.commitDataRequest.disconnect(window.allow_close)
                 window.quit()
+                await window.close_playlists()
                 if tray:
                     tray.icon.hide()
 

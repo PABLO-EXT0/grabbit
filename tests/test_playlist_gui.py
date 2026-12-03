@@ -1,0 +1,214 @@
+"""The playlist dialog: real widgets and Manager, a fake listing, nothing downloaded."""
+
+import asyncio
+import os
+
+import pytest
+
+os.environ["QT_QPA_PLATFORM"] = "offscreen"
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QDialogButtonBox
+
+from grabbit.app.playlist_dialog import PlaylistDialog
+from grabbit.app.service import AppService, Settings
+from grabbit.app.window import MainWindow
+from grabbit.core import playlist
+from grabbit.core.api import Manager
+from grabbit.core.playlist import PlaylistError, parse
+from tests.helpers import until
+
+PAGE = "http://127.0.0.1:1/list"
+
+
+def clips(count=2, **more):
+    entries = [
+        {"_type": "url", "url": f"http://127.0.0.1:1/watch/{n}", "title": f"Clip {n}", **more}
+        for n in range(1, count + 1)
+    ]
+    return {"_type": "playlist", "title": "My / list", "entries": entries}
+
+
+def on_one_page():
+    formats = [
+        {"url": f"http://127.0.0.1:1/{h}.mp4", "height": h, "http_headers": {"Referer": PAGE}}
+        for h in (480, 1080)
+    ]
+    entry = {"title": "Both", "webpage_url": PAGE, "formats": formats}
+    return {"_type": "playlist", "title": "Page", "entries": [entry]}
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def service(qapp, tmp_path):
+    settings = Settings(tmp_path / "gui.ini")
+    settings.folder = tmp_path / "downloads"
+    return AppService(Manager(tmp_path / "jobs.db"), settings)  # not running: jobs stay queued
+
+
+@pytest.fixture
+def window(service):
+    window = MainWindow(service)
+    yield window
+    window.close()
+
+
+@pytest.fixture
+def listed(monkeypatch):
+    """Set what listing returns (or raises)."""
+    result = {"data": clips()}
+
+    async def fake(url):
+        if isinstance(result["data"], Exception):
+            raise result["data"]
+        return parse(result["data"], url)
+
+    monkeypatch.setattr(playlist, "list_playlist", fake)
+    return result
+
+
+def ok(dialog):
+    return dialog.buttons.button(QDialogButtonBox.StandardButton.Ok)
+
+
+async def opened(window, url=PAGE):
+    dialog = window.open_playlist(url)
+    await until(lambda: dialog.task.done())
+    return dialog
+
+
+async def test_everything_is_selected_and_queued_into_the_playlist_folder(window, listed, tmp_path):
+    dialog = await opened(window)
+    assert [dialog.list.item(row).checkState() for row in range(2)] == [Qt.CheckState.Checked] * 2
+    assert ok(dialog).text() == "Add 2 downloads" and ok(dialog).isEnabled()
+    dialog.quality.setCurrentIndex(dialog.quality.findData(720))
+    ok(dialog).click()
+    jobs = window.service.jobs()
+    folder = tmp_path / "downloads" / "My _ list"
+    assert [job.dest for job in jobs] == [
+        str(folder / "01 - Clip 1.mp4"),
+        str(folder / "02 - Clip 2.mp4"),
+    ]
+    assert [(job.kind, job.page_url, job.max_height) for job in jobs] == [
+        ("ytdlp", job.url, 720) for job in jobs
+    ]
+    assert not dialog.isVisible()
+    assert window.table.rowCount() == 2
+
+
+async def test_only_the_chosen_videos_are_added(window, listed):
+    dialog = await opened(window)
+    dialog.select_none.click()
+    assert not ok(dialog).isEnabled()
+    dialog.list.item(1).setCheckState(Qt.CheckState.Checked)
+    assert ok(dialog).text() == "Add 1 download"
+    dialog.select_all.click()
+    dialog.list.item(0).setCheckState(Qt.CheckState.Unchecked)
+    ok(dialog).click()
+    assert [job.url for job in window.service.jobs()] == ["http://127.0.0.1:1/watch/2"]
+
+
+async def test_a_video_sharing_its_page_is_downloaded_directly(window, listed, service):
+    service.settings.categorize = True  # playlist files stay in the playlist folder
+    listed["data"] = on_one_page()
+    dialog = await opened(window)
+    dialog.quality.setCurrentIndex(dialog.quality.findData(480))
+    ok(dialog).click()
+    [job] = service.jobs()
+    assert (job.kind, job.url, job.page_url) == ("file", "http://127.0.0.1:1/480.mp4", None)
+    assert job.headers == {"Referer": PAGE}
+    assert job.dest.endswith(os.path.join("Page", "01 - Both.mp4"))
+    assert not job.categorize
+
+
+async def test_a_single_video_is_offered_as_a_normal_download(window, listed, tmp_path):
+    listed["data"] = {"title": "Only", "webpage_url": PAGE, "formats": []}
+    dialog = await opened(window)
+    assert "not a playlist" in dialog.status.text()
+    assert ok(dialog).text() == "Add this video"
+    ok(dialog).click()
+    [job] = window.service.jobs()
+    assert job.dest == str(tmp_path / "downloads" / "Only.mp4")
+
+
+async def test_more_than_the_limit_is_said(window, listed):
+    listed["data"] = clips(201)
+    dialog = await opened(window)
+    assert dialog.list.count() == 200
+    assert "first 200" in dialog.status.text()
+
+
+async def test_errors_are_shown_and_listing_can_be_retried(window, listed):
+    listed["data"] = PlaylistError("yt-dlp is not installed.")
+    dialog = await opened(window)
+    assert dialog.status.text() == "yt-dlp is not installed."
+    assert ok(dialog).text() == "List videos" and ok(dialog).isEnabled()
+    listed["data"] = clips()
+    ok(dialog).click()
+    await until(lambda: dialog.list.count() == 2)
+    assert window.service.jobs() == []
+
+
+async def test_changing_the_address_forgets_the_list(window, listed):
+    dialog = await opened(window)
+    dialog.url.setText(PAGE + "2")
+    assert dialog.list.count() == 0 and ok(dialog).text() == "List videos"
+
+
+async def test_a_video_that_cannot_be_added_stays_selected(window, listed, monkeypatch):
+    dialog = await opened(window)
+    add = window.service.manager.add
+
+    def second_fails(url, *args, **kwargs):
+        if url.endswith("/2"):
+            raise OSError("disk full")
+        return add(url, *args, **kwargs)
+
+    monkeypatch.setattr(window.service.manager, "add", second_fails)
+    ok(dialog).click()
+    assert "disk full" in dialog.status.text() and dialog.isVisible()
+    assert ok(dialog).text() == "Add 1 download"  # the first is not added twice
+    assert len(window.service.jobs()) == 1
+
+
+@pytest.fixture
+def stuck(monkeypatch):
+    """A listing that never ends; says whether it was cancelled."""
+    state = []
+
+    async def forever(url):
+        try:
+            state.append("started")
+            await asyncio.Event().wait()
+        finally:
+            state.append("cancelled")
+
+    monkeypatch.setattr(playlist, "list_playlist", forever)
+    return state
+
+
+async def test_closing_the_dialog_stops_the_listing(window, stuck):
+    dialog = window.open_playlist(PAGE)
+    await until(lambda: stuck)
+    assert not ok(dialog).isEnabled()
+    dialog.reject()
+    await until(lambda: stuck == ["started", "cancelled"])
+
+
+async def test_quitting_stops_the_listing(window, stuck):
+    window.show()
+    window.open_playlist(PAGE)
+    await until(lambda: stuck)
+    window.quit()
+    await window.close_playlists()
+    assert stuck == ["started", "cancelled"]
+
+
+def test_the_toolbar_opens_an_empty_dialog(window):
+    window.playlist_action.trigger()
+    [dialog] = window.findChildren(PlaylistDialog)
+    assert dialog.url.text() == "" and dialog.task is None

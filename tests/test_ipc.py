@@ -58,9 +58,14 @@ def shown():
 
 
 @pytest.fixture
-async def server(service, shown):
+def playlists():
+    return []
+
+
+@pytest.fixture
+async def server(service, shown, playlists):
     with ipc_server.claim():
-        async with ipc_server.serve(service, lambda: shown.append(True)):
+        async with ipc_server.serve(service, lambda: shown.append(True), playlists.append):
             yield
 
 
@@ -92,6 +97,18 @@ async def test_add_queues_the_download_with_the_browser_headers(server, service,
         "User-Agent": "Browser/1",
     }
     assert job.dest == str(tmp_path / "downloads" / "My Video.mp4")
+
+
+async def test_a_playlist_request_opens_the_dialog_and_adds_nothing(server, service, playlists):
+    page = "http://site.test/list?x=1#all"
+    assert await send({"type": "playlist", "url": page}) == {"ok": True}
+    assert playlists == [page] and service.jobs() == []
+
+
+@pytest.mark.parametrize("url", ["file:///etc/passwd", "--exec=rm", "", None, 5])
+async def test_a_playlist_request_needs_a_web_page(server, playlists, url):
+    reply = await send({"type": "playlist", "url": url})
+    assert not reply["ok"] and playlists == []
 
 
 async def test_add_needs_only_a_url(server, service, tmp_path):
@@ -186,7 +203,7 @@ async def test_ping_and_show(server, shown):
 
 
 async def test_socket_is_private_and_removed_afterwards(service, transport):
-    async with ipc_server.serve(service, lambda: None):
+    async with ipc_server.serve(service, lambda: None, print):
         mode = host.socket_path().stat().st_mode
         if os.name == "posix":
             assert stat.S_ISSOCK(mode) == (transport == "unix") and stat.S_IMODE(mode) == 0o600
@@ -195,7 +212,7 @@ async def test_socket_is_private_and_removed_afterwards(service, transport):
 
 async def test_stale_socket_is_replaced(service):
     host.socket_path().write_text("left behind")
-    async with ipc_server.serve(service, lambda: None):
+    async with ipc_server.serve(service, lambda: None, print):
         assert await send({"type": "ping"}) == {"ok": True}
 
 
@@ -209,7 +226,7 @@ def test_only_one_instance_can_claim_the_socket():
 
 async def test_silent_client_does_not_block_shutdown(service):
     async with asyncio.timeout(5):
-        async with ipc_server.serve(service, lambda: None):
+        async with ipc_server.serve(service, lambda: None, print):
             _, writer = await connect()
     writer.close()
 
