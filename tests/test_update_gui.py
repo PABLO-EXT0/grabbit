@@ -203,12 +203,14 @@ async def test_the_automatic_check_can_be_turned_off(make, settings, file_server
     settings.auto_update = on
     updater = make()
     task = asyncio.create_task(updater.watch(every=0.05, tick=0.01))
-    await asyncio.sleep(0.5)
+    if on:  # at the start and then again each period, however slow a check is
+        await until(lambda: len(file_server.requests) >= 3)
+    else:
+        await asyncio.sleep(0.5)
+        assert file_server.requests == []
     task.cancel()
     with suppress(asyncio.CancelledError):
         await task
-    # at the start and then again each period
-    assert len(file_server.requests) >= 3 if on else file_server.requests == []
 
 
 async def test_the_environment_can_turn_it_off_too(make, monkeypatch, file_server):

@@ -266,8 +266,8 @@ elif ! bash "$GRABBIT_UPDATE_ROOT/scripts/install.sh" $GRABBIT_UPDATE_IDS; then
 fi
 [[ -z $problem ]] || echo "$problem See $GRABBIT_UPDATE_LOG." >"$GRABBIT_UPDATE_FAILED"
 program=$GRABBIT_UPDATE_PROGRAM
-rm -f -- "$GRABBIT_UPDATE_MARKER"
 rm -rf -- "$GRABBIT_UPDATE_WORK"
+rm -f -- "$GRABBIT_UPDATE_MARKER" # last: once it is gone, the update is over
 exec "$program"
 """
 
@@ -295,9 +295,10 @@ try {
 } catch {
     [IO.File]::WriteAllText($env:GRABBIT_UPDATE_FAILED, "$_ See $env:GRABBIT_UPDATE_LOG.")
 }
-Remove-Item -LiteralPath $env:GRABBIT_UPDATE_MARKER -Force -ErrorAction SilentlyContinue
 Stop-Transcript | Out-Null
 Remove-Item -LiteralPath $env:GRABBIT_UPDATE_WORK -Recurse -Force -ErrorAction SilentlyContinue
+# last: once it is gone, the update is over
+Remove-Item -LiteralPath $env:GRABBIT_UPDATE_MARKER -Force -ErrorAction SilentlyContinue
 Start-Process -FilePath $env:GRABBIT_UPDATE_PROGRAM
 """
 

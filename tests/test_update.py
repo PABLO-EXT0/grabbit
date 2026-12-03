@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -301,6 +302,15 @@ def test_the_helper_installs_after_the_app_has_gone(data, tmp_path, monkeypatch,
     program.chmod(0o755)
     wrapper = tmp_path / "share" / "grabbit" / "grabbit-host"
     wrapper.write_text(f"chrome-extension://{'a' * 32}/")
+    shim = tmp_path / "bin" / "rm"  # notes whether the work folder goes while still marked
+    shim.parent.mkdir()
+    shim.write_text(
+        '#!/bin/sh\nfor a; do [ "$a" = "$GRABBIT_UPDATE_WORK" ] && '
+        f'[ -e "$GRABBIT_UPDATE_MARKER" ] && echo marked >>{log}; done\n'
+        f'exec {shutil.which("rm")} "$@"\n'
+    )
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{shim.parent}{os.pathsep}{os.environ['PATH']}")
     app = subprocess.Popen(["sleep", "30"])
     try:
         update.apply(root, work, program, app.pid)
@@ -313,6 +323,6 @@ def test_the_helper_installs_after_the_app_has_gone(data, tmp_path, monkeypatch,
     while not (log.exists() and "restarted" in log.read_text()):
         assert time.monotonic() < deadline, "the helper did not finish"
         time.sleep(0.1)
-    assert log.read_text().splitlines() == [f"install {'a' * 32}", "restarted"]
+    assert log.read_text().splitlines() == [f"install {'a' * 32}", "marked", "restarted"]
     assert not osutil.updating() and not work.exists()
     assert (update.take_failure() is None) == (code == 0)

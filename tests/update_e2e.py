@@ -54,7 +54,10 @@ async def run(home: Path, archive: Path) -> None:
     latest = {"tag_name": f"v{__version__}", "assets": assets}
     server.files["latest"] = json.dumps(latest).encode()
 
+    profile = os.environ.get("USERPROFILE")
     isolate(home)
+    if osutil.WINDOWS:  # the install script finds the Start menu through it
+        os.environ["USERPROFILE"] = profile
     os.environ["LOCALAPPDATA"] = str(home / "local")  # Windows: where it installs
     first = home / "first"
     first.mkdir()
