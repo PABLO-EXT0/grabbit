@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import BinaryIO
 
-from grabbit.core.osutil import WINDOWS, data_dir, start_detached
+from grabbit.core.osutil import WINDOWS, data_dir, start_detached, updating
 
 MAX_MESSAGE = 1 << 20
 START_TIMEOUT = 20.0
@@ -104,6 +104,8 @@ def forward(message: dict) -> dict:
         try:
             return request(message)
         except NOT_RUNNING:
+            if updating():  # starting the old program would stop the install
+                return _error("Grabbit is updating. Try again in a moment.")
             app = start_app()
         deadline = time.monotonic() + START_TIMEOUT
         while True:
@@ -120,6 +122,23 @@ def forward(message: dict) -> dict:
         return _error(f"No answer from Grabbit: {error}")
 
 
+def extension_manifest() -> Path | None:
+    """The manifest in the folder the installer filled, which Chrome loads from."""
+    if not getattr(sys, "frozen", False):
+        return None
+    # <root>/app/<program> beside <root>/extension, on Windows <root>/chrome-extension
+    folder = "chrome-extension" if WINDOWS else "extension"
+    return Path(sys.executable).parent.parent / folder / "manifest.json"
+
+
+def extension_version() -> str | None:
+    try:
+        version = json.loads(extension_manifest().read_text(encoding="utf-8"))["version"]
+    except (AttributeError, OSError, ValueError, KeyError, TypeError):
+        return None
+    return version if isinstance(version, str) else None
+
+
 def _error(text: str) -> dict:
     return {"ok": False, "error": text}
 
@@ -132,6 +151,8 @@ def _handle(body: bytes) -> dict:
     kind = message.get("type") if isinstance(message, dict) else None
     if kind == "ping":
         return {"ok": True}
+    if kind == "version":
+        return {"ok": True, "extension": extension_version()}
     if kind in ("add", "playlist"):
         return forward(message)
     return _error("Unknown request.")
