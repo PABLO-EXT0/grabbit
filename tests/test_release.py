@@ -1,12 +1,17 @@
 """One version for the app and the extension, and a release tag that matches it."""
 
+import hashlib
 import json
+import subprocess
 import tomllib
+import zipfile
 from importlib.metadata import version
 from pathlib import Path
 
+import pytest
+
 import grabbit
-from scripts import check_version
+from scripts import check_version, firefox_release
 
 ROOT = Path(__file__).parent.parent
 
@@ -27,3 +32,50 @@ def test_only_the_matching_tag_is_accepted():
 def test_an_extension_left_behind_fails_the_check(monkeypatch):
     monkeypatch.setattr(check_version, "manifest_version", lambda: "0.0.1")
     assert "0.0.1" in check_version.problem(f"v{grabbit.__version__}")
+
+
+def xpi(path, version=grabbit.__version__, signed=True):
+    manifest = json.loads((ROOT / "extension" / "manifest.json").read_text())
+    with zipfile.ZipFile(path, "w") as packed:
+        packed.writestr("manifest.json", json.dumps(manifest | {"version": version}))
+        if signed:
+            packed.writestr("META-INF/mozilla.rsa", "signature")
+    return path
+
+
+def test_updates_json_names_the_released_xpi(tmp_path):
+    source = xpi(tmp_path / "abc-0.0.0.xpi")
+    made, listing = firefox_release.build(source, tmp_path / "out")
+    assert [made.name, listing.name] == ["grabbit-firefox.xpi", "updates.json"]
+    assert made.read_bytes() == source.read_bytes()
+    gecko = json.loads((ROOT / "extension" / "manifest.json").read_text())
+    gecko = gecko["browser_specific_settings"]["gecko"]
+    [entry] = json.loads(listing.read_text())["addons"][gecko["id"]]["updates"]
+    version = grabbit.__version__
+    assert entry == {
+        "version": version,
+        "update_link": "https://github.com/PABLO-EXT0/grabbit/releases/download/"
+        f"v{version}/grabbit-firefox.xpi",
+        "update_hash": "sha256:" + hashlib.sha256(source.read_bytes()).hexdigest(),
+        "applications": {"gecko": {"strict_min_version": gecko["strict_min_version"]}},
+    }
+    assert gecko["update_url"].endswith(f"/latest/download/{listing.name}")
+
+
+@pytest.mark.parametrize(("version", "signed"), [("0.0.1", True), (grabbit.__version__, False)])
+def test_an_old_or_unsigned_xpi_is_refused(tmp_path, version, signed):
+    with pytest.raises(SystemExit):
+        firefox_release.build(xpi(tmp_path / "a.xpi", version, signed), tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+def test_the_upload_goes_to_this_versions_release(monkeypatch, tmp_path):
+    ran = []
+    monkeypatch.setattr(subprocess, "run", lambda command, **kw: ran.append(command))
+    out = tmp_path / "out"
+    firefox_release.main([str(xpi(tmp_path / "a.xpi")), "--out", str(out)])
+    assert ran == []
+    firefox_release.main([str(tmp_path / "a.xpi"), "--out", str(out), "--upload"])
+    [command] = ran
+    assert command[:4] == ["gh", "release", "upload", f"v{grabbit.__version__}"]
+    assert str(out / "grabbit-firefox.xpi") in command and str(out / "updates.json") in command
