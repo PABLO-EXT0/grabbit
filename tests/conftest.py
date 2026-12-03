@@ -186,4 +186,6 @@ def runtime_dir(monkeypatch):
         monkeypatch.setenv("XDG_RUNTIME_DIR", path)
         # apps started by tests must not notify the real desktop
         monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+        # nor ask GitHub whether there is a newer version
+        monkeypatch.setenv("GRABBIT_NO_UPDATE_CHECK", "1")
         yield Path(path)

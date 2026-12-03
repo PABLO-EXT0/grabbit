@@ -220,12 +220,15 @@ def new_work_folder() -> Path:
 
 
 async def download(
-    release: Release, report: Callable[[int, int], None] = lambda done, total: None
+    release: Release,
+    report: Callable[[int, int], None] = lambda done, total: None,
+    *,
+    connect: Callable[[], httpx.AsyncClient] = client,
 ) -> tuple[Path, Path]:
     """Fetch, verify and unpack a release. Returns (work folder, release folder)."""
     work = new_work_folder()
     try:
-        async with client() as http:
+        async with connect() as http:
             archive = await fetch(http, release, work, report)
         root = await asyncio.to_thread(unpack, archive, work / "files")
         await asyncio.to_thread(prepare, root, release.version)

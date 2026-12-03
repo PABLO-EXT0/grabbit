@@ -1,4 +1,4 @@
-"""Desktop app: python -m grabbit.app [--background]"""
+"""Desktop app: python -m grabbit.app [--background | --version]"""
 
 import asyncio
 import logging
@@ -11,6 +11,8 @@ import qasync
 from PySide6.QtGui import QColor, QIcon, QPalette
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
+from grabbit import __version__
+from grabbit.core import update
 from grabbit.core.api import Manager
 from grabbit.core.logs import setup_logging
 from grabbit.core.osutil import data_dir, notify
@@ -20,6 +22,7 @@ from . import ipc_server
 from .service import AppService, Settings
 from .theme import STYLESHEET
 from .tray import ICON, Tray
+from .updates import Updater
 from .window import MainWindow
 
 log = logging.getLogger("grabbit.app")
@@ -90,6 +93,9 @@ async def run(
             notify(title, text)
 
     window.notify.connect(tell)
+    updater = Updater(window, service, update.installed())
+    if tray:
+        tray.menu.insertAction(tray.menu.actions()[1], updater.action)
     # Logging out must not be blocked by a window that only wants to hide.
     app = QApplication.instance()
     app.commitDataRequest.connect(window.allow_close)
@@ -101,11 +107,13 @@ async def run(
             elif tray is None:
                 window.showMinimized()
             watcher = asyncio.create_task(window.watch())
+            checking = asyncio.create_task(updater.watch())
             try:
                 await stop.wait()
             finally:
                 watcher.cancel()
-                await asyncio.wait([watcher])
+                checking.cancel()
+                await asyncio.wait([watcher, checking, *updater.cancel()])
                 app.commitDataRequest.disconnect(window.allow_close)
                 window.quit()
                 await window.close_playlists()
@@ -125,6 +133,10 @@ def _log_to_file() -> None:
 
 
 def main() -> int:
+    if "--version" in sys.argv[1:]:  # the updater asks a new build this before installing it
+        if sys.stdout:  # a windowed Windows program has none; exiting with 0 answers too
+            print(__version__)
+        return 0
     app = QApplication(sys.argv)
     app.setApplicationName("Grabbit")
     app.setDesktopFileName("grabbit")
