@@ -75,7 +75,7 @@ class MainWindow(QMainWindow):
         self.table.itemSelectionChanged.connect(self._update_actions)
         self.setCentralWidget(self.table)
 
-        toolbar = self.addToolBar("Downloads")
+        self.toolbar = toolbar = self.addToolBar("Downloads")
         toolbar.setMovable(False)
         toolbar.toggleViewAction().setEnabled(False)
 

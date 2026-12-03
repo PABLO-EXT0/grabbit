@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
 )
 
+from grabbit import __version__
 from grabbit.core.api import MAX_SEGMENTS
 
 from .service import AppService
@@ -158,6 +159,11 @@ class SettingsDialog(_Form):
         self.categorize = QCheckBox("&Sort into Video, Audio, Archives, Documents and Other")
         self.categorize.setChecked(service.settings.categorize)
         self.form.addRow("Subfolders", self.categorize)
+        self.auto_update = QCheckBox("Check for &updates at startup and once a day")
+        self.auto_update.setChecked(service.settings.auto_update)
+        self.form.addRow("Updates", self.auto_update)
+        self.version = QLabel(f"Grabbit {__version__}")
+        self.form.addRow("Version", self.version)
         self.form.addRow(self.buttons)
 
     def accept(self) -> None:
@@ -165,6 +171,7 @@ class SettingsDialog(_Form):
             self.service.settings.folder = folder
         self.service.settings.segments = self.segments.value()
         self.service.settings.categorize = self.categorize.isChecked()
+        self.service.settings.auto_update = self.auto_update.isChecked()
         self.service.settings.store.sync()
         self.service.manager.max_jobs = self.max_jobs.value()
         super().accept()

@@ -1,6 +1,6 @@
 [project]
 name = "grabbit"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Segmented download manager with browser video sniffing"
 requires-python = ">=3.12"
 dependencies = [
@@ -19,6 +19,9 @@ package = [
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "grabbit/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["grabbit"]

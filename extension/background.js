@@ -9,6 +9,7 @@ import {
   references,
 } from "./detect.js";
 import { takeOver } from "./takeover.js";
+import { reloadIfOutdated } from "./update.js";
 
 // Set `debug` in storage.local (from the background console) to log what is detected.
 let debug = false;
@@ -150,7 +151,12 @@ chrome.downloads.onCreated.addListener((download) => {
   takeOver(download, posted).catch((error) => console.warn("[grabbit]", error));
 });
 
+// did an app update replace the folder this was loaded from? Asked at start and while browsing.
+const checkVersion = () => reloadIfOutdated().catch((error) => console.warn("[grabbit]", error));
+checkVersion();
+
 chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.status === "complete") checkVersion();
   // browser pages make no web requests, so clear on their URL change
   if (change.url && !/^https?:/i.test(change.url)) {
     update(tabId, (items) => (items.length ? [] : items));

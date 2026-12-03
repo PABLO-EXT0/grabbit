@@ -55,6 +55,8 @@ jobs:
           & "$env:RUNNER_TEMP/unzipped/install_windows.ps1"
           uv run python -m tests.windows_install
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Update an old install to this build, from a local server
+        run: uv run python -m tests.update_e2e dist/Grabbit-windows-x64.zip
       - uses: actions/upload-artifact@v4
         with:
           name: grabbit-windows
@@ -90,6 +92,8 @@ jobs:
           tar -C "$RUNNER_TEMP/unpacked" -xzf dist/grabbit-linux-x64.tar.gz
           env -u XDG_CONFIG_HOME -u XDG_DATA_HOME HOME="$RUNNER_TEMP/home" "$RUNNER_TEMP/unpacked/grabbit-linux-x64/scripts/install.sh"
           uv run python -m tests.e2e "$RUNNER_TEMP/home/.local/share/grabbit/app/grabbit"
+      - name: Update an old install to this build, from a local server
+        run: uv run python -m tests.update_e2e dist/grabbit-linux-x64.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: grabbit-linux
@@ -103,13 +107,36 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+      - name: The tag must be the version
+        run: python3 scripts/check_version.py "$GITHUB_REF_NAME"
       - uses: actions/download-artifact@v4
         with:
           name: grabbit-windows
+          path: out
       - uses: actions/download-artifact@v4
         with:
           name: grabbit-linux
-      - run: mv grabbit-chrome-extension-*.zip grabbit-chrome-extension.zip # a name the README can link
-      - run: gh release create "$GITHUB_REF_NAME" *.zip *.tar.gz --repo "$GITHUB_REPOSITORY" --generate-notes --verify-tag
+          path: out
+      - run: mv out/grabbit-chrome-extension-*.zip out/grabbit-chrome-extension.zip # a name the README can link
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Sign the Firefox extension, if the repository has AMO keys
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          if [[ -z $WEB_EXT_API_KEY || -z $WEB_EXT_API_SECRET ]]; then
+            echo "::notice::No AMO keys: sign by hand and run scripts/firefox_release.py (see README)."
+            exit 0
+          fi
+          rm -rf extension/tests extension/package.json # not part of the extension
+          npx --yes web-ext@10 sign --channel unlisted --source-dir extension --artifacts-dir signed
+          python3 scripts/firefox_release.py signed/*.xpi --out firefox
+          mv firefox/* out/
+      - name: Checksums, which the app checks its update against
+        run: cd out && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS .
+      - run: gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --generate-notes --verify-tag
         env:
           GH_TOKEN: ${{ github.token }}

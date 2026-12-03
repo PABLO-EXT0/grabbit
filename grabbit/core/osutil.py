@@ -40,6 +40,21 @@ def data_dir() -> Path:
     return Path(base) / "grabbit"
 
 
+MARKER_LIFE = 600.0  # seconds; a helper that died must not block Grabbit for good
+
+
+def update_marker() -> Path:
+    return data_dir() / "updating"
+
+
+def updating() -> bool:
+    """True while grabbit.core.update's helper is replacing the program."""
+    try:
+        return time.time() - update_marker().stat().st_mtime < MARKER_LIFE
+    except OSError:
+        return False
+
+
 def try_lock(path: Path) -> IO | None:
     """Exclusive lock, released by close() or by the process dying. None if already held."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -99,9 +114,9 @@ def own_session() -> dict:
     return {"start_new_session": True}
 
 
-def start_detached(command: list[str]) -> subprocess.Popen:
+def start_detached(command: list[str], **popen) -> subprocess.Popen:
     """Start a program that outlives us and never writes to our pipes."""
-    options = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL)
+    options = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL) | popen
     if WINDOWS:  # browsers keep the native host in a job and kill all of it afterwards
         flags = own_session()["creationflags"] | subprocess.CREATE_BREAKAWAY_FROM_JOB
         with suppress(PermissionError):  # a job that does not allow leaving it

@@ -31,6 +31,15 @@ class Settings:
         self.store.setValue("folder", str(Path(value).expanduser().absolute()))
 
     @property
+    def auto_update(self) -> bool:
+        """Whether to look for a new version at startup and once a day."""
+        return str(self.store.value("auto_update", "true")).lower() == "true"
+
+    @auto_update.setter
+    def auto_update(self, value: bool) -> None:
+        self.store.setValue("auto_update", "true" if value else "false")
+
+    @property
     def categorize(self) -> bool:
         """Whether downloads are sorted into Video, Audio, ... subfolders."""
         return str(self.store.value("categorize", "false")).lower() == "true"

@@ -257,3 +257,31 @@ def test_a_packaged_app_starts_itself(monkeypatch):
     monkeypatch.setattr(host, "WINDOWS", False)  # the Windows layout is in test_windows.py
     host.start_app()
     assert seen == [[host.sys.executable, "--background"]]
+
+
+def test_nothing_is_started_while_an_update_replaces_the_program(monkeypatch, tmp_path):
+    monkeypatch.setenv("GRABBIT_HOME", str(tmp_path))
+    monkeypatch.setattr(host, "start_app", lambda: pytest.fail("started the app"))
+    osutil.update_marker().write_text("")
+    [reply] = talk(frame({"type": "add", "url": "https://x.test/a.mp4"}))
+    assert not reply["ok"] and "updating" in reply["error"]
+
+
+@pytest.mark.parametrize(
+    "manifest, expected",
+    [('{"version": "1.2.3"}', "1.2.3"), ("{", None), ('{"version": 5}', None), (None, None)],
+)
+def test_version_is_the_installed_extensions(monkeypatch, tmp_path, manifest, expected):
+    monkeypatch.setattr(host, "extension_manifest", lambda: tmp_path / "manifest.json")
+    if manifest is not None:
+        (tmp_path / "manifest.json").write_text(manifest)
+    [reply] = talk(frame({"type": "version"}))
+    assert reply == {"ok": True, "extension": expected}
+
+
+def test_the_installed_extension_is_the_chrome_one(monkeypatch, tmp_path):
+    assert host.extension_manifest() is None  # a checkout: nothing is installed
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "app" / "grabbit"))
+    folder = "chrome-extension" if osutil.WINDOWS else "extension"
+    assert host.extension_manifest() == tmp_path / folder / "manifest.json"

@@ -17,7 +17,7 @@ $FirefoxId = "grabbit-6e104b886eaf@grabbit.local"
 $HostName = "com.grabbit.host"
 
 # -File hands "a,b" over as one string, so split here.
-$ids = @($ChromeId) + @($ExtensionId -split "[,\s]+" | Where-Object { $_ })
+$ids = @(@($ChromeId) + @($ExtensionId -split "[,\s]+" | Where-Object { $_ }) | Select-Object -Unique)
 foreach ($id in $ids) {
     if ($id -cnotmatch "^[a-p]{32}$") { throw "Not a Chrome extension ID (32 letters a-p): $id" }
 }

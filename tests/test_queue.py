@@ -148,8 +148,9 @@ async def test_a_paused_job_survives_a_restart_and_resumes(tmp_path, file_server
 
 async def test_progress_events(manager, file_server, tmp_path):
     events = manager.subscribe()
-    file_server.delay = 0.01
-    job_id = manager.add(file_server.url("50mb.bin"), None, tmp_path, segments=2)
+    # slow enough for several progress reports, small enough that a slow machine stays in time
+    file_server.delay = 0.05
+    job_id = manager.add(file_server.url("1mb.bin"), None, tmp_path, segments=2)
     await drain(manager)
     seen = [events.get_nowait() for _ in range(events.qsize())]
     assert all(e.job_id == job_id for e in seen)
