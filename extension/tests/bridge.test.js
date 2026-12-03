@@ -113,3 +113,18 @@ test("a page with nothing detected is sent as a page, without cookies", () => {
     title: "Clip",
   });
 });
+
+test("a playlist request carries only the page address", () => {
+  const url = "https://user:pw@site.example/list?id=1#all";
+  assert.deepEqual(toMessage({ kind: "playlist", url }), {
+    type: "playlist",
+    url: "https://site.example/list?id=1#all",
+  });
+});
+
+test("an app too old for playlists is told apart", async () => {
+  fakeChrome(async () => ({ ok: false, error: "Unknown request." }));
+  const reply = await sendToApp({ kind: "playlist", url: "https://site.example/list" });
+  assert.equal(reply.ok, false);
+  assert.match(reply.error, /update the Grabbit app/i);
+});

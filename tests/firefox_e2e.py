@@ -211,6 +211,20 @@ def check(m: Marionette, home: Path, server: FileServer) -> None:
     )
     assert all(text.endswith("sent to Grabbit.") for text in shown), shown
     print(f"ok  popup buttons: {shown}")
+    asked = m.script(
+        """
+        const view = browser.extension.getViews({ type: "popup" })[0];
+        const status = view.document.querySelector("#status");
+        status.textContent = "";
+        view.document.querySelector("#playlist").click();
+        while (!/^(ok|error)$/.test(status.className) || !status.textContent) {
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        return status.textContent;
+        """
+    )
+    assert asked == "Choose the videos in Grabbit.", asked
+    print(f"ok  popup playlist button: {asked}")
     until(lambda: len(list(grabbed.glob("*.mp4"))) == 3, "three videos from the popup")
     results = sorted(grabbed.glob("*.mp4"))
     streams = [p for p in results if p.read_bytes() != server.files["film.mp4"]]

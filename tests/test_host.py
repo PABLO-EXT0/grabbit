@@ -134,6 +134,16 @@ def test_add_is_forwarded_to_the_running_app(monkeypatch):
 
 
 @unix
+def test_a_playlist_request_is_forwarded(monkeypatch):
+    monkeypatch.setattr(host, "start_app", lambda: pytest.fail("the app is already running"))
+    seen = []
+    fake_app({"ok": True}, seen)
+    message = {"type": "playlist", "url": "http://x/list"}
+    assert talk(frame(message)) == [{"ok": True}]
+    assert seen == [message]
+
+
+@unix
 @pytest.mark.parametrize("stale", [False, True], ids=["no socket", "stale socket"])
 def test_app_not_running_is_started_and_retried(monkeypatch, stale):
     if stale:

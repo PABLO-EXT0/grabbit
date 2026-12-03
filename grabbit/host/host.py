@@ -132,7 +132,7 @@ def _handle(body: bytes) -> dict:
     kind = message.get("type") if isinstance(message, dict) else None
     if kind == "ping":
         return {"ok": True}
-    if kind == "add":
+    if kind in ("add", "playlist"):
         return forward(message)
     return _error("Unknown request.")
 
