@@ -57,6 +57,20 @@ Installs into your home folder. Start Grabbit from the application menu. Install
 - **Chrome and others:** unzip, open `chrome://extensions`, turn on **Developer mode**, click
   **Load unpacked** and choose the unzipped folder. Keep that folder where it is.
 
+## Updates
+
+- **App:** Grabbit asks GitHub for the latest release at startup and once a day (nothing about you
+  is sent; turn it off in **Settings**), or when you press **Check for updates**. **Install … and
+  restart** downloads it, checks it against the release's `SHA256SUMS` and installs it. Running
+  downloads are only stopped after you agree, and resume afterwards. A source checkout just links
+  to the releases page.
+- **Firefox:** the signed `.xpi` updates itself. A temporary add-on does not.
+- **Chrome and others:** if you loaded the folder the app installs
+  (`~/.local/share/grabbit/extension`, on Windows `%LOCALAPPDATA%\Grabbit\chrome-extension`), it
+  reloads itself after an app update. A folder you unzipped yourself from the extension zip
+  **cannot update itself**: replace it and press reload on `chrome://extensions`.
+- Versions before 0.2.0 do not update themselves: install 0.2.0 by hand once, app and extension.
+
 ## Use
 
 Play a video, then click the button over it, or open the Grabbit toolbar button and press
@@ -94,6 +108,14 @@ uv run python -m grabbit.app
 `scripts/install_host.sh` registers a checkout with the browsers; `make extension` builds the
 Chrome folder.
 
-**Release:** raise `version` in `extension/manifest.json` and push a `v*` tag; GitHub Actions
-builds and publishes the Windows, Linux and Chrome files. Then upload the Mozilla-signed add-on:
-`gh release upload <tag> grabbit-firefox.xpi`.
+**Release:** raise the version in `grabbit/__init__.py` and `extension/manifest.json`, then push
+the matching `v*` tag. GitHub Actions builds and publishes the Windows, Linux and Chrome files
+with `SHA256SUMS`. With the repository secrets `AMO_JWT_ISSUER` and `AMO_JWT_SECRET` (API keys
+from addons.mozilla.org) it also signs the Firefox extension and adds `grabbit-firefox.xpi` and
+`updates.json`. Without them, sign the extension yourself (unlisted) and upload both with:
+
+```bash
+uv run python scripts/firefox_release.py path/to/signed.xpi --upload
+```
+
+Until then, that release has no Firefox download and installed copies find no update.
