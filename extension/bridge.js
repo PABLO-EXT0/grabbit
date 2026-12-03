@@ -1,4 +1,4 @@
-const HOST = "com.grabbit.host";
+export const HOST = "com.grabbit.host";
 // the engine rejects anything else in a header value
 const UNSENDABLE = /[^\x20-\x7e]/g;
 

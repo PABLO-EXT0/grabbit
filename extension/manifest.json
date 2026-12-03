@@ -37,6 +37,7 @@
     "gecko": {
       "id": "grabbit-6e104b886eaf@grabbit.local",
       "strict_min_version": "140.0",
+      "update_url": "https://github.com/PABLO-EXT0/grabbit/releases/latest/download/updates.json",
       "data_collection_permissions": {
         "required": ["browsingActivity", "websiteContent", "authenticationInfo"]
       }
