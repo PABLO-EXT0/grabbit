@@ -26,7 +26,7 @@ scripts/package.sh   # then make the tarball as .github/workflows/windows.yml do
 uv run python -m tests.update_e2e dist/grabbit-linux-x64.tar.gz
 ```
 
-CI on e703007 is green (run 47168746917): Windows tests, Windows build and Linux, both builds
+CI on 0fb0afa is green (run 47183846211; its Linux job was restarted once after apt-get stalled): Windows tests, Windows build and Linux, both builds
 including the update end to end. The release job runs for tags only, so it has never run.
 
 ## Files / modules added or changed
