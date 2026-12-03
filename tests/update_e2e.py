@@ -85,10 +85,18 @@ async def run(home: Path, archive: Path) -> None:
         assert (failure := update.take_failure()) is None, failure
         assert not leftover.exists() and not work.exists()
         wait(listening, "the new version to start", Nothing, 90)
-        host = [str(program.with_name("grabbit-host.exe"))] if osutil.WINDOWS else None
-        reply = send(host or [str(program), "--native-host"], {"type": "version"})
+        # ask as a browser does: what it would start, naming the user's own extension
+        host = (
+            program.with_name("grabbit-host.exe")
+            if osutil.WINDOWS
+            else program.parents[1] / "grabbit-host"
+        )
+        reply = send([str(host), f"chrome-extension://{OWN_ID}/"], {"type": "version"})
         assert reply == {"ok": True, "extension": __version__}, reply
         assert OWN_ID in update.allowed_ids(), update.allowed_ids()
+        if osutil.WINDOWS:
+            origins = program.with_name("allowed-origins.txt").read_text("utf-8").split()
+            assert len(origins) == len(set(origins)), origins
         print(f"ok  installed over {OLD}, restarted, extension {__version__}, own ID kept")
     except BaseException:
         if log.is_file():
