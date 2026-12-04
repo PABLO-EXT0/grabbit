@@ -10,6 +10,9 @@ import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.service.DownloadManager
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
 import java.io.File
 
@@ -23,7 +26,7 @@ object YtDlpEngine {
         job: DownloadJob,
         onProgress: (progress: Float, etaSeconds: Long, line: String) -> Unit
     ): Pair<String, Long> {
-        val workDir = File(StorageHelper.stagingDir(context), "job_${job.id}")
+        val workDir = workDir(context, job.id)
         if (!workDir.exists()) workDir.mkdirs()
 
         // Outside workDir, so it can never be taken for the download; removed whatever happens.
@@ -67,6 +70,32 @@ object YtDlpEngine {
         workDir.deleteRecursively()
         return exportedPath to size
     }
+
+    /**
+     * Some sites now and then hand out media links that already answer "410 Gone".
+     * Running yt-dlp again reads the page again and gets new ones.
+     */
+    internal suspend fun <T> retryDeadLinks(pauseMs: Long = 5_000, beforeRetry: () -> Unit, attempt: suspend () -> T): T {
+        repeat(2) {
+            try {
+                return attempt()
+            } catch (e: Exception) {
+                // Pausing kills yt-dlp, which throws: that must not start another try.
+                currentCoroutineContext().ensureActive()
+                if ("HTTP Error 410" !in errorMessage(e.message)) throw e
+            }
+            delay(pauseMs)
+            beforeRetry()
+        }
+        return attempt()
+    }
+
+    /** Drops what a failed try left behind: the next one may pick another format under the same name. */
+    fun discardPartial(context: Context, jobId: Long) {
+        workDir(context, jobId).deleteRecursively()
+    }
+
+    private fun workDir(context: Context, jobId: Long) = File(StorageHelper.stagingDir(context), "job_$jobId")
 
     /** YouTube needs a JavaScript engine; the library version in use does not set one up itself. */
     internal fun addJsRuntime(request: YoutubeDLRequest, nativeLibDir: String) {
