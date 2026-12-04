@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from grabbit.core import playlist
+from grabbit.core import pagelinks, playlist
 from grabbit.core.playlist import PlaylistError, file_name, folder_name, parse
 from grabbit.core.streams import DRM_MESSAGE
 from tests.helpers import until
@@ -160,6 +160,33 @@ def test_names_without_a_number():
     assert file_name(entry, numbered=False) == "Song.mp3"
 
 
+def test_a_list_without_a_title_is_named_after_its_address():
+    one = listing(flat("http://s.test/1", "Say &quot;hi&quot; &amp; go"), title=None)
+    for url, name in [
+        ("http://de.site.test/model/some-one/videos", "some-one"),
+        ("http://site.test/pornstar/other-one/videos/upload?page=2", "other-one"),
+        ("http://site.test/@Some%20One/videos/", "@Some One"),
+        ("http://site.test/videos", ""),
+    ]:
+        assert parse(one, url).title == name
+    assert parse(one | {"id": "abc"}, "http://site.test/videos").title == "abc"
+    assert parse(one, PAGE).entries[0].title == 'Say "hi" & go'
+
+
+def test_a_closing_site_name_is_left_off_a_page_title():
+    page = "https://www.mytube.test/list"
+    assert playlist._without_site("A - B - MyTube: videos", page) == "A - B"
+    for title in ("A - B", "MyTube"):
+        assert playlist._without_site(title, page) == title
+
+
+def test_numbers_are_padded_to_the_length_of_the_list():
+    data = listing(*(flat(f"http://s.test/{n}") for n in range(1200)))
+    result = parse(data, PAGE, limit=5000)
+    assert not result.more
+    assert file_name(result.entries[0], numbered=True).startswith("0001 - ")
+
+
 # --- running yt-dlp
 
 
@@ -205,9 +232,14 @@ async def test_ytdlp_is_run_without_cookies_and_its_output_read(fake):
         ("ERROR: [x] This video is only available for registered users", "needs a login"),
         ("ERROR: [x] This video is DRM protected", DRM_MESSAGE),
         ("ERROR: something odd", "something odd"),
+        ("ERROR: [x] HTTP Error 429: Too Many Requests", "limiting requests"),
     ],
 )
-async def test_failures_are_explained(fake, line, message):
+async def test_failures_are_explained(fake, monkeypatch, line, message):
+    async def nothing(url, limit):
+        return pagelinks.Links()
+
+    monkeypatch.setattr(pagelinks, "read", nothing)
     fake(f"import sys\nprint({line!r}, file=sys.stderr)\nsys.exit(1)\n")
     with pytest.raises(PlaylistError, match=message.replace("(", r"\(").replace(")", r"\)")):
         await playlist.list_playlist(PAGE)
@@ -218,6 +250,48 @@ async def test_useless_output_is_an_error(fake, output):
     fake(f"print({output!r})\n")
     with pytest.raises(PlaylistError):
         await playlist.list_playlist(PAGE)
+
+
+async def test_more_can_be_asked_for(fake):
+    folder = fake(
+        "import sys, json, pathlib\n"
+        "pathlib.Path(__file__).with_name('args').write_text(json.dumps(sys.argv[1:]))\n"
+        f"print({json.dumps(listing(flat('http://s.test/1')))!r})\n"
+    )
+    await playlist.list_playlist(PAGE, 1000)
+    args = json.loads((folder / "args").read_text())
+    assert args[args.index("--playlist-end") + 1] == "1001"
+
+
+UNSUPPORTED = "import sys\nprint('ERROR: Unsupported URL: x', file=sys.stderr)\nsys.exit(1)\n"
+
+
+def page(*numbers, following=None):
+    cards = "".join(
+        f'<a href="/video-{n}/clip-{n}/"><img src="t.jpg"></a>'
+        f'<p><a href="/video-{n}/clip-{n}/">Clip &amp; {n}</a></p>'
+        for n in numbers
+    )
+    more = f'<link rel="next" href="{following}">' if following else ""
+    return f"<title>My picks - 127.0 Tube</title>{more}{cards}".encode()
+
+
+@pytest.mark.parametrize("ytdlp", [UNSUPPORTED, f"print({json.dumps(listing())!r})\n"])
+async def test_a_page_ytdlp_cannot_list_is_read_for_its_links(
+    fake, file_server, monkeypatch, ytdlp
+):
+    monkeypatch.setattr(pagelinks, "PAUSE", 0)
+    file_server.files = {"list/": page(1, 2, following="/list/2/"), "list/2/": page(3)}
+    file_server.types = dict.fromkeys(file_server.files, "text/html; charset=utf-8")
+    fake(ytdlp)
+    result = await playlist.list_playlist(file_server.url("list/"))
+    assert (result.title, result.guessed, result.more) == ("My picks - 127.0 Tube", True, False)
+    assert [(e.url, e.kind, e.title) for e in result.entries] == [
+        (file_server.url(f"video-{n}/clip-{n}/"), "ytdlp", f"Clip & {n}") for n in (1, 2, 3)
+    ]
+    assert not any("cookie" in headers for _, _, headers in file_server.requests)
+    short = await playlist.list_playlist(file_server.url("list/"), 1)
+    assert (len(short.entries), short.more) == (1, True)
 
 
 async def test_ytdlp_missing(monkeypatch):

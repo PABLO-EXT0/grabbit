@@ -118,6 +118,14 @@ class AppService:
             categorize=None if title is None else False,  # a playlist stays in its folder
         )
 
+    def listed(self) -> set[str]:
+        """Addresses (without their scheme) of the downloads in the list, cancelled ones aside."""
+        return {_bare(job.url) for job in self.manager.list() if job.status != "cancelled"}
+
+    def has_entry(self, entry: Entry, listed: set[str]) -> bool:
+        """Whether this video, in any quality, is among `listed()`."""
+        return any(_bare(url) in listed for url in (entry.url, *(v[1] for v in entry.variants)))
+
     def jobs(self) -> list[Job]:
         return self.manager.list()
 
@@ -137,3 +145,7 @@ class AppService:
                     await self.manager.remove(job.id)
         self.settings.store.remove("hidden")
         self.settings.store.sync()
+
+
+def _bare(url: str) -> str:
+    return url.partition("://")[2]
