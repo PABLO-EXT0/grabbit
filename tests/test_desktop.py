@@ -90,9 +90,9 @@ async def test_open_file(window, service, file_server, tmp_path, monkeypatch):
     service.add_download(file_server.url("1mb.bin"))
     await until(lambda: service.manager.get(2).status == "done")
     window.refresh()
-    window.table.selectRow(1)
+    window.table.selectRow(0)  # newest first
     window.file_action.trigger()
-    window.table.cellDoubleClicked.emit(1, 0)
+    window.table.cellDoubleClicked.emit(0, 0)
     assert opened == [str(tmp_path / "downloads" / "1mb.bin")] * 2
     (tmp_path / "downloads" / "1mb.bin").unlink()
     window.file_action.trigger()

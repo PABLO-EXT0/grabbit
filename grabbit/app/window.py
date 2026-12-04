@@ -6,41 +6,67 @@ import logging
 import os
 import sqlite3
 import time
+from dataclasses import replace
+from datetime import date
+from functools import partial
 from html import escape
 
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
+    QButtonGroup,
+    QCheckBox,
+    QComboBox,
+    QHBoxLayout,
+    QHeaderView,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
     QMainWindow,
     QMenu,
     QMessageBox,
     QProgressBar,
+    QPushButton,
     QTableWidget,
     QTableWidgetItem,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
 )
 
 from grabbit.core.__main__ import human, percent, printable, size_text
 from grabbit.core.api import Event, Job
-from grabbit.core.probe import filename_from
-from grabbit.core.streams import output_name
 
+from . import joblist
 from .dialogs import AddDialog, SettingsDialog
 from .playlist_dialog import PlaylistDialog, duration_text
 from .service import FINISHED, AppService
 from .theme import MUTED, STATUS_COLORS, WARNING
 
-NAME, SIZE, PROGRESS, SPEED, ETA, STATUS = range(6)
-HEADINGS = ("Name", "Size", "Progress", "Speed", "ETA", "Status")
-WIDTHS = (280, 100, 160, 100, 80, 160)
+NAME, SIZE, PROGRESS, SPEED, ETA, STATUS, ADDED = range(7)
+HEADINGS = ("Name", "Size", "Progress", "Speed", "ETA", "Status", "Added")
+WIDTHS = (280, 90, 150, 90, 70, 160, 100)
+SORT_COLUMNS = {NAME: "name", SIZE: "size", ADDED: "added"}
+CHIPS = (("all", "All"), ("active", "Active"), ("done", "Done"), ("failed", "Failed"))
+RANK = Qt.ItemDataRole.UserRole + 1  # a row's place in the chosen order
 FILE_POLL = 2.0  # seconds between looks at the disk (polling: no dependency, works on any mount)
 STEPS = 1000  # progress bar resolution; byte counts would overflow its 32-bit range
 
 PAUSABLE = {"queued", "running"}
 RESUMABLE = {"paused", "failed"}
 CANCELLABLE = PAUSABLE | RESUMABLE
+REPEATABLE = {"done", "failed", "cancelled"}
 
 log = logging.getLogger(__name__)
+
+
+class _NameItem(QTableWidgetItem):
+    """Sorting the table by the name column puts the rows in the order of their rank."""
+
+    def __lt__(self, other) -> bool:
+        return self.data(RANK) < other.data(RANK)
 
 
 class MainWindow(QMainWindow):
@@ -59,6 +85,11 @@ class MainWindow(QMainWindow):
         self._quitting = False
         self._seen: dict[int, str] | None = None  # statuses at the last refresh
         self._tasks: set[asyncio.Task] = set()
+        self.view = service.settings.view
+        self.network = None  # a QNetworkInformation, where the system has one
+        self.held = False
+        self.finished_notice: int | None = None  # the job the latest notification is about
+        self.notify.connect(self._forget_notice)  # first, so it runs before the notice shows
         self.listings: set[asyncio.Task] = set()  # playlists being listed
         self.setWindowTitle("Grabbit")
         self.resize(960, 480)
@@ -70,11 +101,26 @@ class MainWindow(QMainWindow):
         self.table.setShowGrid(False)
         self.table.setTabKeyNavigation(False)
         self.table.verticalHeader().hide()
-        self.table.horizontalHeader().setStretchLastSection(True)
+        header = self.table.horizontalHeader()
         for column, width in enumerate(WIDTHS):
             self.table.setColumnWidth(column, width)
+        header.setSortIndicatorShown(True)
+        header.sectionClicked.connect(self._sort_by)
         self.table.itemSelectionChanged.connect(self._update_actions)
-        self.setCentralWidget(self.table)
+        central = QWidget()
+        layout = QVBoxLayout(central)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addLayout(self._filter_row())
+        layout.addWidget(self.table)
+        self.setCentralWidget(central)
+        self.summary = QLabel()
+        self.summary.setTextFormat(Qt.TextFormat.PlainText)
+        self.active_first = QCheckBox("Active &first")
+        self.active_first.setChecked(self.view.active_first)
+        self.active_first.toggled.connect(self._filtered)
+        self.statusBar().addPermanentWidget(self.summary)
+        self.statusBar().addPermanentWidget(self.active_first)
 
         self.toolbar = toolbar = self.addToolBar("Downloads")
         toolbar.setMovable(False)
@@ -82,29 +128,44 @@ class MainWindow(QMainWindow):
 
         # Handlers are bound methods, never lambdas: a closure over self would keep the window
         # alive for ever, and Qt then crashes while tearing it down at exit.
-        def action(text: str, shortcut: str, handler) -> QAction:
+        def action(text: str, shortcut: str, handler, menu=None) -> QAction:
             created = QAction(text, self)
             created.setShortcut(QKeySequence(shortcut))
-            created.setToolTip(f"{text} ({shortcut})")
+            created.setToolTip(f"{text} ({shortcut})" if shortcut else text)
             created.triggered.connect(handler)
-            toolbar.addAction(created)
+            (menu or toolbar).addAction(created)
+            self.addAction(created)  # the shortcut works while its menu is closed
             return created
 
-        self.add_action = action("Add URL", "Ctrl+N", self._add)
-        self.playlist_action = action("Add playlist", "Ctrl+L", self._add_playlist)
+        self.add_action = action("+ Add", "Ctrl+N", self._add)
+        self.playlist_action = action("Playlist", "Ctrl+L", self._add_playlist)
         toolbar.addSeparator()
         self.pause_action = action("Pause", "Ctrl+P", self._pause)
         self.resume_action = action("Resume", "Ctrl+R", self._resume)
         self.cancel_action = action("Cancel", "Ctrl+K", self._cancel)
         self.remove_action = action("Remove", "Del", self._remove)
-        self.ytdlp_action = action("Use yt-dlp", "Ctrl+Y", self._use_ytdlp)
-        self.redownload_action = action("Re-download", "Ctrl+D", self._redownload)
-        self.file_action = action("Open file", "Ctrl+Shift+O", self._open_file)
-        self.folder_action = action("Show in folder", "Ctrl+O", self._open_folder)
+        toolbar.addSeparator()
+        self.more = more = QMenu(self)
+        self.file_action = action("Open file", "Ctrl+Shift+O", self._open_file, more)
+        self.folder_action = action("Show in folder", "Ctrl+O", self._open_folder, more)
+        self.rename_action = action("Rename…", "F2", self._rename, more)
+        self.copy_action = action("Copy link", "Ctrl+Shift+C", self._copy_link, more)
+        self.source_action = action("Open source page", "", self._open_source, more)
+        self.redownload_action = action("Download again", "Ctrl+D", self._redownload, more)
+        self.ytdlp_action = action("Use yt-dlp", "Ctrl+Y", self._use_ytdlp, more)
+        more.addSeparator()
+        self.pause_all_action = action("Pause all", "", self._pause_all, more)
+        self.resume_all_action = action("Resume all", "", self._resume_all, more)
+        self.clear_action = action("Clear completed…", "", self._clear_completed, more)
+        more_button = QToolButton()
+        more_button.setText("More")
+        more_button.setMenu(more)
+        more_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        toolbar.addWidget(more_button)
+        toolbar.addSeparator()
         self.table.cellDoubleClicked.connect(self._double_clicked)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._context_menu)
-        toolbar.addSeparator()
         self.settings_action = action("Settings", "Ctrl+,", self._settings)
         quit_action = QAction("Quit", self)
         quit_action.setShortcut(QKeySequence("Ctrl+Q"))
@@ -114,9 +175,51 @@ class MainWindow(QMainWindow):
         store = service.settings.store
         if geometry := store.value("window/geometry"):
             self.restoreGeometry(geometry)
-        if header := store.value("window/columns"):
-            self.table.horizontalHeader().restoreState(header)
+        if state := store.value("window/columns2"):
+            header.restoreState(state)
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(STATUS, QHeaderView.ResizeMode.Stretch)
+        self._show_sort()
         self._update_actions()
+
+    def _filter_row(self) -> QHBoxLayout:
+        row = QHBoxLayout()
+        row.setContentsMargins(12, 8, 12, 8)
+        self.chips = QButtonGroup(self)
+        self.chip: dict[str, QPushButton] = {}
+        for key, label in CHIPS:
+            chip = QPushButton(label)
+            chip.setObjectName("chip")
+            chip.setCheckable(True)
+            chip.setAutoDefault(False)
+            chip.setProperty("status", key)
+            chip.setChecked(key == self.view.status)
+            self.chips.addButton(chip)
+            self.chip[key] = chip
+            row.addWidget(chip)
+        row.addStretch()
+        self.type_box = QComboBox()
+        self.type_box.setAccessibleName("Type")
+        self.type_box.addItem("All types", "")
+        for kind in joblist.TYPES:
+            self.type_box.addItem(kind, kind)
+        self.type_box.setCurrentIndex(self.type_box.findData(self.view.type))
+        self.site_box = QComboBox()
+        self.site_box.setAccessibleName("Site")
+        self.site_box.setMinimumWidth(140)
+        self._fill_sites([self.view.site] if self.view.site else [])
+        self.search = QLineEdit()
+        self.search.setAccessibleName("Search")
+        self.search.setPlaceholderText("Search title or link")
+        self.search.setClearButtonEnabled(True)
+        self.search.setMaximumWidth(240)
+        for widget in (self.type_box, self.site_box, self.search):
+            row.addWidget(widget)
+        self.chips.buttonClicked.connect(self._filtered)
+        self.type_box.currentIndexChanged.connect(self._filtered)
+        self.site_box.currentIndexChanged.connect(self._filtered)
+        self.search.textChanged.connect(self._filtered)
+        return row
 
     def quit(self) -> None:
         """Close for good, ending the app, even when closing only hides to the tray."""
@@ -130,7 +233,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         store = self.service.settings.store
         store.setValue("window/geometry", self.saveGeometry())
-        store.setValue("window/columns", self.table.horizontalHeader().saveState())
+        store.setValue("window/columns2", self.table.horizontalHeader().saveState())
         store.sync()
         if self.close_to_tray and not self._quitting:
             event.ignore()
@@ -182,7 +285,17 @@ class MainWindow(QMainWindow):
         finally:
             self.service.manager.unsubscribe(events)
 
+    def apply_metered(self) -> None:
+        """Hold the queue while the user wants to wait out a metered connection."""
+        held = bool(
+            self.network and self.service.settings.pause_metered and self.network.isMetered()
+        )
+        if held != self.held:
+            self.held = held
+            self.service.manager.hold(held)
+
     def refresh(self) -> None:
+        self.apply_metered()  # polled: covers the setting and the network changing
         jobs = self.service.jobs()
         self.statuses = {job.id: job.status for job in jobs}
         self.missing &= self.statuses.keys()
@@ -193,10 +306,12 @@ class MainWindow(QMainWindow):
             self.table.setUpdatesEnabled(False)
         try:
             self._sync(jobs)
+            self._arrange(jobs)
         finally:
             if bulk:
                 self.table.setUpdatesEnabled(True)
         self._update_actions()
+        self._summarize(jobs)
         self._announce(jobs)
 
     def _sync(self, jobs: list[Job]) -> None:
@@ -214,10 +329,84 @@ class MainWindow(QMainWindow):
                 rows[job_id] = row
         for job in jobs:
             event = self.events.get(job.id)
-            drawn = (job, event, job.id in self.missing, job.id in self.ytdlp_ids)
+            drawn = (job, event, job.id in self.missing, job.id in self.ytdlp_ids, date.today())
             if self._drawn.get(job.id) != drawn:
                 self._show(rows[job.id], job)
                 self._drawn[job.id] = drawn
+
+    def _arrange(self, jobs: list[Job]) -> None:
+        """Order the rows, hide what the filters leave out and count for the chips."""
+        for key, count in joblist.counts(jobs, self.view).items():
+            self.chip[key].setText(f"{dict(CHIPS)[key]} ({count})")
+        self._fill_sites(sorted({joblist.site_of(job) for job in jobs} - {""}))
+        order = [job.id for job in joblist.arrange(jobs, self.view)]
+        if [self._id(row) for row in range(self.table.rowCount())] != order:
+            rank = {job_id: place for place, job_id in enumerate(order)}
+            for row in range(self.table.rowCount()):
+                self.table.item(row, NAME).setData(RANK, rank[self._id(row)])
+            self.table.sortItems(NAME)
+            self._show_sort()
+        shown = {job.id for job in jobs if joblist.matches(job, self.view)}
+        for row in range(self.table.rowCount()):
+            self.table.setRowHidden(row, self._id(row) not in shown)
+
+    def _fill_sites(self, sites: list[str]) -> None:
+        box = self.site_box
+        if box.count() and [box.itemData(i) for i in range(1, box.count())] == sites:
+            return
+        if self.view.site and self.view.site not in sites:  # its last download is gone
+            self.view = replace(self.view, site="")
+        box.blockSignals(True)
+        box.clear()
+        box.addItem("All sites", "")
+        for site in sites:
+            box.addItem(printable(site), site)
+        box.setCurrentIndex(max(0, box.findData(self.view.site)))
+        box.blockSignals(False)
+
+    def _filtered(self, *_) -> None:
+        self.view = replace(
+            self.view,
+            status=self.chips.checkedButton().property("status"),
+            type=self.type_box.currentData(),
+            site=self.site_box.currentData(),
+            search=self.search.text(),
+            active_first=self.active_first.isChecked(),
+        )
+        self.service.settings.view = self.view
+        self.refresh()
+
+    def _sort_by(self, column: int) -> None:
+        if key := SORT_COLUMNS.get(column):
+            # Names read upwards; the newest and the biggest come first.
+            ascending = not self.view.ascending if key == self.view.sort else key == "name"
+            self.view = replace(self.view, sort=key, ascending=ascending)
+            self.service.settings.view = self.view
+            self.refresh()
+        self._show_sort()  # a click on any other column must not move the arrow
+
+    def _show_sort(self) -> None:
+        column = next(c for c, key in SORT_COLUMNS.items() if key == self.view.sort)
+        order = Qt.SortOrder.AscendingOrder if self.view.ascending else Qt.SortOrder.DescendingOrder
+        self.table.horizontalHeader().setSortIndicator(column, order)
+
+    def _summarize(self, jobs: list[Job]) -> None:
+        running = [job.id for job in jobs if job.status == "running"]
+        speed = sum(e.speed for i in running if (e := self.events.get(i)) and e.status == "running")
+        text = f"{len(running)} active"
+        if speed > 0:
+            text += f", {human(speed)}/s"
+        if self.held:
+            text = "Waiting: metered connection"
+        self.summary.setText(text)
+
+    def _forget_notice(self, *_) -> None:
+        self.finished_notice = None
+
+    def open_notified(self) -> None:
+        """The notification was clicked: open the file it announced."""
+        if self.finished_notice in self.statuses:
+            self._open_job(self.finished_notice)
 
     def _announce(self, jobs: list[Job]) -> None:
         """Notify about jobs that finished or failed since the last look."""
@@ -228,16 +417,18 @@ class MainWindow(QMainWindow):
             if before.get(job.id) == job.status:
                 continue
             if job.status == "done":
-                self.notify.emit("Download finished", printable(_name(job)))
+                self.notify.emit("Download finished", printable(joblist.name(job)))
+                self.finished_notice = job.id
             elif job.status == "failed":
-                self.notify.emit("Download failed", printable(f"{_name(job)}: {job.error}"))
+                self.notify.emit("Download failed", printable(f"{joblist.name(job)}: {job.error}"))
 
     def _id(self, row: int) -> int:
         return self.table.item(row, NAME).data(Qt.ItemDataRole.UserRole)
 
     def _fill_row(self, row: int, job_id: int) -> None:
         for column in range(len(HEADINGS)):
-            self.table.setItem(row, column, QTableWidgetItem())
+            self.table.setItem(row, column, _NameItem() if column == NAME else QTableWidgetItem())
+        self.table.item(row, NAME).setData(RANK, row)
         self.table.item(row, NAME).setData(Qt.ItemDataRole.UserRole, job_id)
         bar = QProgressBar()
         bar.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -247,13 +438,13 @@ class MainWindow(QMainWindow):
         event = self.events.get(job.id)
         live = event if event and event.status == job.status == "running" else None
         downloaded = live.downloaded if live else job.downloaded
-        name = printable(_name(job))
+        name = printable(joblist.name(job))
         status = printable(f"{job.status}: {job.error}" if job.error else job.status)
         if job.id in self.missing:
             status = "done: file missing"
         hint = status
         if job.id in self.missing:
-            hint += "\nThe file was deleted or moved. Re-download it, or remove the entry."
+            hint += "\nThe file was deleted or moved. Download it again, or remove the entry."
         if job.id in self.ytdlp_ids:
             hint += "\nSelect it and press “Use yt-dlp” to try the web page instead."
         values = {
@@ -262,6 +453,7 @@ class MainWindow(QMainWindow):
             SPEED: (f"{human(live.speed)}/s" if live and live.speed > 0 else "", ""),
             ETA: (duration_text(live.eta) if live and live.eta is not None else "", ""),
             STATUS: (status, hint),
+            ADDED: (joblist.added_text(job.created_at), ""),
         }
         for column, (text, tooltip) in values.items():
             item = self.table.item(row, column)
@@ -288,7 +480,7 @@ class MainWindow(QMainWindow):
 
     def _selected(self, allowed: set[str] | None = None) -> list[int]:
         rows = sorted(index.row() for index in self.table.selectionModel().selectedRows())
-        ids = [self._id(row) for row in rows]
+        ids = [self._id(row) for row in rows if not self.table.isRowHidden(row)]
         return [i for i in ids if allowed is None or self.statuses.get(i) in allowed]
 
     def _update_actions(self) -> None:
@@ -301,8 +493,15 @@ class MainWindow(QMainWindow):
         self.remove_action.setEnabled(bool(selected))
         done = self._selected({"done"})
         self.file_action.setEnabled(len(done) == len(selected) == 1 and done[0] not in self.missing)
-        self.redownload_action.setEnabled(bool(self.missing.intersection(selected)))
+        self.rename_action.setEnabled(self.file_action.isEnabled())
+        self.copy_action.setEnabled(bool(selected))
+        self.source_action.setEnabled(len(selected) == 1 and bool(self._source(selected[0])))
+        self.redownload_action.setEnabled(bool(self._selected(REPEATABLE)))
         self.folder_action.setEnabled(len(selected) == 1)
+        everything = set(self.statuses.values())
+        self.pause_all_action.setEnabled(bool(everything & PAUSABLE))
+        self.resume_all_action.setEnabled("paused" in everything)
+        self.clear_action.setEnabled("done" in everything)
         self.ytdlp_action.setEnabled(bool(self.ytdlp_ids.intersection(selected)))
 
     def _add(self) -> None:
@@ -341,14 +540,35 @@ class MainWindow(QMainWindow):
         self._start(self.service.manager.resume, self._selected(RESUMABLE))
 
     def _redownload(self) -> None:
-        self._start(
-            self.service.manager.redownload, [i for i in self._selected() if i in self.missing]
+        self._confirm_loss(
+            self.service.manager.redownload,
+            self._selected(REPEATABLE),
+            "Start over and delete what was downloaded so far?",
         )
+
+    def _all(self, allowed: set[str]) -> list[int]:
+        return [job_id for job_id, status in self.statuses.items() if status in allowed]
+
+    def _pause_all(self) -> None:
+        self._start(self.service.manager.pause, self._all(PAUSABLE))
+
+    def _resume_all(self) -> None:
+        self._start(self.service.manager.resume, self._all({"paused"}))
 
     def select_job(self, job_id: int) -> None:
         for row in range(self.table.rowCount()):
-            if self._id(row) == job_id:
+            if self._id(row) != job_id:
+                continue
+            if self.table.isRowHidden(row):  # show everything rather than select out of sight
+                self.chip["all"].setChecked(True)
+                self.type_box.setCurrentIndex(0)
+                self.site_box.setCurrentIndex(0)
+                self.search.clear()
+                self._filtered()
+                self.select_job(job_id)
+            else:
                 self.table.selectRow(row)
+            return
 
     def _context_menu(self, position) -> None:
         row = self.table.rowAt(position.y())
@@ -358,14 +578,51 @@ class MainWindow(QMainWindow):
             self.table.selectRow(row)
         self._update_actions()
         menu = QMenu(self)
-        for act in (
-            self.file_action,
-            self.folder_action,
-            self.redownload_action,
-            self.remove_action,
-        ):
-            menu.addAction(act)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        menu.addActions(
+            [
+                self.file_action,
+                self.folder_action,
+                self.rename_action,
+                self.copy_action,
+                self.source_action,
+                self.redownload_action,
+                self.ytdlp_action,
+            ]
+        )
+        menu.addSeparator()
+        menu.addActions(
+            [self.pause_action, self.resume_action, self.cancel_action, self.remove_action]
+        )
         menu.popup(self.table.viewport().mapToGlobal(position))
+
+    def _rename(self) -> None:
+        [job_id] = self._selected({"done"})
+        box = QInputDialog(self)
+        box.setWindowTitle("Rename")
+        box.setLabelText("New name (the extension stays):")
+        box.setTextValue(self.service.manager.get(job_id).path.stem)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self._renaming = job_id  # the box is window-modal, so only one waits
+        box.textValueSelected.connect(self._renamed)
+        box.open()
+
+    def _renamed(self, name: str) -> None:
+        self._start(partial(self.service.manager.rename, name=name), [self._renaming])
+
+    def _copy_link(self) -> None:
+        jobs = map(self.service.manager.get, self._selected())
+        QApplication.clipboard().setText("\n".join(job.page_url or job.url for job in jobs))
+
+    def _source(self, job_id: int) -> str:
+        """The web page this download was found on, if it is one that may be opened."""
+        page = self.service.manager.get(job_id).page_url or ""
+        return page if page.startswith(("http://", "https://")) else ""
+
+    def _open_source(self) -> None:
+        for job_id in self._selected():
+            if (page := self._source(job_id)) and not QDesktopServices.openUrl(QUrl(page)):
+                self.statusBar().showMessage(printable(f"Could not open {page}"), 10000)
 
     def _use_ytdlp(self) -> None:
         ids = [i for i in self._selected() if i in self.ytdlp_ids]
@@ -379,11 +636,44 @@ class MainWindow(QMainWindow):
         )
 
     def _remove(self) -> None:
+        ids = self._selected()
+        jobs = [self.service.manager.get(job_id) for job_id in ids]
+        if any(job.status == "done" and job.id not in self.missing for job in jobs):
+            question = f"Remove {len(ids)} download{'' if len(ids) == 1 else 's'} from the list?"
+            if any(job.status not in FINISHED and job.downloaded for job in jobs):
+                question += " Unfinished data is deleted."
+            self._ask_removal(ids, question)
+            return
         self._confirm_loss(
             self.service.remove,
-            self._selected(),
-            "Remove from the list and delete the unfinished data? Finished files are kept.",
+            ids,
+            "Remove from the list and delete the unfinished data?",
         )
+
+    def _clear_completed(self) -> None:
+        ids = self._all({"done"})
+        self._ask_removal(ids, f"Remove all {len(ids)} finished downloads from the list?")
+
+    def _ask_removal(self, ids: list[int], question: str) -> None:
+        """Ask before taking finished downloads off the list; their files stay unless ticked."""
+        Button = QMessageBox.StandardButton
+        box = QMessageBox(
+            QMessageBox.Icon.Question, "Grabbit", question, Button.Yes | Button.Cancel, self
+        )
+        box.button(Button.Yes).setText("Remove")
+        box.setDefaultButton(Button.Cancel)
+        # Held here too: PySide does not keep a check box that is only passed to setCheckBox.
+        check = QCheckBox("Also delete the downloaded files", box)
+        box.setCheckBox(check)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self._removal = (ids, check)  # the box is window-modal, so only one waits
+        box.button(Button.Yes).clicked.connect(self._removal_confirmed)
+        box.open()
+
+    def _removal_confirmed(self) -> None:
+        ids, check = self._removal
+        remove = partial(self.service.remove, delete_file=check.isChecked())
+        self._start(remove, ids)
 
     def _confirm_loss(self, operation, ids: list[int], question: str) -> None:
         """Run `operation`, asking first if it would throw away partly downloaded data."""
@@ -447,11 +737,3 @@ class MainWindow(QMainWindow):
                 folder = os.path.dirname(job.dest)
             folder = os.path.normpath(folder)
             self._open_path(folder, os.path.isdir(folder))
-
-
-def _name(job: Job) -> str:
-    if job.path:
-        return job.path.name
-    if job.dest.endswith(os.sep) or os.path.isdir(job.dest):
-        return filename_from(None, job.url) if job.kind == "file" else output_name(job.url)
-    return os.path.basename(job.dest)

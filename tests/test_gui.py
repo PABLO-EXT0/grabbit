@@ -264,12 +264,22 @@ async def test_toolbar_pause_resume_cancel(window, service, file_server):
     await until(lambda: status_is(window, "cancelled"))
 
 
-async def test_toolbar_remove_finished_job_without_asking(window, service, file_server):
-    service.add_download(file_server.url("1mb.bin"))
+@pytest.mark.parametrize("delete", [False, True])
+async def test_removing_a_finished_job_asks_and_keeps_the_file(
+    window, service, file_server, delete
+):
+    job_id = service.add_download(file_server.url("1mb.bin"))
     await until(lambda: status_is(window, "done"))
+    path = service.manager.get(job_id).path
     window.table.selectRow(0)
     window.remove_action.trigger()
+    box = window.findChild(QMessageBox)
+    assert not box.checkBox().isChecked()
+    box.checkBox().setChecked(delete)
+    [yes] = [b for b in box.buttons() if b.text() == "Remove"]
+    yes.click()
     await until(lambda: window.table.rowCount() == 0)
+    assert path.exists() is not delete
     assert not window.remove_action.isEnabled()
 
 
@@ -320,10 +330,10 @@ async def test_add_dialog(window, service, file_server, tmp_path):
     assert dialog.folder.text() == str(tmp_path / "downloads")
     ok = dialog.buttons.button(QDialogButtonBox.StandardButton.Ok)
 
-    dialog.url.setText("ftp://example/file")
+    dialog.url.setPlainText("ftp://example/file")
     ok.click()
     assert dialog.isVisible() and "http" in dialog.error.text()
-    dialog.url.setText(file_server.url("1mb.bin"))
+    dialog.url.setPlainText(file_server.url("1mb.bin"))
     dialog.headers.setPlainText("no colon here")
     ok.click()
     assert dialog.isVisible() and "Name: value" in dialog.error.text()
@@ -442,7 +452,7 @@ async def test_missing_file_is_marked_and_cleared(window, service, file_server, 
     moved.rename(path)
     await window.check_files()
     assert text(window, columns.STATUS) == "done"
-    assert not window.redownload_action.isEnabled()
+    assert window.file_action.isEnabled() and window.rename_action.isEnabled()
 
 
 async def test_redownload_action_restores_a_missing_file(window, service, file_server):
@@ -462,7 +472,7 @@ async def test_duplicate_url_asks_and_can_download_anyway(window, service, file_
     service.add_download(url)
     window.add_action.trigger()
     dialog = window.findChild(AddDialog)
-    dialog.url.setText(url)
+    dialog.url.setPlainText(url)
     dialog.accept()
     assert len(service.jobs()) == 1 and dialog.isVisible()
     dialog.duplicate_box.button(QMessageBox.StandardButton.Apply).click()
@@ -475,7 +485,7 @@ async def test_duplicate_url_open_existing_selects_the_row(window, service, file
     window.refresh()
     window.add_action.trigger()
     dialog = window.findChild(AddDialog)
-    dialog.url.setText(url)
+    dialog.url.setPlainText(url)
     dialog.accept()
     dialog.duplicate_box.button(QMessageBox.StandardButton.Open).click()
     assert len(service.jobs()) == 1

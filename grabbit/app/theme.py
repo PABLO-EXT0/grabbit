@@ -32,6 +32,10 @@ QPushButton {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius:
 QPushButton:hover {{ background: {HOVER}; }}
 QPushButton:default {{ background: {ACCENT}; border-color: {ACCENT}; color: {ACCENT_TEXT}; font-weight: 600; }}
 QPushButton:disabled {{ color: {MUTED}; }}
+QPushButton#chip {{ border-radius: 13px; padding: 4px 14px; }}
+QPushButton#chip:checked {{ background: {ACCENT}; border-color: {ACCENT}; color: {ACCENT_TEXT}; font-weight: 600; }}
+QPushButton#chip:focus {{ border: 1px solid {TEXT}; }}
+QToolButton::menu-indicator {{ image: none; }}
 QMenu {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 6px; padding: 4px; }}
 QMenu::item {{ padding: 6px 16px; border-radius: 4px; }}
 QMenu::item:selected {{ background: {HOVER}; }}

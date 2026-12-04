@@ -19,10 +19,9 @@ from PySide6.QtWidgets import (
 from grabbit.core import playlist
 from grabbit.core.__main__ import printable
 
-from .dialogs import _Form
+from .dialogs import _Form, chosen_height, quality_box
 from .service import AppService
 
-QUALITIES = (("Best", None), ("1080p", 1080), ("720p", 720), ("480p", 480))
 CHECKED, UNCHECKED = Qt.CheckState.Checked, Qt.CheckState.Unchecked
 
 log = logging.getLogger(__name__)
@@ -48,6 +47,7 @@ class PlaylistDialog(_Form):
         self.limit = QComboBox()
         for limit in playlist.LIMITS:
             self.limit.addItem(f"{limit} videos", limit)
+        self.limit.setCurrentIndex(max(0, self.limit.findData(service.settings.playlist_limit)))
         self.filter = QLineEdit()
         self.filter.setPlaceholderText("Part of a title")
         self.filter.setClearButtonEnabled(True)
@@ -61,9 +61,7 @@ class PlaylistDialog(_Form):
             button.setAutoDefault(False)
             selection.addWidget(button)
         selection.addStretch()
-        self.quality = QComboBox()
-        for label, height in QUALITIES:
-            self.quality.addItem(label, height)
+        self.quality = quality_box(service.settings.quality)
         self.status = QLabel()
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
@@ -93,6 +91,7 @@ class PlaylistDialog(_Form):
             self._add()
         elif not self.listing and (url := self.url.text().strip()):
             self.listing = True
+            self.service.settings.playlist_limit = self.limit.currentData()
             self.status.setText("Listing videos…")
             self._update()
             self.task = asyncio.ensure_future(self._load(url))
@@ -231,7 +230,7 @@ class PlaylistDialog(_Form):
                     self.found.entries[row],
                     title,
                     self.folder.text().strip(),
-                    self.quality.currentData(),
+                    chosen_height(self.quality),
                 )
             except (ValueError, OSError, RuntimeError, sqlite3.Error) as error:
                 self.status.setText(printable(f"Could not add the download: {error}"))

@@ -9,6 +9,7 @@ from html import escape
 
 import qasync
 from PySide6.QtGui import QColor, QIcon, QPalette
+from PySide6.QtNetwork import QNetworkInformation
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from grabbit import __version__
@@ -85,6 +86,11 @@ async def run(
         window.open_playlist(url)
 
     tray = Tray(window, show) if QSystemTrayIcon.isSystemTrayAvailable() else None
+    if tray:
+        tray.icon.messageClicked.connect(window.open_notified)
+    if QNetworkInformation.loadDefaultBackend():
+        window.network = QNetworkInformation.instance()
+        window.apply_metered()  # before the queue starts anything
 
     def tell(title: str, text: str) -> None:
         if tray and QSystemTrayIcon.supportsMessages():

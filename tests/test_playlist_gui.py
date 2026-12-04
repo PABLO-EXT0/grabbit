@@ -194,7 +194,8 @@ def test_rows_follow_the_downloads_when_many_come_and_go(window, service):
     service.manager.add("http://127.0.0.1:1/new.bin", dest=service.settings.folder)
     window.refresh()
     shown = [window._id(row) for row in range(window.table.rowCount())]
-    assert shown == [job.id for job in service.jobs()] and len(shown) == 30
+    assert shown == sorted((job.id for job in service.jobs()), reverse=True)  # newest first
+    assert len(shown) == 30
     assert window.table.updatesEnabled()
     assert all(window.table.item(row, 0).text() for row in range(30))
 

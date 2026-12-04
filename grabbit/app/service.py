@@ -9,8 +9,11 @@ from pathlib import Path
 from PySide6.QtCore import QSettings, QStandardPaths
 
 from grabbit.core.api import DEFAULT_SEGMENTS, MAX_SEGMENTS, Job, Manager
+from grabbit.core.categories import category
 from grabbit.core.playlist import Entry, choose, file_name, folder_name
 from grabbit.core.probe import safe_name
+
+from .joblist import SORTS, STATUSES, TYPES, View
 
 FINISHED = {"done", "cancelled"}
 
@@ -47,6 +50,66 @@ class Settings:
     @categorize.setter
     def categorize(self, value: bool) -> None:
         self.store.setValue("categorize", "true" if value else "false")
+
+    def _flag(self, key: str, default: bool) -> bool:
+        return str(self.store.value(key, default)).lower() == "true"
+
+    @property
+    def pause_metered(self) -> bool:
+        """Whether downloads wait while the system calls the connection metered."""
+        return self._flag("pause_metered", False)
+
+    @pause_metered.setter
+    def pause_metered(self, value: bool) -> None:
+        self.store.setValue("pause_metered", "true" if value else "false")
+
+    def _number(self, key: str, default: int) -> int:
+        try:
+            return int(self.store.value(key, default))
+        except (TypeError, ValueError):
+            return default
+
+    @property
+    def quality(self) -> int | None:
+        """The video height to ask for: None for the best, 0 for audio only."""
+        value = self._number("quality", -1)
+        return None if value < 0 else value
+
+    @quality.setter
+    def quality(self, value: int | None) -> None:
+        self.store.setValue("quality", -1 if value is None else value)
+
+    @property
+    def playlist_limit(self) -> int:
+        return self._number("playlist_limit", 0)
+
+    @playlist_limit.setter
+    def playlist_limit(self, value: int) -> None:
+        self.store.setValue("playlist_limit", value)
+
+    @property
+    def view(self) -> View:
+        """How the list was last filtered and sorted (the search is not remembered)."""
+
+        def one_of(key: str, allowed, default: str) -> str:
+            value = str(self.store.value(f"view/{key}", default))
+            return value if value in allowed else default
+
+        return View(
+            status=one_of("status", STATUSES, "all"),
+            type=one_of("type", TYPES, ""),
+            site=str(self.store.value("view/site", "")),
+            sort=one_of("sort", SORTS, "added"),
+            ascending=self._flag("view/ascending", False),
+            active_first=self._flag("view/active_first", True),
+        )
+
+    @view.setter
+    def view(self, view: View) -> None:
+        for key in ("status", "type", "site", "sort"):
+            self.store.setValue(f"view/{key}", getattr(view, key))
+        for key in ("ascending", "active_first"):
+            self.store.setValue(f"view/{key}", "true" if getattr(view, key) else "false")
 
     @property
     def segments(self) -> int:
@@ -104,6 +167,9 @@ class AppService:
     ) -> int:
         """Queue a listed video; with a playlist `title`, numbered, in a folder of that name."""
         url, ext = choose(entry, max_height)
+        kind = entry.kind
+        if max_height == 0 and category(f"x{ext}") != "Audio":
+            url, ext, kind = entry.url, ".m4a", "ytdlp"  # yt-dlp takes the sound out
         folder = Path(folder or self.settings.folder)
         if title is not None:
             folder /= folder_name(title)
@@ -112,8 +178,8 @@ class AppService:
             {"Referer": entry.referer} if entry.referer else None,
             file_name(replace(entry, ext=ext), numbered=title is not None),
             folder=folder,
-            kind=entry.kind,
-            page_url=url if entry.kind == "ytdlp" else None,
+            kind=kind,
+            page_url=url if kind == "ytdlp" else None,
             max_height=max_height,
             categorize=None if title is None else False,  # a playlist stays in its folder
         )
@@ -129,9 +195,9 @@ class AppService:
     def jobs(self) -> list[Job]:
         return self.manager.list()
 
-    async def remove(self, job_id: int) -> None:
-        """Delete a job, cancelling it first. Finished files stay on disk."""
-        await self.manager.remove(job_id)
+    async def remove(self, job_id: int, *, delete_file: bool = False) -> None:
+        """Delete a job, cancelling it first. Finished files stay unless `delete_file`."""
+        await self.manager.remove(job_id, delete_file=delete_file)
 
     async def forget_hidden(self) -> None:
         """Delete the jobs that versions without `Manager.remove` only hid from the list."""
