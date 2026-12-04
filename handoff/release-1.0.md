@@ -39,6 +39,16 @@ all of it in one GitHub release, with updates for the app, the Firefox add-on an
 - Desktop: pause on metered networks on a really metered connection.
 - Chrome: self-reload after the real update.
 
+## 1.1.0 and the installs (same day)
+- 1.1.0 is 1.0.0 with only the version bumped (Android versionCode 10100), published so the user
+  can try auto-update. Tag run 47371821858 green; downloaded assets match `SHA256SUMS`, APK has
+  the same certificate. Before tagging: pytest 547 passed, 7 skipped; ruff; 44 extension tests.
+- Laptop: released 1.0.0 installed over 0.3.0 and started; backup of the old data folder and
+  launcher files in `~/grabbit-backup-2026-12-04/`. Left on 1.0.0.
+- Phone: already on 1.0.0 from the update test, byte-identical to the released APK, so nothing
+  was uninstalled. Left on 1.0.0.
+- Firefox add-on: not installed by this session; the 1.0.0 `.xpi` stays on the v1.0.0 release.
+
 ## Files / modules added or changed
 - `grabbit/app/joblist.py`: filtering, sorting, pasted links
 - `grabbit/app/{window,service,dialogs,playlist_dialog,__main__,theme}.py`: the new list and actions
