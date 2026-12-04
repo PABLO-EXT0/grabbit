@@ -3,6 +3,7 @@
 # ruff: noqa: F401, F811  (pytest fixtures are imported by name)
 
 import asyncio
+import os
 
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
@@ -176,7 +177,9 @@ async def test_clicking_the_finished_notice_opens_the_file(
 ):
     opened, told = [], []
     monkeypatch.setattr(
-        QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()) or True
+        QDesktopServices,
+        "openUrl",
+        lambda url: opened.append(os.path.normpath(url.toLocalFile())) or True,
     )
     window.notify.connect(lambda title, text: told.append(title))
     window.open_notified()  # nothing announced yet

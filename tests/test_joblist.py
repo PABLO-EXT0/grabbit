@@ -1,5 +1,6 @@
 """Filtering, sorting and pasted links: no Qt."""
 
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from grabbit.core.api import Job
 def job(id, url="http://example.test/a.mp4", status="done", **fields):
     base = {
         "headers": {},
-        "dest": "/downloads/",
+        "dest": "downloads" + os.sep,
         "segments": 1,
         "path": None,
         "size": None,
