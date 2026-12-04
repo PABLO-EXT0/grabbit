@@ -38,14 +38,21 @@ class PlaylistDialog(_Form):
     """The OK button first lists the videos, then adds the checked ones."""
 
     def __init__(self, service: AppService, parent, url: str = ""):
-        super().__init__("Add playlist", parent)  # parent: the MainWindow
+        super().__init__("Add playlist or channel", parent)  # parent: the MainWindow
         self.service = service
         self.found: playlist.Playlist | None = None
         self.task: asyncio.Task | None = None
         self.listing = False
         self.url = QLineEdit(url)
         self.url.setPlaceholderText("https://…")
+        self.limit = QComboBox()
+        for limit in playlist.LIMITS:
+            self.limit.addItem(f"{limit} videos", limit)
+        self.filter = QLineEdit()
+        self.filter.setPlaceholderText("Part of a title")
+        self.filter.setClearButtonEnabled(True)
         self.list = QListWidget()
+        self.list.setUniformItemSizes(True)  # thousands of rows
         self.list.setMinimumHeight(240)
         self.select_all = QPushButton("Select &all")
         self.select_none = QPushButton("Select n&one")
@@ -61,6 +68,8 @@ class PlaylistDialog(_Form):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         self.form.addRow("&URL", self.url)
+        self.form.addRow("List &up to", self.limit)
+        self.form.addRow("&Filter", self.filter)
         videos = QLabel("&Videos")
         videos.setBuddy(self.list)
         self.form.addRow(videos, self.list)
@@ -70,6 +79,8 @@ class PlaylistDialog(_Form):
         self.form.addRow(self.status)
         self.form.addRow(self.buttons)
         self.url.textChanged.connect(self._forget)  # bound methods only: see MainWindow
+        self.limit.currentIndexChanged.connect(self._forget)
+        self.filter.textChanged.connect(self._apply_filter)
         self.list.itemChanged.connect(self._update)
         self.select_all.clicked.connect(self._select_all)
         self.select_none.clicked.connect(self._select_none)
@@ -96,7 +107,7 @@ class PlaylistDialog(_Form):
     async def _load(self, url: str) -> None:
         # Cancellation passes straight through: the dialog may be gone by then.
         try:
-            found = await playlist.list_playlist(url)
+            found = await playlist.list_playlist(url, self.limit.currentData())
         except Exception as error:  # whatever went wrong, the user has to hear about it
             if not isinstance(error, playlist.PlaylistError):
                 log.exception("listing a playlist failed")
@@ -109,21 +120,44 @@ class PlaylistDialog(_Form):
 
     def _fill(self, found: playlist.Playlist) -> None:
         self.found = found
+        listed = self.service.listed()
+        known = 0
         self.list.blockSignals(True)
         for entry in found.entries:
             text = printable(entry.title or playlist.file_name(entry, numbered=False))
             if entry.duration:
                 text += f" — {duration_text(entry.duration)}"
+            already = self.service.has_entry(entry, listed)
+            if already:
+                known += 1
+                text += " (already in your downloads)"
             item = QListWidgetItem(text, self.list)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(CHECKED)
+            item.setCheckState(UNCHECKED if already else CHECKED)
         self.list.blockSignals(False)
+        notes = []
         if found.single:
-            self.status.setText("This is a single video, not a playlist.")
-        elif found.more:
-            self.status.setText(f"Showing the first {playlist.LIMIT} videos; there are more.")
+            notes.append("This is a single video, not a playlist.")
         else:
-            self.status.setText(printable(found.title))
+            count = len(found.entries)
+            notes.append(f"{found.title}: {count} video{'' if count == 1 else 's'}.")
+        if found.guessed:
+            notes.append("Found by reading the page's links, so check the selection.")
+        if found.more:
+            notes.append(f"Showing the first {len(found.entries)}; there are more.")
+            if self.limit.currentData() < playlist.LIMITS[-1]:
+                notes.append("Raise “List up to” and list again to see them.")
+        if known:
+            notes.append(f"{known} already in your downloads, left unchecked.")
+        notes.append(found.note)
+        self.status.setText(printable(" ".join(filter(None, notes))))
+        self._apply_filter()
+
+    def _apply_filter(self) -> None:
+        wanted = self.filter.text().strip().casefold()
+        for row in range(self.list.count()):
+            item = self.list.item(row)
+            item.setHidden(wanted not in item.text().casefold())
         self._update()
 
     def _stop(self) -> None:
@@ -140,11 +174,23 @@ class PlaylistDialog(_Form):
         self._update()
 
     def _checked(self) -> list[int]:
-        return [r for r in range(self.list.count()) if self.list.item(r).checkState() == CHECKED]
+        """Rows that will be added: checked, and not filtered out of sight."""
+        items = (self.list.item(row) for row in range(self.list.count()))
+        return [
+            row
+            for row, item in enumerate(items)
+            if item.checkState() == CHECKED and not item.isHidden()
+        ]
 
     def _check_all(self, state) -> None:
+        """Check or uncheck everything the filter shows."""
+        self.list.blockSignals(True)  # one count at the end, not one per row
         for row in range(self.list.count()):
-            self.list.item(row).setCheckState(state)
+            if not self.list.item(row).isHidden():
+                self.list.item(row).setCheckState(state)
+        self.list.blockSignals(False)
+        self.list.viewport().update()
+        self._update()
 
     def _select_all(self) -> None:
         self._check_all(CHECKED)
@@ -162,12 +208,24 @@ class PlaylistDialog(_Form):
             plural = "" if count == 1 else "s"
             ok.setText("Add this video" if self.found.single else f"Add {count} download{plural}")
             ok.setEnabled(count > 0)
-        for widget in (self.list, self.select_all, self.select_none):
+        for widget in (self.filter, self.list, self.select_all, self.select_none):
             widget.setEnabled(bool(self.found))
 
     def _add(self) -> None:
         title = None if self.found.single else self.found.title
-        for row in self._checked():
+        self.list.blockSignals(True)  # unchecking thousands must not recount thousands each
+        try:
+            added = self._add_rows(title, self._checked())
+        finally:
+            self.list.blockSignals(False)
+        if added:
+            super().accept()
+        else:
+            self.list.viewport().update()
+            self._update()
+
+    def _add_rows(self, title: str | None, rows: list[int]) -> bool:
+        for row in rows:
             try:
                 self.service.add_entry(
                     self.found.entries[row],
@@ -177,6 +235,6 @@ class PlaylistDialog(_Form):
                 )
             except (ValueError, OSError, RuntimeError, sqlite3.Error) as error:
                 self.status.setText(printable(f"Could not add the download: {error}"))
-                return
+                return False
             self.list.item(row).setCheckState(UNCHECKED)  # added: not again on a retry
-        super().accept()
+        return True

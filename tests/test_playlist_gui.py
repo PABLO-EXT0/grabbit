@@ -62,10 +62,11 @@ def listed(monkeypatch):
     """Set what listing returns (or raises)."""
     result = {"data": clips()}
 
-    async def fake(url):
+    async def fake(url, limit=playlist.LIMIT):
+        result["limit"] = limit
         if isinstance(result["data"], Exception):
             raise result["data"]
-        return parse(result["data"], url)
+        return parse(result["data"], url, limit=limit)
 
     monkeypatch.setattr(playlist, "list_playlist", fake)
     return result
@@ -139,7 +140,63 @@ async def test_more_than_the_limit_is_said(window, listed):
     listed["data"] = clips(201)
     dialog = await opened(window)
     assert dialog.list.count() == 200
-    assert "first 200" in dialog.status.text()
+    assert "first 200" in dialog.status.text() and "there are more" in dialog.status.text()
+
+
+async def test_a_longer_list_can_be_asked_for(window, listed):
+    listed["data"] = clips(201)
+    dialog = await opened(window)
+    dialog.limit.setCurrentIndex(dialog.limit.findData(500))
+    assert dialog.list.count() == 0 and ok(dialog).text() == "List videos"
+    ok(dialog).click()
+    await until(lambda: dialog.list.count() == 201)
+    assert listed["limit"] == 500 and "there are more" not in dialog.status.text()
+
+
+async def test_only_shown_and_checked_videos_are_added(window, listed):
+    listed["data"] = clips(12)
+    dialog = await opened(window)
+    dialog.filter.setText("CLIP 1")  # 1, 10, 11, 12
+    assert ok(dialog).text() == "Add 4 downloads"
+    dialog.select_none.click()
+    dialog.filter.clear()
+    assert ok(dialog).text() == "Add 8 downloads"  # hidden rows kept their checks
+    dialog.filter.setText("Clip 12")
+    dialog.select_all.click()
+    ok(dialog).click()
+    assert [job.url for job in window.service.jobs()] == ["http://127.0.0.1:1/watch/12"]
+
+
+async def test_videos_already_in_the_list_start_unchecked(window, listed, service):
+    service.manager.add("https://127.0.0.1:1/watch/1", dest=service.settings.folder)
+    listed["data"] = clips()
+    dialog = await opened(window)
+    assert dialog.list.item(0).checkState() == Qt.CheckState.Unchecked
+    assert "already in your downloads" in dialog.list.item(0).text()
+    assert "1 already in your downloads" in dialog.status.text()
+    assert ok(dialog).text() == "Add 1 download"
+
+
+async def test_any_quality_of_a_video_counts_as_already_there(window, listed, service):
+    service.manager.add("http://127.0.0.1:1/480.mp4", dest=service.settings.folder)
+    listed["data"] = on_one_page()
+    dialog = await opened(window)
+    assert dialog.list.item(0).checkState() == Qt.CheckState.Unchecked
+
+
+def test_rows_follow_the_downloads_when_many_come_and_go(window, service):
+    ids = [
+        service.manager.add(f"http://127.0.0.1:1/{n}.bin", dest=service.settings.folder)
+        for n in range(30)
+    ]
+    window.refresh()
+    asyncio.run(service.manager.remove(ids[0]))
+    service.manager.add("http://127.0.0.1:1/new.bin", dest=service.settings.folder)
+    window.refresh()
+    shown = [window._id(row) for row in range(window.table.rowCount())]
+    assert shown == [job.id for job in service.jobs()] and len(shown) == 30
+    assert window.table.updatesEnabled()
+    assert all(window.table.item(row, 0).text() for row in range(30))
 
 
 async def test_errors_are_shown_and_listing_can_be_retried(window, listed):
@@ -180,7 +237,7 @@ def stuck(monkeypatch):
     """A listing that never ends; says whether it was cancelled."""
     state = []
 
-    async def forever(url):
+    async def forever(url, limit):
         try:
             state.append("started")
             await asyncio.Event().wait()
