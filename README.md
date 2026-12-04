@@ -1,6 +1,6 @@
 # Grabbit
 
-A download manager for Linux and Windows, with a browser extension that finds the video and audio
+A download manager for Linux, Windows and Android, with a browser extension that finds the video and audio
 playing on a page and sends it to the app in one click.
 
 - Fast downloads over several connections; pause and resume survive a restart.
@@ -17,8 +17,9 @@ playing on a page and sends it to the app in one click.
 | Linux app (x86-64, glibc 2.35 or newer) | [grabbit-linux-x64.tar.gz](https://github.com/PABLO-EXT0/grabbit/releases/latest/download/grabbit-linux-x64.tar.gz) |
 | Firefox extension (140+, signed) | [grabbit-firefox.xpi](https://github.com/PABLO-EXT0/grabbit/releases/latest/download/grabbit-firefox.xpi) |
 | Chrome, Chromium, Brave, Edge extension | [grabbit-chrome-extension.zip](https://github.com/PABLO-EXT0/grabbit/releases/latest/download/grabbit-chrome-extension.zip) |
+| Android app (8.0 or newer, 64-bit ARM) | [Grabbit-android-arm64.apk](https://github.com/PABLO-EXT0/grabbit/releases/latest/download/Grabbit-android-arm64.apk) |
 
-You need both the app and the extension. Streams also need `ffmpeg` and `ffprobe`; `yt-dlp` is
+On a computer you need both the app and the extension. Streams also need `ffmpeg` and `ffprobe`; `yt-dlp` is
 optional. Neither is bundled.
 
 ## Windows
@@ -50,6 +51,15 @@ grabbit-linux-x64/scripts/install.sh
 Installs into your home folder. Start Grabbit from the application menu. Install `ffmpeg` and
 `yt-dlp` with your package manager.
 
+## Android
+
+A standalone app with its own browser; it needs neither the computer app nor the extension. Open
+the downloaded `.apk` and allow your browser or file manager to install apps when Android asks.
+`ffmpeg` and `yt-dlp` are built in, and the app fetches the latest `yt-dlp` release when it starts.
+
+Share a link to Grabbit, paste it, or play a video in the **Browser** tab and download what it
+finds there.
+
 ## Extension
 
 - **Firefox:** download the `.xpi`, open `about:addons`, click the gear → **Install Add-on From
@@ -64,6 +74,10 @@ Installs into your home folder. Start Grabbit from the application menu. Install
   restart** downloads it, checks it against the release's `SHA256SUMS` and installs it. Running
   downloads are only stopped after you agree, and resume afterwards. A source checkout just links
   to the releases page.
+- **Android:** the app asks GitHub for the latest release when it starts (turn it off in
+  **Settings**), or when you press **Check for updates** there. It downloads the new `.apk`, checks
+  it against `SHA256SUMS` and opens Android's installer, where you confirm. The first time, Android
+  asks you to allow Grabbit to install apps. Running downloads stop; resume them afterwards.
 - **Firefox:** the signed `.xpi` updates itself. A temporary add-on does not.
 - **Chrome and others:** if you loaded the folder the app installs
   (`~/.local/share/grabbit/extension`, on Windows `%LOCALAPPDATA%\Grabbit\chrome-extension`), it
@@ -122,3 +136,20 @@ uv run python scripts/firefox_release.py path/to/signed.xpi --upload
 ```
 
 Until then, that release has no Firefox download and installed copies find no update.
+
+**Android:** needs JDK 17 or newer, the Android SDK (platform 35) and Gradle 8.10.2:
+
+```bash
+cd android && gradle testDebugUnitTest assembleDebug
+```
+
+A tag also builds the signed `Grabbit-android-arm64.apk`, from the repository secrets
+`ANDROID_KEYSTORE_BASE64` (the keystore, base64) and `ANDROID_KEYSTORE_PASSWORD`; the key's alias
+is `grabbit`. Android only installs an update signed with the same key: lose it, and every user has
+to uninstall and start over.
+
+## License
+
+[GPL-3.0](LICENSE). The Android app includes
+[youtubedl-android](https://github.com/yausername/youtubedl-android) (GPL-3.0), `yt-dlp`, FFmpeg
+and QuickJS under their own licenses.
