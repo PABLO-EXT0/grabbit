@@ -370,6 +370,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateMaxHeight(h: Int?) = viewModelScope.launch { settingsRepo.setMaxHeight(h) }
     fun updateCategorize(b: Boolean) = viewModelScope.launch { settingsRepo.setCategorizeByType(b) }
     fun updateClipboardDetect(b: Boolean) = viewModelScope.launch { settingsRepo.setClipboardAutoDetect(b) }
+    fun updateCheckUpdates(b: Boolean) = viewModelScope.launch { settingsRepo.setCheckUpdates(b) }
     fun updatePlaylistLimit(l: Int) = viewModelScope.launch { settingsRepo.setPlaylistLimit(l) }
 
     fun updateYtDlp() {

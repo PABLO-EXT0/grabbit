@@ -46,8 +46,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.grabbit.android.BuildConfig
 import com.grabbit.android.core.Quality
 import com.grabbit.android.data.prefs.GrabbitSettings
+import com.grabbit.android.ui.UpdateState
 import com.grabbit.android.ui.theme.GrabbitColors
 import kotlin.math.roundToInt
 
@@ -63,7 +65,11 @@ fun SettingsScreen(
     onClipboardDetectChange: (Boolean) -> Unit,
     onUpdateYtDlp: () -> Unit,
     onWifiOnlyChange: (Boolean) -> Unit,
-    onPlaylistLimitChange: (Int) -> Unit
+    onPlaylistLimitChange: (Int) -> Unit,
+    update: UpdateState,
+    onCheckUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
+    onCheckUpdatesChange: (Boolean) -> Unit
 ) {
     Scaffold(
         containerColor = GrabbitColors.Bg,
@@ -232,6 +238,38 @@ fun SettingsScreen(
                     ) {
                         Text("Allow Background Downloads")
                     }
+                }
+            }
+
+            SettingCard(title = "Grabbit ${BuildConfig.VERSION_NAME}") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Check for updates at startup", color = GrabbitColors.Text)
+                        Text(
+                            "Asks GitHub for the latest release",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GrabbitColors.Muted
+                        )
+                    }
+                    Switch(checked = settings.checkUpdates, onCheckedChange = onCheckUpdatesChange)
+                }
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = if (update.release == null) onCheckUpdate else onInstallUpdate,
+                    enabled = !update.busy,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = GrabbitColors.Accent,
+                        contentColor = GrabbitColors.AccentText
+                    )
+                ) {
+                    Text(update.release?.let { "Install ${it.version}" } ?: "Check for updates")
+                }
+                update.status?.let {
+                    Spacer(Modifier.height(6.dp))
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = GrabbitColors.Muted)
                 }
             }
 

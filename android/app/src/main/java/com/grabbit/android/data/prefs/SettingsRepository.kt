@@ -24,7 +24,8 @@ data class GrabbitSettings(
     val categorizeByType: Boolean = true,
     val clipboardAutoDetect: Boolean = true,
     val playlistLimit: Int = 200,
-    val wifiOnly: Boolean = false
+    val wifiOnly: Boolean = false,
+    val checkUpdates: Boolean = true
 )
 
 class SettingsRepository(private val context: Context) {
@@ -36,6 +37,7 @@ class SettingsRepository(private val context: Context) {
         val CLIPBOARD_DETECT = booleanPreferencesKey("clipboard_detect")
         val PLAYLIST_LIMIT = intPreferencesKey("playlist_limit")
         val WIFI_ONLY = booleanPreferencesKey("wifi_only")
+        val CHECK_UPDATES = booleanPreferencesKey("check_updates")
         val LIST_STATUS = stringPreferencesKey("list_status")
         val LIST_TYPE = stringPreferencesKey("list_type")
         val LIST_SITE = stringPreferencesKey("list_site")
@@ -57,7 +59,8 @@ class SettingsRepository(private val context: Context) {
             categorizeByType = prefs[Keys.CATEGORIZE] ?: true,
             clipboardAutoDetect = prefs[Keys.CLIPBOARD_DETECT] ?: true,
             playlistLimit = prefs[Keys.PLAYLIST_LIMIT] ?: 200,
-            wifiOnly = prefs[Keys.WIFI_ONLY] ?: false
+            wifiOnly = prefs[Keys.WIFI_ONLY] ?: false,
+            checkUpdates = prefs[Keys.CHECK_UPDATES] ?: true
         )
     }
 
@@ -85,6 +88,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setWifiOnly(enabled: Boolean) {
         context.dataStore.edit { it[Keys.WIFI_ONLY] = enabled }
+    }
+
+    suspend fun setCheckUpdates(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.CHECK_UPDATES] = enabled }
     }
 
     suspend fun setSegments(value: Int) {

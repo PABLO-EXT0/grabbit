@@ -16,6 +16,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -30,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import com.grabbit.android.core.Links
 import com.grabbit.android.ui.MainViewModel
+import com.grabbit.android.ui.UpdateViewModel
 import com.grabbit.android.ui.screens.AddLinksDialog
 import com.grabbit.android.ui.screens.BrowserSnifferScreen
 import com.grabbit.android.ui.screens.DownloadsScreen
@@ -41,6 +44,7 @@ import com.grabbit.android.ui.theme.GrabbitTheme
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
+    private val updates: UpdateViewModel by viewModels()
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -74,6 +78,7 @@ class MainActivity : ComponentActivity() {
                 val browserUrl by viewModel.browserUrl.collectAsState()
                 val browserTitle by viewModel.browserTitle.collectAsState()
                 val ytDlpUpdateStatus by viewModel.ytDlpUpdateStatus.collectAsState()
+                val update by updates.state.collectAsState()
 
                 var currentTab by remember { mutableStateOf("downloads") }
                 var playlistDialogUrl by remember { mutableStateOf<String?>(null) }
@@ -185,10 +190,31 @@ class MainActivity : ComponentActivity() {
                                 onClipboardDetectChange = viewModel::updateClipboardDetect,
                                 onUpdateYtDlp = viewModel::updateYtDlp,
                                 onWifiOnlyChange = { viewModel.updateWifiOnly(it) },
-                                onPlaylistLimitChange = { viewModel.updatePlaylistLimit(it) }
+                                onPlaylistLimitChange = { viewModel.updatePlaylistLimit(it) },
+                                update = update,
+                                onCheckUpdate = { updates.check() },
+                                onInstallUpdate = updates::install,
+                                onCheckUpdatesChange = { viewModel.updateCheckUpdates(it) }
                             )
                         }
                     }
+                }
+
+                // A newer release found at startup
+                update.release?.takeIf { update.prompt }?.let { release ->
+                    AlertDialog(
+                        onDismissRequest = updates::dismiss,
+                        containerColor = GrabbitColors.Surface,
+                        title = { Text("Grabbit ${release.version} is available") },
+                        text = { Text("Installing it stops running downloads; resume them afterwards.") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                updates.install()
+                                currentTab = "settings" // where the progress shows
+                            }) { Text("Install") }
+                        },
+                        dismissButton = { TextButton(onClick = updates::dismiss) { Text("Later") } }
+                    )
                 }
 
                 // Incoming Share Sheet URL dialog

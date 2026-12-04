@@ -7,12 +7,18 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-val keystorePropsFile = rootProject.file("keystore.properties")
+// One version for the desktop app, the extension and this app.
+val appVersion = (findProperty("grabbitVersion") as String?)
+    ?: Regex("__version__ = \"([0-9.]+)\"").find(rootProject.file("../grabbit/__init__.py").readText())!!.groupValues[1]
+val (major, minor, patch) = appVersion.split(".").map { it.toInt() }
+
+// The release key never lives in the repository: CI passes these, a local build uses keystore.properties.
 val keystoreProps = Properties().apply {
-    if (keystorePropsFile.exists()) {
-        keystorePropsFile.inputStream().use { load(it) }
-    }
+    rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
+fun secret(env: String, property: String): String? =
+    System.getenv(env)?.takeIf { it.isNotEmpty() } ?: keystoreProps.getProperty(property)
+val releaseStore = secret("GRABBIT_KEYSTORE", "storeFile")?.let { rootProject.file(it) }
 
 android {
     namespace = "com.grabbit.android"
@@ -22,38 +28,40 @@ android {
         applicationId = "com.grabbit.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.2.0"
+        versionCode = major * 10000 + minor * 100 + patch
+        versionName = appVersion
+        buildConfigField(
+            "String", "UPDATE_URL",
+            "\"${findProperty("updateUrl") ?: "https://api.github.com/repos/PABLO-EXT0/grabbit/releases/latest"}\""
+        )
 
         ndk {
-            abiFilters += listOf("x86", "x86_64", "armeabi-v7a", "arm64-v8a")
+            abiFilters += "arm64-v8a" // each further ABI adds ~35 MB
         }
     }
 
+    // Without a key the release build stays unsigned: never signed with the debug key.
     signingConfigs {
-        create("release") {
-            val storePath = keystoreProps.getProperty("storeFile")
-            if (!storePath.isNullOrBlank() && rootProject.file(storePath).exists()) {
-                storeFile = rootProject.file(storePath)
-                storePassword = keystoreProps.getProperty("storePassword")
-                keyAlias = keystoreProps.getProperty("keyAlias")
-                keyPassword = keystoreProps.getProperty("keyPassword")
-            } else {
-                // Fallback to debug keystore so Release variant runs directly on device
-                val debugSigning = signingConfigs.getByName("debug")
-                storeFile = debugSigning.storeFile
-                storePassword = debugSigning.storePassword
-                keyAlias = debugSigning.keyAlias
-                keyPassword = debugSigning.keyPassword
+        if (releaseStore != null) {
+            create("release") {
+                require(releaseStore.exists()) { "No keystore at $releaseStore" }
+                storeFile = releaseStore
+                storePassword = secret("GRABBIT_KEYSTORE_PASSWORD", "storePassword")
+                keyAlias = secret("GRABBIT_KEY_ALIAS", "keyAlias") ?: "grabbit"
+                keyPassword = secret("GRABBIT_KEY_PASSWORD", "keyPassword") ?: storePassword
             }
         }
     }
 
     buildTypes {
+        debug {
+            // Lets an update be tried on a device beside the real install.
+            (findProperty("appIdSuffix") as String?)?.let { applicationIdSuffix = it }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = false
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -72,6 +80,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
