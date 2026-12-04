@@ -15,12 +15,12 @@ Checked with the new code against the real sites, listing metadata only (yt-dlp 
 
 | Page | Before | Now |
 |---|---|---|
-| `eporner.com/profile/Moto1180/playlist/…/Cut-Seance-Makings/` | "No playlist or video was found" | Read from the page's links: **514 videos**, all unique, the number the page itself states (about 15 s at "List up to 1000"; the default shows the first 200 and says there are more) |
-| `de.pornhub.org/model/crystal-lust/videos` | 83 listed, folder "Playlist" | 83 listed by yt-dlp, folder `crystal-lust` |
-| `de.pornhub.org/pornstar/lexi-luna/videos/upload` | 22 listed, folder "Playlist", `&quot;` in names | 22 listed, folder `lexi-luna`, entities decoded |
+| Profile playlist page C | "No playlist or video was found" | Read from the page's links: **514 videos**, all unique, the number the page itself states (about 15 s at "List up to 1000"; the default shows the first 200 and says there are more) |
+| Channel page A | 83 listed, folder "Playlist" | 83 listed by yt-dlp, folder named after the channel |
+| Channel uploads page B | 22 listed, folder "Playlist", `&quot;` in names | 22 listed, folder named after the channel, entities decoded |
 
 **Not verified:** downloading any of those videos (so neither yt-dlp's single-video download for
-these sites nor the quality choice); whether the two Pornhub counts match what the site shows; the
+these sites nor the quality choice); whether the two channel counts match what the site shows; the
 dialog driven by hand against a real site; a real "429" answer.
 
 ## What was done
@@ -54,7 +54,7 @@ uv run python -m tests.firefox_e2e         # firefox: all passed (Firefox 161)
   `README.md`.
 
 ## Decisions made (and why)
-- A generic page reader, not an Eporner scraper: it helps any site with that page shape, and the
+- A generic page reader, not a one-site scraper: it helps any site with that page shape, and the
   user reviews the checklist because it is a guess.
 - It runs only after yt-dlp fails, so sites yt-dlp knows behave as before.
 - "Already downloaded" means "in the download list"; removing an entry forgets it. No database
