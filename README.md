@@ -88,11 +88,21 @@ finds there.
 ## Use
 
 Play a video, then click the button over it, or open the Grabbit toolbar button and press
-**Download**. The app starts by itself. In the app, `Ctrl+N` adds an address by hand and
-`Ctrl+L` adds a playlist; the popup has **Get playlist from this page**. A channel, model or
+**Download**. The app starts by itself. In the app, `Ctrl+N` adds addresses by hand (paste one or
+many, and pick a quality down to **Audio only**) and `Ctrl+L` adds a playlist; the popup has
+**Get playlist from this page**. A channel, model or
 uploads page works the same way: raise **List up to** for a long one, narrow it with **Filter**.
 Videos already in your downloads start unchecked. Where `yt-dlp` cannot list a page, Grabbit reads
 the video links on it, which is a guess: check the selection.
+
+## The list
+
+Filter it with the **All**, **Active**, **Done** and **Failed** buttons, by type or site, or by
+searching; click **Name**, **Size** or **Added** to sort. Right-click a download, or use **More**,
+to rename it, copy its link, open the page it came from or download it again. **Remove** keeps
+finished files unless you tick **Also delete the downloaded files**. In **Settings** you can set
+the default quality and have downloads wait while the system calls the connection metered. At
+most two video pages download at once, and H.264/AAC is preferred so files play everywhere.
 
 ## Good to know
 
