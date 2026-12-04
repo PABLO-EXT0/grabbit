@@ -5,17 +5,28 @@ only ever become single file names, and yt-dlp gets no cookies. DRM-protected en
 """
 
 import asyncio
+import html
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
+from urllib.parse import unquote
 
+from . import pagelinks
 from .api import _web_url
 from .osutil import find_tool, kill_group, own_session
 from .probe import filename_from, safe_name
 from .streams.base import DRM_MESSAGE, best
 
-LIMIT = 200
+LIMIT = 200  # listed unless the user asks for more
+LIMITS = (LIMIT, 500, 1000, 5000)
+NOTHING = "No playlist or video was found on this page."
+# address parts that say what kind of page it is, not whose
+GENERIC = set(
+    """videos video upload uploads uploaded model models pornstar pornstars channel channels
+    user users profile profiles playlist playlists c u list feed public shorts streams all
+    page""".split()
+)
 MEDIA_SUFFIXES = set(".mp4 .m4v .webm .mkv .mov .ogv .mp3 .m4a .aac .ogg .opus .flac .wav".split())
 MANIFEST_SUFFIXES = {".m3u8", ".mpd"}
 LOGIN = r"private (video|playlist)|sign.?in\b|\blog.?in\b|registered users|members.only|--cookies"
@@ -23,6 +34,10 @@ LOGIN = r"private (video|playlist)|sign.?in\b|\blog.?in\b|registered users|membe
 
 class PlaylistError(ValueError):
     """The page can't be listed; the message is for the user."""
+
+
+class _Unlisted(PlaylistError):
+    """yt-dlp does not read this page, or saw no videos on it."""
 
 
 @dataclass(frozen=True)
@@ -35,23 +50,26 @@ class Entry:
     ext: str
     referer: str | None = None
     variants: tuple = ()  # (height, url, ext) of whole files to choose from, worst first
+    digits: int = 2  # how wide the number is written, so names sort in a long list
 
 
 @dataclass(frozen=True)
 class Playlist:
     title: str
     entries: list[Entry]
-    more: bool  # there are more than LIMIT
+    more: bool  # there are more than were asked for
     single: bool = False  # the page is one video, not a list
+    guessed: bool = False  # read from the page's links, not by yt-dlp
+    note: str = ""  # why the list may be incomplete
 
 
-def parse(data: dict, url: str, max_height: int | None = None) -> Playlist:
+def parse(data: dict, url: str, max_height: int | None = None, limit: int = LIMIT) -> Playlist:
     """Read the output of `yt-dlp --flat-playlist -J` for the page `url`."""
     single = data.get("_type") != "playlist"
     found = [(data, set())] if single else list(_flatten(data, {url}))
     entries = []
     protected = False
-    for number, (info, pages) in enumerate(found[:LIMIT], 1):
+    for number, (info, pages) in enumerate(found[:limit], 1):
         if not isinstance(info, dict):
             continue
         formats = [f for f in info.get("formats") or [] if isinstance(f, dict)]
@@ -72,7 +90,12 @@ def parse(data: dict, url: str, max_height: int | None = None) -> Playlist:
             entries.append(entry)
     if not entries:
         raise PlaylistError(DRM_MESSAGE if protected else "No videos were found on this page.")
-    return Playlist(_text(data.get("title")), entries, len(found) > LIMIT, single)
+    digits = max(2, len(str(entries[-1].number)))
+    entries = [replace(entry, digits=digits) for entry in entries]
+    title = _title(data.get("title"))
+    if not single:
+        title = title or _name_from(url) or _title(data.get("id"))
+    return Playlist(title, entries, len(found) > limit, single)
 
 
 def choose(entry: Entry, max_height: int | None) -> tuple[str, str]:
@@ -92,7 +115,7 @@ def file_name(entry: Entry, numbered: bool) -> str:
     title = _clean(entry.title) or _clean(PurePosixPath(filename_from(None, entry.url)).stem)
     if title.lower().endswith(entry.ext):
         title = title[: -len(entry.ext)]
-    prefix = f"{entry.number:02} - " if numbered else ""
+    prefix = f"{entry.number:0{entry.digits}} - " if numbered else ""
     return safe_name(prefix + (title or "video") + entry.ext)
 
 
@@ -100,37 +123,69 @@ def folder_name(title: str) -> str:
     return safe_name(_clean(title)) or "Playlist"
 
 
-async def list_playlist(url: str, *, timeout: float = 120) -> Playlist:  # noqa: ASYNC109
+async def list_playlist(url: str, limit: int = LIMIT, *, timeout: float | None = None) -> Playlist:  # noqa: ASYNC109
+    """The videos of a playlist, channel or profile page: the first `limit` of them."""
     if _web_url(url) is None:
         raise PlaylistError("Only http and https pages can be listed.")
+    # a long list takes many requests
+    timeout = timeout or 120 + max(0, limit - LIMIT) / 5
+    try:
+        async with asyncio.timeout(timeout):
+            try:
+                return parse(await _ask_ytdlp(url, limit), url, limit=limit)
+            except _Unlisted as unlisted:
+                return await _read_links(url, limit, str(unlisted))
+    except TimeoutError:
+        raise PlaylistError("Listing this page took too long.") from None
+
+
+async def _read_links(url: str, limit: int, otherwise: str) -> Playlist:
+    """What the page itself links to; `otherwise` is the message if that is nothing."""
+    try:
+        links = await pagelinks.read(url, limit)
+    except pagelinks.PageError as error:
+        raise PlaylistError(str(error)) from None
+    if not links.videos:
+        raise PlaylistError(otherwise)
+    found = list(links.videos.items())
+    digits = max(2, len(str(min(len(found), limit))))
+    entries = [
+        Entry(address, "ytdlp", _title(title), number, None, ".mp4", digits=digits)
+        for number, (address, title) in enumerate(found[:limit], 1)
+    ]
+    title = _without_site(_title(links.title), url) or _name_from(url)
+    return Playlist(title, entries, len(found) > limit, guessed=True, note=links.note)
+
+
+async def _ask_ytdlp(url: str, limit: int) -> dict:
     options = ["--ignore-config", "--no-allow-unplayable-formats", "--flat-playlist", "-J"]
     process = await asyncio.create_subprocess_exec(
         *_command(),
         *options,
-        *("--playlist-end", str(LIMIT + 1), "--", url),
+        *("--playlist-end", str(limit + 1), "--", url),
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         **own_session(),
     )
     try:
-        async with asyncio.timeout(timeout):
-            output, errors = await process.communicate()
-    except TimeoutError:
-        raise PlaylistError("Listing this page took too long.") from None
+        output, errors = await process.communicate()
     finally:
         if process.returncode is None:
             kill_group(process.pid)
             await process.wait()
     if process.returncode:
-        raise PlaylistError(_explain(errors.decode(errors="replace"), process.returncode))
+        message = _explain(errors.decode(errors="replace"), process.returncode)
+        raise (_Unlisted if message == NOTHING else PlaylistError)(message)
     try:
         data = json.loads(output)
     except ValueError:
         data = None
     if not isinstance(data, dict):
         raise PlaylistError("yt-dlp returned nothing readable for this page.")
-    return parse(data, url)
+    if data.get("_type") == "playlist" and not data.get("entries"):
+        raise _Unlisted("No videos were found on this page.")
+    return data
 
 
 def _command() -> list[str]:
@@ -147,7 +202,9 @@ def _explain(errors: str, code: int) -> str:
     if "drm" in low:
         return DRM_MESSAGE
     if "unsupported url" in low:
-        return "No playlist or video was found on this page."
+        return NOTHING
+    if "429" in low or "too many requests" in low:
+        return "The site is limiting requests. Wait a while and try again."
     if re.search(LOGIN, low):
         return "This page needs a login or is private, which Grabbit doesn't support."
     return f"yt-dlp: {reason[:300]}"
@@ -208,7 +265,7 @@ def _entry(url, kind, ext, info, number, source=None, variants=()) -> Entry:
     return Entry(
         url,
         kind,
-        _text(info.get("title")),
+        _title(info.get("title")),
         number,
         duration if isinstance(duration, int | float) else None,
         ext,
@@ -240,6 +297,26 @@ def _height(f: dict) -> int:
 def _text(value) -> str:
     # a page can put half a surrogate pair in a title, which nothing downstream can encode
     return value.encode(errors="replace").decode() if isinstance(value, str) else ""
+
+
+def _title(value) -> str:
+    return _text(html.unescape(_text(value)))  # some extractors leave "&quot;" in titles
+
+
+def _name_from(url: str) -> str:
+    """Whose page this is, going by its address: /model/some-one/videos is "some-one"."""
+    parts = [unquote(p) for p in _web_url(url).raw_path.decode().partition("?")[0].split("/")]
+    names = [p for p in parts if p and p.lower() not in GENERIC]
+    return _text(names[-1]) if names else ""
+
+
+def _without_site(title: str, url: str) -> str:
+    """A page title without a closing "- Site Name"."""
+    head, dash, tail = title.rpartition(" - ")
+    labels = _web_url(url).host.split(".")
+    site = labels[-2] if len(labels) > 1 else labels[0]
+    named = len(site) > 2 and site in tail.casefold().replace(" ", "")
+    return head.strip() if dash and named else title
 
 
 def _clean(title: str) -> str:

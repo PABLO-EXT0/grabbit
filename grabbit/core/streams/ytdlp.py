@@ -48,6 +48,8 @@ async def download_ytdlp(
         *("--ffmpeg-location", ffmpeg, "--merge-output-format", "mp4", "--remux-video", "mp4"),
         # Relative to the working folder: yt-dlp would expand "$VAR" in a path given to it.
         *("-o", "video.%(ext)s", "--retries", str(retries)),
+        # Back off: many queued videos from one site soon meet its request limit.
+        *("--retry-sleep", "http:exp=1:30", "--retry-sleep", "extractor:exp=1:30"),
     ]
     if job.max_height:
         options += ["-S", f"res:{job.max_height}"]
