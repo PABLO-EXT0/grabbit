@@ -1,0 +1,135 @@
+package com.grabbit.android.engine
+
+import android.content.Context
+import com.grabbit.android.core.Categories
+import com.grabbit.android.core.StorageHelper
+import com.grabbit.android.data.model.DownloadJob
+import com.grabbit.android.service.DownloadManager
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
+import org.json.JSONObject
+import java.io.File
+
+object YtDlpEngine {
+
+    fun processId(jobId: Long): String = "grabbit_job_$jobId"
+
+    /** Returns the saved path and its size in bytes. */
+    fun download(
+        context: Context,
+        job: DownloadJob,
+        onProgress: (progress: Float, etaSeconds: Long, line: String) -> Unit
+    ): Pair<String, Long> {
+        val workDir = File(StorageHelper.stagingDir(context), "job_${job.id}")
+        if (!workDir.exists()) workDir.mkdirs()
+
+        val request = buildRequest(job, workDir)
+        addJsRuntime(request, context.applicationInfo.nativeLibraryDir)
+
+        YoutubeDL.getInstance().execute(request, processId(job.id)) { progress, eta, line ->
+            onProgress(progress.coerceIn(0f, 100f), eta, line)
+        }
+
+        val downloadedFile = workDir.listFiles()
+            ?.filter { it.isFile && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") }
+            ?.maxByOrNull { it.lastModified() }
+            ?: throw IllegalStateException("Download finished but no output file was found.")
+
+        // If user specified a custom title (e.g. numbered playlist entry), preserve it
+        val ext = downloadedFile.extension.ifBlank { "mp4" }
+        val finalName = chosenTitle(job)?.let { Categories.withExtension(it, ext) } ?: downloadedFile.name
+
+        val renamedFile = if (finalName != downloadedFile.name) {
+            File(workDir, finalName).takeIf { downloadedFile.renameTo(it) } ?: downloadedFile
+        } else {
+            downloadedFile
+        }
+
+        val size = renamedFile.length()
+        val subFolder = job.destDir.takeIf { it.isNotBlank() && it != "Downloads/Grabbit" }
+        val exportedPath = StorageHelper.exportToDownloads(
+            context = context,
+            sourceFile = renamedFile,
+            subFolder = subFolder,
+            categorize = job.categorize
+        )
+        workDir.deleteRecursively()
+        return exportedPath to size
+    }
+
+    /** YouTube needs a JavaScript engine; the library version in use does not set one up itself. */
+    internal fun addJsRuntime(request: YoutubeDLRequest, nativeLibDir: String) {
+        request.addOption("--js-runtimes", "quickjs:$nativeLibDir/libqjs.so")
+    }
+
+    internal fun buildRequest(job: DownloadJob, workDir: File): YoutubeDLRequest {
+        return YoutubeDLRequest(job.url).apply {
+            addOption("--no-playlist")
+            addOption("--no-mtime")
+            addOption("--newline")
+            addOption("--windows-filenames")
+            // .100B limits bytes, not characters: long non-Latin titles overflow the 255-byte file name limit.
+            addOption("-o", "${workDir.absolutePath}/%(title).100B.%(ext)s")
+            // Otherwise a refused fragment is skipped, leaving a holed video or "Unable to open fragment 0".
+            addOption("--abort-on-unavailable-fragments")
+
+            val formatSpec = when (val h = job.maxHeight) {
+                null -> "bestvideo+bestaudio/best"
+                else -> "bestvideo[height<=$h]+bestaudio/best[height<=$h]/best"
+            }
+            addOption("-f", formatSpec)
+            // yt-dlp's own "mp4" sort order: H.264 and AAC first, since many players reject VP9/AV1/Opus.
+            // shortcut: sites with H.264 only up to 1080p stop there; make it a setting if 4K is wanted.
+            addOption("-S", "vcodec:h264,lang,quality,res,fps,hdr:12,acodec:aac")
+            addOption("--merge-output-format", "mp4")
+
+            // Parallel HLS/DASH fragments using yt-dlp's native downloader
+            val fragments = job.segments.coerceIn(2, 8)
+            addOption("--concurrent-fragments", fragments.toString())
+
+            // Pass any sniffed headers (cookies, User-Agent, Referer)
+            val headers = parseHeaders(job.headersJson)
+            headers["User-Agent"]?.let { addOption("--user-agent", it) }
+            headers["Referer"]?.let { addOption("--referer", it) }
+            headers["Cookie"]?.let { addOption("--add-header", "Cookie:$it") }
+            for ((k, v) in headers) {
+                if (!k.equals("User-Agent", true) &&
+                    !k.equals("Referer", true) &&
+                    !k.equals("Cookie", true)
+                ) {
+                    addOption("--add-header", "$k:$v")
+                }
+            }
+        }
+    }
+
+    /** The title someone chose, or null when it is only the placeholder taken from the URL. */
+    internal fun chosenTitle(job: DownloadJob): String? = job.title.takeIf {
+        it.isNotBlank() && !it.startsWith("http") && it != DownloadManager.inferTitleFromUrl(job.url)
+    }
+
+    /** yt-dlp prints warnings first; the line that says why it failed starts with "ERROR:". */
+    fun errorMessage(raw: String?): String {
+        val lines = raw.orEmpty().lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val line = lines.lastOrNull { it.startsWith("ERROR:") } ?: lines.lastOrNull() ?: return "Download failed"
+        return if ("DRM" in line) "Protected content (DRM): this video cannot be downloaded." else line
+    }
+
+    fun cancel(jobId: Long) {
+        runCatching {
+            YoutubeDL.getInstance().destroyProcessById(processId(jobId))
+        }
+    }
+
+    private fun parseHeaders(jsonStr: String): Map<String, String> {
+        return runCatching {
+            val obj = JSONObject(jsonStr)
+            buildMap {
+                for (key in obj.keys()) {
+                    val v = obj.optString(key, "")
+                    if (v.isNotBlank()) put(key, v)
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+}

@@ -1,0 +1,103 @@
+package com.grabbit.android.data.db
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.RoomDatabase
+import androidx.room.TypeConverter
+import androidx.room.TypeConverters
+import androidx.room.Database
+import com.grabbit.android.data.model.DownloadJob
+import com.grabbit.android.data.model.JobKind
+import com.grabbit.android.data.model.JobStatus
+import com.grabbit.android.data.model.SegmentEntity
+import kotlinx.coroutines.flow.Flow
+
+class Converters {
+    @TypeConverter
+    fun fromJobKind(value: JobKind): String = value.name
+
+    @TypeConverter
+    fun toJobKind(value: String): JobKind = JobKind.valueOf(value)
+
+    @TypeConverter
+    fun fromJobStatus(value: JobStatus): String = value.name
+
+    @TypeConverter
+    fun toJobStatus(value: String): JobStatus = JobStatus.valueOf(value)
+}
+
+@Dao
+interface JobDao {
+    @Query("SELECT * FROM jobs ORDER BY createdAt DESC")
+    fun observeAll(): Flow<List<DownloadJob>>
+
+    @Query("SELECT * FROM jobs WHERE id = :id")
+    suspend fun getById(id: Long): DownloadJob?
+
+    @Query("SELECT * FROM jobs WHERE status IN ('QUEUED', 'RUNNING') ORDER BY createdAt ASC")
+    suspend fun getPendingJobs(): List<DownloadJob>
+
+    @Query("SELECT url FROM jobs")
+    suspend fun getAllUrls(): List<String>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(job: DownloadJob): Long
+
+    @Query("UPDATE jobs SET status = :status, error = :error WHERE id = :id")
+    suspend fun updateStatus(id: Long, status: JobStatus, error: String? = null)
+
+    @Query(
+        "UPDATE jobs SET downloadedBytes = :downloaded, totalBytes = :total, " +
+            "progressPercent = :progress, speedBytesPerSec = :speed WHERE id = :id"
+    )
+    suspend fun updateProgress(
+        id: Long,
+        downloaded: Long,
+        total: Long,
+        progress: Float,
+        speed: Long
+    )
+
+    @Query("UPDATE jobs SET filePath = :filePath, title = :title WHERE id = :id")
+    suspend fun updateFileInfo(id: Long, filePath: String, title: String)
+
+    @Query("DELETE FROM jobs WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM jobs WHERE status IN ('DONE', 'CANCELLED')")
+    suspend fun clearCompleted()
+
+    @Query("UPDATE jobs SET status = 'PAUSED' WHERE status = 'RUNNING'")
+    suspend fun pauseAllRunningOnStartup()
+
+    @Query("UPDATE jobs SET status = 'PAUSED', error = NULL WHERE status IN ('QUEUED', 'RUNNING')")
+    suspend fun pauseAllActive()
+
+    @Query("UPDATE jobs SET status = 'QUEUED', error = NULL WHERE status = 'PAUSED'")
+    suspend fun resumeAllPaused()
+
+    @Query("DELETE FROM segments WHERE jobId = :jobId")
+    suspend fun deleteSegments(jobId: Long)
+
+    // Segment persistence for resumable multi-connection HTTP downloads
+    @Query("SELECT * FROM segments WHERE jobId = :jobId ORDER BY idx ASC")
+    suspend fun getSegments(jobId: Long): List<SegmentEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSegments(segments: List<SegmentEntity>)
+
+    @Query("UPDATE segments SET doneBytes = :doneBytes WHERE jobId = :jobId AND idx = :idx")
+    suspend fun updateSegmentDone(jobId: Long, idx: Int, doneBytes: Long)
+}
+
+@Database(
+    entities = [DownloadJob::class, SegmentEntity::class],
+    version = 1,
+    exportSchema = false
+)
+@TypeConverters(Converters::class)
+abstract class GrabbitDatabase : RoomDatabase() {
+    abstract fun jobDao(): JobDao
+}

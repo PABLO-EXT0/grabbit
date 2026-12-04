@@ -1,0 +1,298 @@
+package com.grabbit.android.service
+
+import android.content.Context
+import com.grabbit.android.data.db.JobDao
+import com.grabbit.android.data.model.DownloadJob
+import com.grabbit.android.data.model.JobKind
+import com.grabbit.android.data.model.JobStatus
+import com.grabbit.android.data.prefs.SettingsRepository
+import com.grabbit.android.engine.SegmentedDownloader
+import com.grabbit.android.engine.YtDlpEngine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import okhttp3.OkHttpClient
+import java.util.concurrent.ConcurrentHashMap
+
+class DownloadManager(
+    private val context: Context,
+    private val dao: JobDao,
+    private val httpClient: OkHttpClient,
+    private val settingsRepository: SettingsRepository,
+    private val scope: CoroutineScope,
+    private val awaitEngine: suspend () -> Unit
+) {
+    val jobs: Flow<List<DownloadJob>> = dao.observeAll()
+
+    private val activeTasks = ConcurrentHashMap<Long, Job>()
+    private val queueMutex = Mutex()
+    private val siteGate = SpacedGate(SITE_GAP_MS)
+    private var lastNotificationMs = 0L
+
+    suspend fun enqueue(
+        url: String,
+        title: String = "",
+        kind: JobKind? = null,
+        headersJson: String = "{}",
+        destSubFolder: String = "",
+        maxHeight: Int? = null,
+        pageUrl: String? = null
+    ): Long {
+        val settings = settingsRepository.settings.first()
+        val resolvedKind = kind ?: inferKind(url)
+        val resolvedTitle = title.ifBlank { inferTitleFromUrl(url) }
+        val job = DownloadJob(
+            url = url.trim(),
+            title = resolvedTitle,
+            headersJson = headersJson,
+            destDir = destSubFolder.ifBlank { "Downloads/Grabbit" },
+            kind = resolvedKind,
+            status = JobStatus.QUEUED,
+            segments = settings.segments,
+            maxHeight = maxHeight ?: settings.maxHeight,
+            pageUrl = pageUrl,
+            categorize = settings.categorizeByType
+        )
+        val id = dao.insert(job)
+        pumpQueue()
+        return id
+    }
+
+    suspend fun enqueueBatch(items: List<BatchItem>, destSubFolder: String) {
+        val settings = settingsRepository.settings.first()
+        for (item in items) {
+            val job = DownloadJob(
+                url = item.url.trim(),
+                title = item.title,
+                headersJson = item.headersJson,
+                destDir = destSubFolder,
+                kind = item.kind,
+                status = JobStatus.QUEUED,
+                segments = settings.segments,
+                maxHeight = item.maxHeight ?: settings.maxHeight,
+                pageUrl = item.pageUrl,
+                categorize = settings.categorizeByType
+            )
+            dao.insert(job)
+        }
+        pumpQueue()
+    }
+
+    fun pause(jobId: Long) {
+        scope.launch {
+            activeTasks.remove(jobId)?.cancel()
+            YtDlpEngine.cancel(jobId)
+            dao.updateStatus(jobId, JobStatus.PAUSED, null)
+            pumpQueue()
+        }
+    }
+
+    fun resume(jobId: Long) {
+        scope.launch {
+            dao.updateStatus(jobId, JobStatus.QUEUED, null)
+            pumpQueue()
+        }
+    }
+
+    fun pauseAll() {
+        scope.launch {
+            val ids = activeTasks.keys.toList()
+            for (jobId in ids) {
+                activeTasks.remove(jobId)?.cancel()
+                YtDlpEngine.cancel(jobId)
+            }
+            dao.pauseAllActive()
+            pumpQueue()
+        }
+    }
+
+    fun resumeAll() {
+        scope.launch {
+            dao.resumeAllPaused()
+            pumpQueue()
+        }
+    }
+
+    fun cancel(jobId: Long) {
+        scope.launch {
+            activeTasks.remove(jobId)?.cancel()
+            YtDlpEngine.cancel(jobId)
+            dao.updateStatus(jobId, JobStatus.CANCELLED, null)
+            pumpQueue()
+        }
+    }
+
+    fun remove(jobId: Long) {
+        scope.launch {
+            activeTasks.remove(jobId)?.cancel()
+            YtDlpEngine.cancel(jobId)
+            dao.deleteById(jobId)
+            pumpQueue()
+        }
+    }
+
+    fun clearCompleted() {
+        scope.launch {
+            dao.clearCompleted()
+        }
+    }
+
+    fun pumpQueue() {
+        scope.launch {
+            queueMutex.withLock {
+                val settings = settingsRepository.settings.first()
+                val pending = dao.getPendingJobs()
+                val availableSlots = (settings.maxConcurrent - activeTasks.size).coerceAtLeast(0)
+
+                val toStart = pickStarts(pending, activeTasks.keys.toSet(), availableSlots)
+
+                for (job in toStart) {
+                    dao.updateStatus(job.id, JobStatus.RUNNING, null)
+                    val task = scope.launch(start = CoroutineStart.LAZY) {
+                        runJob(job)
+                    }
+                    activeTasks[job.id] = task
+                    task.start()
+                }
+
+                if (activeTasks.isEmpty()) {
+                    runCatching { DownloadService.stop(context) }
+                } else {
+                    val first = toStart.firstOrNull() ?: pending.firstOrNull()
+                    if (first != null) {
+                        runCatching {
+                            DownloadService.update(
+                                context,
+                                activeTasks.size,
+                                first.progressPercent.toInt(),
+                                first.title
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun runJob(job: DownloadJob) {
+        try {
+            val exportedPath = when (job.kind) {
+                JobKind.FILE -> {
+                    SegmentedDownloader.download(
+                        context = context,
+                        httpClient = httpClient,
+                        dao = dao,
+                        job = job,
+                        onProgress = { downloaded, total, percent, speed ->
+                            dao.updateProgress(job.id, downloaded, total, percent, speed)
+                            maybeNotify(job.title, percent.toInt())
+                        }
+                    )
+                }
+                JobKind.STREAM, JobKind.YTDLP -> {
+                    awaitEngine()
+                    if (job.kind == JobKind.YTDLP) siteGate.pass()
+                    val (path, size) = YtDlpEngine.download(
+                        context = context,
+                        job = job,
+                        onProgress = { percent, _, _ ->
+                            scope.launch {
+                                dao.updateProgress(job.id, job.downloadedBytes, job.totalBytes, percent, 0L)
+                            }
+                            maybeNotify(job.title, percent.toInt())
+                        }
+                    )
+                    dao.updateProgress(job.id, size, size, 100f, 0L)
+                    path
+                }
+            }
+
+            val finalName = exportedPath.substringAfterLast('/')
+            dao.updateFileInfo(job.id, exportedPath, finalName.ifBlank { job.title })
+            val size = (dao.getById(job.id)?.totalBytes ?: job.totalBytes).coerceAtLeast(1L)
+            dao.updateProgress(job.id, size, size, 100f, 0L)
+            dao.updateStatus(job.id, JobStatus.DONE, null)
+        } catch (_: CancellationException) {
+            // Pause or cancel already updated status
+        } catch (e: Throwable) {
+            // Pause/cancel kills yt-dlp, which throws its own exception: that is not a failure.
+            currentCoroutineContext().ensureActive()
+            dao.updateStatus(job.id, JobStatus.FAILED, YtDlpEngine.errorMessage(e.message))
+        } finally {
+            // A resumed job may already have a newer task under this id; only remove our own.
+            currentCoroutineContext()[Job]?.let { activeTasks.remove(job.id, it) }
+            pumpQueue()
+        }
+    }
+
+    private fun maybeNotify(title: String, percent: Int) {
+        val now = System.currentTimeMillis()
+        if (now - lastNotificationMs >= 750L) {
+            lastNotificationMs = now
+            runCatching {
+                DownloadService.update(context, activeTasks.size.coerceAtLeast(1), percent, title)
+            }
+        }
+    }
+
+    companion object {
+        // Sites refuse a burst of page requests, which is what a big playlist looks like.
+        // shortcut: fixed limits for every site; make them settings if one still refuses.
+        private const val MAX_SITE_JOBS = 2
+        private const val SITE_GAP_MS = 5_000L
+
+        /** The queued jobs to start now: oldest first, with page downloads held to MAX_SITE_JOBS. */
+        internal fun pickStarts(pending: List<DownloadJob>, active: Set<Long>, slots: Int): List<DownloadJob> {
+            var siteJobs = pending.count { it.kind == JobKind.YTDLP && it.id in active }
+            val picked = mutableListOf<DownloadJob>()
+            for (job in pending) {
+                if (picked.size >= slots) break
+                if (job.status != JobStatus.QUEUED || job.id in active) continue
+                if (job.kind == JobKind.YTDLP) {
+                    if (siteJobs >= MAX_SITE_JOBS) continue
+                    siteJobs++
+                }
+                picked += job
+            }
+            return picked
+        }
+
+        private val FILE_EXTS = setOf(
+            "mp4", "m4v", "webm", "mkv", "mov", "avi", "flv", "mp3", "m4a", "aac", "ogg", "opus",
+            "flac", "wav", "zip", "rar", "7z", "tar", "gz", "iso", "pdf", "epub", "apk"
+        )
+        private val STREAM_EXTS = setOf("m3u8", "mpd")
+
+        fun inferKind(url: String): JobKind {
+            val path = url.substringBefore('?').substringBefore('#').lowercase()
+            val ext = path.substringAfterLast('.', "")
+            return when {
+                ext in STREAM_EXTS -> JobKind.STREAM
+                ext in FILE_EXTS -> JobKind.FILE
+                else -> JobKind.YTDLP
+            }
+        }
+
+        fun inferTitleFromUrl(url: String): String {
+            val clean = url.substringBefore('?').substringBefore('#').trimEnd('/')
+            return clean.substringAfterLast('/', "Download").ifBlank { "Download" }
+        }
+    }
+}
+
+data class BatchItem(
+    val url: String,
+    val title: String,
+    val kind: JobKind,
+    val headersJson: String = "{}",
+    val maxHeight: Int? = null,
+    val pageUrl: String? = null
+)
