@@ -10,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
@@ -27,10 +28,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import com.grabbit.android.core.Links
 import com.grabbit.android.ui.MainViewModel
-import com.grabbit.android.ui.screens.AddUrlDialog
+import com.grabbit.android.ui.screens.AddLinksDialog
 import com.grabbit.android.ui.screens.BrowserSnifferScreen
 import com.grabbit.android.ui.screens.DownloadsScreen
+import com.grabbit.android.ui.screens.JobActions
 import com.grabbit.android.ui.screens.PlaylistDialog
 import com.grabbit.android.ui.screens.SettingsScreen
 import com.grabbit.android.ui.theme.GrabbitColors
@@ -62,6 +65,8 @@ class MainActivity : ComponentActivity() {
                 val settings by viewModel.settings.collectAsState()
                 val ytDlpReady by viewModel.ytDlpReady.collectAsState()
                 val ytDlpInitError by viewModel.ytDlpInitError.collectAsState()
+                val heldForWifi by viewModel.heldForWifi.collectAsState()
+                val listPrefs by viewModel.listPrefs.collectAsState()
                 val clipboardBannerUrl by viewModel.clipboardBannerUrl.collectAsState()
                 val pendingIncomingUrl by viewModel.pendingIncomingUrl.collectAsState()
                 val playlistState by viewModel.playlistState.collectAsState()
@@ -72,6 +77,8 @@ class MainActivity : ComponentActivity() {
 
                 var currentTab by remember { mutableStateOf("downloads") }
                 var playlistDialogUrl by remember { mutableStateOf<String?>(null) }
+                var playlistFromBrowser by remember { mutableStateOf(false) }
+                val browser by viewModel.browser.collectAsState()
 
                 Scaffold(
                     containerColor = GrabbitColors.Bg,
@@ -98,23 +105,43 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 ) { innerPadding ->
-                    androidx.compose.foundation.layout.Box(modifier = Modifier.padding(innerPadding)) {
+                    // Consumed, or the screens' own top bars would pad for the status bar a second time.
+                    androidx.compose.foundation.layout.Box(
+                        modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding)
+                    ) {
                         when (currentTab) {
                             "downloads" -> DownloadsScreen(
                                 jobs = jobs,
+                                heldForWifi = heldForWifi,
+                                prefs = listPrefs,
+                                onPrefsChange = { viewModel.setListPrefs(it) },
                                 ytDlpReady = ytDlpReady,
                                 ytDlpInitError = ytDlpInitError,
+                                defaultQuality = settings.maxHeight,
                                 clipboardBannerUrl = clipboardBannerUrl,
                                 onDismissClipboard = viewModel::dismissClipboardBanner,
-                                onAddUrl = { url -> viewModel.enqueueSingle(url) },
-                                onOpenPlaylistUrl = { url -> playlistDialogUrl = url },
-                                onPause = viewModel::pauseJob,
-                                onResume = viewModel::resumeJob,
+                                onAddLinks = viewModel::addLinks,
+                                onOpenPlaylistUrl = { url ->
+                                    playlistFromBrowser = false
+                                    playlistDialogUrl = url
+                                },
                                 onPauseAll = viewModel::pauseAll,
                                 onResumeAll = viewModel::resumeAll,
-                                onCancel = viewModel::cancelJob,
-                                onRemove = viewModel::removeJob,
-                                onClearCompleted = viewModel::clearCompleted
+                                onShare = viewModel::shareFiles,
+                                onDelete = viewModel::deleteJobs,
+                                actions = JobActions(
+                                    pause = { viewModel.pauseJob(it.id) },
+                                    resume = { viewModel.resumeJob(it.id) },
+                                    cancel = { viewModel.cancelJob(it.id) },
+                                    open = viewModel::openFile,
+                                    redownload = viewModel::redownload,
+                                    linkCopied = viewModel::onLinkCopied,
+                                    openPage = { url ->
+                                        viewModel.updateBrowserPage(url)
+                                        currentTab = "browser"
+                                    },
+                                    rename = viewModel::renameFile
+                                )
                             )
                             "browser" -> BrowserSnifferScreen(
                                 currentUrl = browserUrl,
@@ -133,12 +160,18 @@ class MainActivity : ComponentActivity() {
                                     currentTab = "downloads"
                                 },
                                 onDownloadCurrentPage = { url, title ->
-                                    viewModel.enqueueSingle(url = url, title = title)
+                                    viewModel.downloadBrowserPage(url, title)
                                     currentTab = "downloads"
                                 },
                                 onGetPlaylistFromPage = { url ->
+                                    playlistFromBrowser = true
                                     playlistDialogUrl = url
                                 },
+                                browser = browser,
+                                onVisit = { url, title -> viewModel.recordVisit(url, title) },
+                                onToggleBookmark = { viewModel.toggleBookmark(it) },
+                                onSetStartPage = viewModel::setStartPage,
+                                onClearHistory = { viewModel.clearHistory() },
                                 onClearSniffed = viewModel::clearSniffedMedia,
                                 onNukeSession = viewModel::resetBrowserUrl
                             )
@@ -150,7 +183,9 @@ class MainActivity : ComponentActivity() {
                                 onMaxHeightChange = viewModel::updateMaxHeight,
                                 onCategorizeChange = viewModel::updateCategorize,
                                 onClipboardDetectChange = viewModel::updateClipboardDetect,
-                                onUpdateYtDlp = viewModel::updateYtDlp
+                                onUpdateYtDlp = viewModel::updateYtDlp,
+                                onWifiOnlyChange = { viewModel.updateWifiOnly(it) },
+                                onPlaylistLimitChange = { viewModel.updatePlaylistLimit(it) }
                             )
                         }
                     }
@@ -158,16 +193,18 @@ class MainActivity : ComponentActivity() {
 
                 // Incoming Share Sheet URL dialog
                 if (pendingIncomingUrl != null) {
-                    AddUrlDialog(
-                        initialUrl = pendingIncomingUrl!!,
+                    AddLinksDialog(
+                        initialText = pendingIncomingUrl!!,
+                        defaultQuality = settings.maxHeight,
                         onDismiss = { viewModel.setIncomingUrl(null) },
-                        onDownloadSingle = { url ->
+                        onDownload = { urls, quality ->
                             viewModel.setIncomingUrl(null)
-                            viewModel.enqueueSingle(url)
+                            viewModel.addLinks(urls, quality)
                             currentTab = "downloads"
                         },
                         onFetchPlaylist = { url ->
                             viewModel.setIncomingUrl(null)
+                            playlistFromBrowser = false
                             playlistDialogUrl = url
                         }
                     )
@@ -180,11 +217,11 @@ class MainActivity : ComponentActivity() {
                         defaultLimit = settings.playlistLimit,
                         defaultMaxHeight = settings.maxHeight,
                         state = playlistState,
-                        onFetch = viewModel::fetchPlaylist,
+                        onFetch = { url, limit -> viewModel.fetchPlaylist(url, limit, playlistFromBrowser) },
                         onToggleEntry = viewModel::togglePlaylistEntry,
                         onSelectAll = viewModel::setAllPlaylistSelected,
-                        onDownloadSelected = { numbered, maxHeight ->
-                            viewModel.downloadSelectedPlaylist(numbered, maxHeight)
+                        onDownloadSelected = { numbered, quality ->
+                            viewModel.downloadSelectedPlaylist(numbered, quality)
                             playlistDialogUrl = null
                             currentTab = "downloads"
                         },
@@ -211,8 +248,8 @@ class MainActivity : ComponentActivity() {
     private fun handleShareIntent(intent: Intent?) {
         if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val shared = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
-            val url = extractFirstUrl(shared) ?: return
-            viewModel.setIncomingUrl(url)
+            val links = webLinks(shared)
+            if (links.isNotEmpty()) viewModel.setIncomingUrl(links.joinToString("\n"))
         }
     }
 
@@ -222,12 +259,10 @@ class MainActivity : ComponentActivity() {
         val clip = clipboard.primaryClip ?: return
         if (clip.itemCount == 0) return
         val text = clip.getItemAt(0).text?.toString() ?: return
-        val url = extractFirstUrl(text) ?: return
+        val url = webLinks(text).firstOrNull() ?: return
         viewModel.onClipboardUrlDetected(url)
     }
 
-    private fun extractFirstUrl(text: String): String? {
-        val match = Regex("https?://\\S+").find(text)
-        return match?.value?.trimEnd('.', ',', ')', ']', '"', '\'')
-    }
+    /** Only links written out in full: other apps' text is full of things that merely look like domains. */
+    private fun webLinks(text: String): List<String> = Links.extract(text).filter { it in text }
 }

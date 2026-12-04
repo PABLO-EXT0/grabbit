@@ -1,6 +1,7 @@
 package com.grabbit.android.engine
 
 import android.content.Context
+import com.grabbit.android.core.BrowserSession
 import com.grabbit.android.core.Categories
 import com.grabbit.android.core.StorageHelper
 import com.grabbit.android.data.db.JobDao
@@ -60,7 +61,8 @@ object SegmentedDownloader {
         onProgress: suspend (downloaded: Long, total: Long, percent: Float, speedBps: Long) -> Unit
     ): File {
         // identity: transparent gzip would make Content-Length and byte offsets meaningless.
-        val headers = parseHeaders(job.headersJson).filterKeys { !it.equals("Range", true) } +
+        val headers = parseHeaders(job.headersJson)
+            .filterKeys { !it.equals("Range", true) && it != BrowserSession.HEADER } +
             ("Accept-Encoding" to "identity")
         val probe = probeUrl(httpClient, job.url, headers)
         val urlName = job.url.substringBefore('#').substringBefore('?').substringAfterLast('/')

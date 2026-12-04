@@ -6,19 +6,25 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.grabbit.android.core.ListPrefs
+import com.grabbit.android.core.Quality
+import com.grabbit.android.core.SortKey
+import com.grabbit.android.core.StatusFilter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
-private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "grabbit_settings")
+internal val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "grabbit_settings")
 
 data class GrabbitSettings(
     val segments: Int = 8,
     val maxConcurrent: Int = 3,
-    val maxHeight: Int? = null, // null = Best available
+    val maxHeight: Int? = null, // null = Best available, Quality.AUDIO = audio only
     val categorizeByType: Boolean = true,
     val clipboardAutoDetect: Boolean = true,
-    val playlistLimit: Int = 200
+    val playlistLimit: Int = 200,
+    val wifiOnly: Boolean = false
 )
 
 class SettingsRepository(private val context: Context) {
@@ -29,6 +35,13 @@ class SettingsRepository(private val context: Context) {
         val CATEGORIZE = booleanPreferencesKey("categorize")
         val CLIPBOARD_DETECT = booleanPreferencesKey("clipboard_detect")
         val PLAYLIST_LIMIT = intPreferencesKey("playlist_limit")
+        val WIFI_ONLY = booleanPreferencesKey("wifi_only")
+        val LIST_STATUS = stringPreferencesKey("list_status")
+        val LIST_TYPE = stringPreferencesKey("list_type")
+        val LIST_SITE = stringPreferencesKey("list_site")
+        val LIST_SORT = stringPreferencesKey("list_sort")
+        val LIST_ASCENDING = booleanPreferencesKey("list_ascending")
+        val LIST_ACTIVE_FIRST = booleanPreferencesKey("list_active_first")
     }
 
     val settings: Flow<GrabbitSettings> = context.dataStore.data.map { prefs ->
@@ -36,11 +49,42 @@ class SettingsRepository(private val context: Context) {
         GrabbitSettings(
             segments = prefs[Keys.SEGMENTS] ?: 8,
             maxConcurrent = prefs[Keys.MAX_CONCURRENT] ?: 3,
-            maxHeight = if (h <= 0) null else h,
+            maxHeight = when {
+                h == AUDIO_STORED -> Quality.AUDIO
+                h <= 0 -> null
+                else -> h
+            },
             categorizeByType = prefs[Keys.CATEGORIZE] ?: true,
             clipboardAutoDetect = prefs[Keys.CLIPBOARD_DETECT] ?: true,
-            playlistLimit = prefs[Keys.PLAYLIST_LIMIT] ?: 200
+            playlistLimit = prefs[Keys.PLAYLIST_LIMIT] ?: 200,
+            wifiOnly = prefs[Keys.WIFI_ONLY] ?: false
         )
+    }
+
+    val listPrefs: Flow<ListPrefs> = context.dataStore.data.map { prefs ->
+        ListPrefs(
+            status = StatusFilter.entries.firstOrNull { it.name == prefs[Keys.LIST_STATUS] } ?: StatusFilter.ALL,
+            type = prefs[Keys.LIST_TYPE],
+            site = prefs[Keys.LIST_SITE],
+            sort = SortKey.entries.firstOrNull { it.name == prefs[Keys.LIST_SORT] } ?: SortKey.DATE,
+            ascending = prefs[Keys.LIST_ASCENDING] ?: false,
+            activeFirst = prefs[Keys.LIST_ACTIVE_FIRST] ?: true
+        )
+    }
+
+    suspend fun setListPrefs(value: ListPrefs) {
+        context.dataStore.edit {
+            it[Keys.LIST_STATUS] = value.status.name
+            if (value.type == null) it.remove(Keys.LIST_TYPE) else it[Keys.LIST_TYPE] = value.type
+            if (value.site == null) it.remove(Keys.LIST_SITE) else it[Keys.LIST_SITE] = value.site
+            it[Keys.LIST_SORT] = value.sort.name
+            it[Keys.LIST_ASCENDING] = value.ascending
+            it[Keys.LIST_ACTIVE_FIRST] = value.activeFirst
+        }
+    }
+
+    suspend fun setWifiOnly(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.WIFI_ONLY] = enabled }
     }
 
     suspend fun setSegments(value: Int) {
@@ -52,7 +96,9 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setMaxHeight(height: Int?) {
-        context.dataStore.edit { it[Keys.MAX_HEIGHT] = height ?: 0 }
+        context.dataStore.edit {
+            it[Keys.MAX_HEIGHT] = if (height == Quality.AUDIO) AUDIO_STORED else height ?: 0
+        }
     }
 
     suspend fun setCategorizeByType(enabled: Boolean) {
@@ -65,5 +111,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setPlaylistLimit(limit: Int) {
         context.dataStore.edit { it[Keys.PLAYLIST_LIMIT] = limit }
+    }
+
+    private companion object {
+        // 0 was already taken: it is how "best available" is stored.
+        const val AUDIO_STORED = -2
     }
 }

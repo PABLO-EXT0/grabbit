@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.grabbit.android.core.Quality
 import com.grabbit.android.ui.PlaylistUiState
 import com.grabbit.android.ui.theme.GrabbitColors
 
@@ -59,14 +60,14 @@ fun PlaylistDialog(
     onFetch: (url: String, limit: Int) -> Unit,
     onToggleEntry: (String) -> Unit,
     onSelectAll: (Boolean, List<String>) -> Unit,
-    onDownloadSelected: (numbered: Boolean, maxHeight: Int?) -> Unit,
+    onDownloadSelected: (numbered: Boolean, quality: Int) -> Unit,
     onDismiss: () -> Unit
 ) {
     var urlInput by remember { mutableStateOf(initialUrl) }
     var limit by remember { mutableIntStateOf(defaultLimit) }
     var filterQuery by remember { mutableStateOf("") }
     var numbered by remember { mutableStateOf(true) }
-    var selectedMaxHeight by remember { mutableStateOf(defaultMaxHeight) }
+    var quality by remember { mutableIntStateOf(defaultMaxHeight ?: Quality.BEST) }
 
     LaunchedEffect(initialUrl) {
         if (initialUrl.isNotBlank() && state.result == null && !state.isLoading && state.error == null) {
@@ -136,7 +137,7 @@ fun PlaylistDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     LimitSelector(limit = limit, onSelect = { limit = it })
-                    QualitySelector(maxHeight = selectedMaxHeight, onSelect = { selectedMaxHeight = it })
+                    QualitySelector(quality = quality, onSelect = { quality = it })
                 }
 
                 Spacer(Modifier.height(10.dp))
@@ -253,7 +254,7 @@ fun PlaylistDialog(
 
                         val selectedCount = state.selectedUrls.size
                         Button(
-                            onClick = { onDownloadSelected(numbered, selectedMaxHeight) },
+                            onClick = { onDownloadSelected(numbered, quality) },
                             enabled = selectedCount > 0,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = GrabbitColors.Accent,
@@ -283,10 +284,12 @@ fun PlaylistDialog(
     }
 }
 
+internal val PLAYLIST_LIMITS = listOf(200, 500, 1000, 5000)
+
 @Composable
 private fun LimitSelector(limit: Int, onSelect: (Int) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
-    val options = listOf(200, 500, 1000, 5000)
+    val options = PLAYLIST_LIMITS
     Box {
         OutlinedButton(onClick = { expanded = true }) {
             Text("List up to: $limit", style = MaterialTheme.typography.labelMedium)
@@ -297,29 +300,6 @@ private fun LimitSelector(limit: Int, onSelect: (Int) -> Unit) {
                     text = { Text("$opt videos") },
                     onClick = {
                         onSelect(opt)
-                        expanded = false
-                    }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun QualitySelector(maxHeight: Int?, onSelect: (Int?) -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    val options = listOf(null to "Best", 2160 to "2160p", 1080 to "1080p", 720 to "720p", 480 to "480p", 360 to "360p")
-    val label = options.firstOrNull { it.first == maxHeight }?.second ?: "Best"
-    Box {
-        OutlinedButton(onClick = { expanded = true }) {
-            Text("Quality: $label", style = MaterialTheme.typography.labelMedium)
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            options.forEach { (h, text) ->
-                DropdownMenuItem(
-                    text = { Text(text) },
-                    onClick = {
-                        onSelect(h)
                         expanded = false
                     }
                 )

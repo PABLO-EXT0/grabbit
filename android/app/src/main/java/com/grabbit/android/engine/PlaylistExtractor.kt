@@ -1,17 +1,20 @@
 package com.grabbit.android.engine
 
 import com.grabbit.android.GrabbitApp
+import com.grabbit.android.core.BrowserSession
 import com.grabbit.android.core.Categories
 import com.grabbit.android.data.model.JobKind
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
+import java.io.File
 import java.net.URI
 import java.util.Locale
 
@@ -51,14 +54,18 @@ object PlaylistExtractor {
         url: String,
         limit: Int,
         existingUrls: Set<String>,
-        httpClient: OkHttpClient
+        httpClient: OkHttpClient,
+        cookies: String? = null
     ): PlaylistResult = withContext(Dispatchers.IO) {
-        val ytResult = runCatching { GrabbitApp.instance.awaitEngine(); extractWithYtDlp(url, limit, existingUrls) }
+        val ytResult = runCatching {
+            GrabbitApp.instance.awaitEngine()
+            extractWithYtDlp(url, limit, existingUrls, BrowserSession.cookieFile(url, cookies))
+        }
         if (ytResult.isSuccess) {
             return@withContext ytResult.getOrThrow()
         }
         // Fallback to page-link scanning when yt-dlp cannot list the page
-        val fallback = extractPageLinks(url, limit, existingUrls, httpClient)
+        val fallback = extractPageLinks(url, limit, existingUrls, withCookies(httpClient, url, cookies))
         if (fallback.entries.isNotEmpty()) {
             return@withContext fallback
         }
@@ -69,16 +76,25 @@ object PlaylistExtractor {
     private fun extractWithYtDlp(
         url: String,
         limit: Int,
-        existingUrls: Set<String>
+        existingUrls: Set<String>,
+        cookieText: String?
     ): PlaylistResult {
+        val cookieFile = cookieText?.let { text ->
+            File.createTempFile("cookies_list", ".txt", GrabbitApp.instance.noBackupFilesDir).apply { writeText(text) }
+        }
         val request = YoutubeDLRequest(url).apply {
             addOption("--flat-playlist")
             addOption("--dump-single-json")
             addOption("--no-warnings")
             addOption("--playlist-end", limit.toString())
+            if (cookieFile != null) addOption("--cookies", cookieFile.absolutePath)
         }
         YtDlpEngine.addJsRuntime(request, GrabbitApp.instance.applicationInfo.nativeLibraryDir)
-        val response = YoutubeDL.getInstance().execute(request)
+        val response = try {
+            YoutubeDL.getInstance().execute(request)
+        } finally {
+            cookieFile?.delete()
+        }
         val out = response.out.trim()
         if (out.isBlank()) {
             throw IllegalStateException("yt-dlp returned empty metadata.")
@@ -138,6 +154,17 @@ object PlaylistExtractor {
             single = isSingle,
             guessed = false
         )
+    }
+
+    /** A network interceptor sees every redirect hop, so the cookies never travel to another host. */
+    internal fun withCookies(client: OkHttpClient, url: String, cookies: String?): OkHttpClient {
+        val start = url.toHttpUrlOrNull()
+        if (cookies.isNullOrBlank() || start == null) return client
+        return client.newBuilder().addNetworkInterceptor { chain ->
+            val request = chain.request()
+            val same = request.url.host == start.host && (request.url.isHttps || !start.isHttps)
+            chain.proceed(if (same) request.newBuilder().header("Cookie", cookies).build() else request)
+        }.build()
     }
 
     private fun extractPageLinks(

@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.grabbit.android.core.Quality
 import com.grabbit.android.data.prefs.GrabbitSettings
 import com.grabbit.android.ui.theme.GrabbitColors
 import kotlin.math.roundToInt
@@ -60,7 +61,9 @@ fun SettingsScreen(
     onMaxHeightChange: (Int?) -> Unit,
     onCategorizeChange: (Boolean) -> Unit,
     onClipboardDetectChange: (Boolean) -> Unit,
-    onUpdateYtDlp: () -> Unit
+    onUpdateYtDlp: () -> Unit,
+    onWifiOnlyChange: (Boolean) -> Unit,
+    onPlaylistLimitChange: (Int) -> Unit
 ) {
     Scaffold(
         containerColor = GrabbitColors.Bg,
@@ -100,20 +103,42 @@ fun SettingsScreen(
                 )
             }
 
-            SettingCard(title = "Default Max Video Quality") {
+            SettingCard(title = "Default Quality") {
+                QualitySelector(
+                    quality = settings.maxHeight ?: Quality.BEST,
+                    onSelect = { onMaxHeightChange(it.takeIf { chosen -> chosen != Quality.BEST }) }
+                )
+            }
+
+            SettingCard(title = "Network") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Wi-Fi only", color = GrabbitColors.Text)
+                        Text(
+                            "Downloads wait while the connection is metered",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GrabbitColors.Muted
+                        )
+                    }
+                    Switch(checked = settings.wifiOnly, onCheckedChange = onWifiOnlyChange)
+                }
+            }
+
+            SettingCard(title = "Playlist List Size") {
                 var expanded by remember { mutableStateOf(false) }
-                val options = listOf(null to "Best available", 2160 to "2160p (4K)", 1080 to "1080p", 720 to "720p", 480 to "480p")
-                val currentLabel = options.firstOrNull { it.first == settings.maxHeight }?.second ?: "Best available"
                 Box {
                     OutlinedButton(onClick = { expanded = true }) {
-                        Text(currentLabel)
+                        Text("List up to ${settings.playlistLimit} videos")
                     }
                     DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                        options.forEach { (h, label) ->
+                        PLAYLIST_LIMITS.forEach { limit ->
                             DropdownMenuItem(
-                                text = { Text(label) },
+                                text = { Text("$limit") },
                                 onClick = {
-                                    onMaxHeightChange(h)
+                                    onPlaylistLimitChange(limit)
                                     expanded = false
                                 }
                             )

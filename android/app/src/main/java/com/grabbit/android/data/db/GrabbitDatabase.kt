@@ -50,7 +50,8 @@ interface JobDao {
 
     @Query(
         "UPDATE jobs SET downloadedBytes = :downloaded, totalBytes = :total, " +
-            "progressPercent = :progress, speedBytesPerSec = :speed WHERE id = :id"
+            // A report that arrives after a pause or the finish must not overwrite what is stored.
+        "progressPercent = :progress, speedBytesPerSec = :speed WHERE id = :id AND status = 'RUNNING'"
     )
     suspend fun updateProgress(
         id: Long,

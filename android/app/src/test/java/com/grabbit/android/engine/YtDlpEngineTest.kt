@@ -1,7 +1,11 @@
 package com.grabbit.android.engine
 
+import com.grabbit.android.core.BrowserSession
 import com.grabbit.android.core.Categories
+import com.grabbit.android.core.Quality
 import com.grabbit.android.data.model.DownloadJob
+import com.grabbit.android.data.model.JobKind
+import com.grabbit.android.service.DownloadManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -45,5 +49,26 @@ class YtDlpEngineTest {
         val request = com.yausername.youtubedl_android.YoutubeDLRequest("http://127.0.0.1/v")
         YtDlpEngine.addJsRuntime(request, "/lib")
         assertTrue(request.buildCommand().containsAll(listOf("--js-runtimes", "quickjs:/lib/libqjs.so")))
+    }
+
+    @Test fun audioOnlyExtractsAndSkipsTheVideoChoices() {
+        val job = job("https://example.test/a", "a").copy(maxHeight = Quality.AUDIO)
+        val command = YtDlpEngine.buildRequest(job, File("/w")).buildCommand()
+        assertTrue(command.containsAll(listOf("-x", "--audio-format", "m4a", "bestaudio/best")))
+        assertTrue("-S" !in command && "--merge-output-format" !in command)
+    }
+
+    @Test fun theBrowserSessionMarkerIsNeverSent() {
+        val job = job("https://example.test/a", "a").copy(headersJson = """{"${BrowserSession.HEADER}":"1"}""")
+        val command = YtDlpEngine.buildRequest(job, File("/w"), File("/c/cookies.txt")).buildCommand()
+        assertTrue(command.none { BrowserSession.HEADER in it })
+        assertTrue(command.containsAll(listOf("--cookies", "/c/cookies.txt")))
+    }
+
+    @Test fun audioFromAPlainVideoFileGoesThroughYtDlp() {
+        val url = "https://example.test/clip.mp4?x=1"
+        assertEquals(JobKind.STREAM, DownloadManager.kindFor(url, JobKind.FILE, Quality.AUDIO))
+        assertEquals(JobKind.FILE, DownloadManager.kindFor(url, JobKind.FILE, null))
+        assertEquals(JobKind.FILE, DownloadManager.kindFor("https://example.test/a.mp3", JobKind.FILE, Quality.AUDIO))
     }
 }

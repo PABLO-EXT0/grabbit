@@ -1,6 +1,12 @@
 package com.grabbit.android.service
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import com.grabbit.android.core.Categories
+import com.grabbit.android.core.Progress
+import com.grabbit.android.core.Quality
 import com.grabbit.android.data.db.JobDao
 import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.model.JobKind
@@ -15,8 +21,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
@@ -37,6 +47,29 @@ class DownloadManager(
     private val siteGate = SpacedGate(SITE_GAP_MS)
     private var lastNotificationMs = 0L
 
+    private val connectivity by lazy { context.getSystemService(ConnectivityManager::class.java) }
+    private val _heldForWifi = MutableStateFlow(false)
+
+    /** True while queued downloads wait because only Wi-Fi is allowed and the network is metered. */
+    val heldForWifi: StateFlow<Boolean> = _heldForWifi.asStateFlow()
+
+    /** Holds or releases the queue when the network turns metered or back. */
+    // shortcut: noticed only while the app process lives; use WorkManager if held downloads must start unattended.
+    fun watchNetwork() {
+        val manager = connectivity ?: return
+        var metered = manager.isActiveNetworkMetered
+        fun check() {
+            val now = manager.isActiveNetworkMetered
+            if (now == metered) return
+            metered = now
+            scope.launch { if (settingsRepository.settings.first().wifiOnly) pumpQueue() }
+        }
+        manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = check()
+            override fun onLost(network: Network) = check()
+        })
+    }
+
     suspend fun enqueue(
         url: String,
         title: String = "",
@@ -47,7 +80,8 @@ class DownloadManager(
         pageUrl: String? = null
     ): Long {
         val settings = settingsRepository.settings.first()
-        val resolvedKind = kind ?: inferKind(url)
+        val quality = Quality.resolve(maxHeight, settings.maxHeight)
+        val resolvedKind = kindFor(url, kind ?: inferKind(url), quality)
         val resolvedTitle = title.ifBlank { inferTitleFromUrl(url) }
         val job = DownloadJob(
             url = url.trim(),
@@ -57,7 +91,7 @@ class DownloadManager(
             kind = resolvedKind,
             status = JobStatus.QUEUED,
             segments = settings.segments,
-            maxHeight = maxHeight ?: settings.maxHeight,
+            maxHeight = quality,
             pageUrl = pageUrl,
             categorize = settings.categorizeByType
         )
@@ -69,15 +103,16 @@ class DownloadManager(
     suspend fun enqueueBatch(items: List<BatchItem>, destSubFolder: String) {
         val settings = settingsRepository.settings.first()
         for (item in items) {
+            val quality = Quality.resolve(item.maxHeight, settings.maxHeight)
             val job = DownloadJob(
                 url = item.url.trim(),
                 title = item.title,
                 headersJson = item.headersJson,
                 destDir = destSubFolder,
-                kind = item.kind,
+                kind = kindFor(item.url, item.kind, quality),
                 status = JobStatus.QUEUED,
                 segments = settings.segments,
-                maxHeight = item.maxHeight ?: settings.maxHeight,
+                maxHeight = quality,
                 pageUrl = item.pageUrl,
                 categorize = settings.categorizeByType
             )
@@ -130,18 +165,28 @@ class DownloadManager(
         }
     }
 
-    fun remove(jobId: Long) {
+    fun removeAll(jobIds: List<Long>) {
         scope.launch {
-            activeTasks.remove(jobId)?.cancel()
-            YtDlpEngine.cancel(jobId)
-            dao.deleteById(jobId)
+            for (jobId in jobIds) {
+                activeTasks.remove(jobId)?.cancel()
+                YtDlpEngine.cancel(jobId)
+                dao.deleteById(jobId)
+            }
             pumpQueue()
         }
     }
 
-    fun clearCompleted() {
+    /** Queues the same link again, with the same choices, as a new entry. */
+    fun redownload(job: DownloadJob) {
         scope.launch {
-            dao.clearCompleted()
+            dao.insert(
+                job.copy(
+                    id = 0, status = JobStatus.QUEUED, filePath = null, error = null,
+                    totalBytes = -1, downloadedBytes = 0, progressPercent = 0f, speedBytesPerSec = 0,
+                    createdAt = System.currentTimeMillis()
+                )
+            )
+            pumpQueue()
         }
     }
 
@@ -149,8 +194,18 @@ class DownloadManager(
         scope.launch {
             queueMutex.withLock {
                 val settings = settingsRepository.settings.first()
+                val held = settings.wifiOnly && connectivity?.isActiveNetworkMetered == true
+                if (held) {
+                    for (id in activeTasks.keys.toList()) {
+                        val task = activeTasks.remove(id) ?: continue
+                        task.cancel()
+                        YtDlpEngine.cancel(id)
+                        dao.updateStatus(id, JobStatus.QUEUED, null)
+                    }
+                }
                 val pending = dao.getPendingJobs()
-                val availableSlots = (settings.maxConcurrent - activeTasks.size).coerceAtLeast(0)
+                _heldForWifi.value = held && pending.isNotEmpty()
+                val availableSlots = if (held) 0 else (settings.maxConcurrent - activeTasks.size).coerceAtLeast(0)
 
                 val toStart = pickStarts(pending, activeTasks.keys.toSet(), availableSlots)
 
@@ -200,12 +255,20 @@ class DownloadManager(
                 JobKind.STREAM, JobKind.YTDLP -> {
                     awaitEngine()
                     if (job.kind == JobKind.YTDLP) siteGate.pass()
+                    var lastWriteMs = 0L
                     val (path, size) = YtDlpEngine.download(
                         context = context,
                         job = job,
-                        onProgress = { percent, _, _ ->
-                            scope.launch {
-                                dao.updateProgress(job.id, job.downloadedBytes, job.totalBytes, percent, 0L)
+                        onProgress = { percent, _, line ->
+                            val report = Progress.parse(line)
+                            val now = System.currentTimeMillis()
+                            if (report.totalBytes != null && now - lastWriteMs >= 500L) {
+                                lastWriteMs = now
+                                // Written on yt-dlp's own thread, so reports stay in order.
+                                val done = (report.totalBytes * (percent / 100.0)).toLong()
+                                runBlocking {
+                                    dao.updateProgress(job.id, done, report.totalBytes, percent, report.speed ?: 0L)
+                                }
                             }
                             maybeNotify(job.title, percent.toInt())
                         }
@@ -220,12 +283,15 @@ class DownloadManager(
             val size = (dao.getById(job.id)?.totalBytes ?: job.totalBytes).coerceAtLeast(1L)
             dao.updateProgress(job.id, size, size, 100f, 0L)
             dao.updateStatus(job.id, JobStatus.DONE, null)
+            runCatching { Alerts.finished(context, job.id, finalName.ifBlank { job.title }, exportedPath) }
         } catch (_: CancellationException) {
             // Pause or cancel already updated status
         } catch (e: Throwable) {
             // Pause/cancel kills yt-dlp, which throws its own exception: that is not a failure.
             currentCoroutineContext().ensureActive()
-            dao.updateStatus(job.id, JobStatus.FAILED, YtDlpEngine.errorMessage(e.message))
+            val reason = YtDlpEngine.errorMessage(e.message)
+            dao.updateStatus(job.id, JobStatus.FAILED, reason)
+            runCatching { Alerts.failed(context, job.id, job.title, reason) }
         } finally {
             // A resumed job may already have a newer task under this id; only remove our own.
             currentCoroutineContext()[Job]?.let { activeTasks.remove(job.id, it) }
@@ -270,6 +336,13 @@ class DownloadManager(
             "flac", "wav", "zip", "rar", "7z", "tar", "gz", "iso", "pdf", "epub", "apk"
         )
         private val STREAM_EXTS = setOf("m3u8", "mpd")
+
+        /** A plain video file wanted as audio only has to go through yt-dlp, which can extract it. */
+        internal fun kindFor(url: String, kind: JobKind, quality: Int?): JobKind {
+            val name = url.substringBefore('?').substringBefore('#').substringAfterLast('/')
+            val video = Categories.categoryForFile(name) == "Video"
+            return if (quality == Quality.AUDIO && kind == JobKind.FILE && video) JobKind.STREAM else kind
+        }
 
         fun inferKind(url: String): JobKind {
             val path = url.substringBefore('?').substringBefore('#').lowercase()

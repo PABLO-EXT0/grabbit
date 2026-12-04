@@ -3,7 +3,17 @@ package com.grabbit.android.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import android.widget.Toast
 import com.grabbit.android.GrabbitApp
+import android.webkit.CookieManager
+import com.grabbit.android.core.BrowserSession
+import com.grabbit.android.core.Files
+import com.grabbit.android.core.Page
+import com.grabbit.android.data.prefs.BrowserRepository
+import com.grabbit.android.data.prefs.BrowserState
+import kotlinx.coroutines.flow.first
+import com.grabbit.android.core.ListPrefs
+import com.grabbit.android.data.model.JobStatus
 import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.core.SniffFilter
 import com.grabbit.android.data.model.JobKind
@@ -11,6 +21,7 @@ import com.grabbit.android.data.prefs.GrabbitSettings
 import com.grabbit.android.engine.PlaylistExtractor
 import com.grabbit.android.engine.PlaylistResult
 import com.grabbit.android.service.BatchItem
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -18,6 +29,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.Locale
 
@@ -34,7 +46,8 @@ data class PlaylistUiState(
     val isLoading: Boolean = false,
     val result: PlaylistResult? = null,
     val selectedUrls: Set<String> = emptySet(),
-    val error: String? = null
+    val error: String? = null,
+    val fromBrowser: Boolean = false
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -47,6 +60,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val settings: StateFlow<GrabbitSettings> = settingsRepo.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), GrabbitSettings())
+
+    val listPrefs: StateFlow<ListPrefs> = settingsRepo.listPrefs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ListPrefs())
+
+    fun setListPrefs(value: ListPrefs) = viewModelScope.launch { settingsRepo.setListPrefs(value) }
+
+    val heldForWifi: StateFlow<Boolean> = app.downloadManager.heldForWifi
+
+    fun updateWifiOnly(enabled: Boolean) = viewModelScope.launch {
+        settingsRepo.setWifiOnly(enabled)
+        downloadManager.pumpQueue()
+    }
 
     val ytDlpReady: StateFlow<Boolean> = app.ytDlpReady
     val ytDlpInitError: StateFlow<String?> = app.ytDlpInitError
@@ -70,13 +95,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _browserTitle = MutableStateFlow("")
     val browserTitle: StateFlow<String> = _browserTitle.asStateFlow()
 
+    private val browserRepo = BrowserRepository(application)
+    val browser: StateFlow<BrowserState> = browserRepo.state
+        .stateIn(viewModelScope, SharingStarted.Eagerly, BrowserState())
+
+    init {
+        viewModelScope.launch {
+            val start = browserRepo.state.first().startPage ?: return@launch
+            if (_browserUrl.value == DEFAULT_BROWSER_URL) _browserUrl.value = start
+        }
+    }
+
+    fun recordVisit(url: String, title: String) = viewModelScope.launch { browserRepo.visit(Page(url, title)) }
+    fun toggleBookmark(page: Page) = viewModelScope.launch { browserRepo.toggleBookmark(page) }
+    fun clearHistory() = viewModelScope.launch { browserRepo.clearHistory() }
+
+    fun setStartPage(url: String) {
+        if (!url.startsWith("http")) return toast("Open a web page first.")
+        viewModelScope.launch {
+            browserRepo.setStartPage(url)
+            toast("Start page set")
+        }
+    }
+
+    /** Marks a download started in the Browser, when the in-app browser holds cookies for it. */
+    private fun sessionHeaders(url: String): String {
+        val cookies = browserCookies(url)
+        return if (cookies.isNullOrBlank()) "{}" else JSONObject().put(BrowserSession.HEADER, "1").toString()
+    }
+
+    private fun browserCookies(url: String): String? =
+        runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+
+    fun downloadBrowserPage(url: String, title: String) =
+        enqueueSingle(url = url, title = title, headersJson = sessionHeaders(url))
+
     fun updateBrowserPage(url: String, title: String? = null) {
         if (url.isNotBlank()) _browserUrl.value = url
         if (!title.isNullOrBlank()) _browserTitle.value = title
     }
 
     fun resetBrowserUrl() {
-        _browserUrl.value = DEFAULT_BROWSER_URL
+        _browserUrl.value = browser.value.startPage ?: DEFAULT_BROWSER_URL
         _browserTitle.value = ""
     }
 
@@ -92,6 +152,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lastPromptedClipboardUrl = url
             _clipboardBannerUrl.value = url
         }
+    }
+
+    /** A link copied from inside the app is not one to offer back. */
+    fun onLinkCopied(url: String) {
+        lastPromptedClipboardUrl = url
     }
 
     fun dismissClipboardBanner() {
@@ -118,7 +183,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun fetchPlaylist(url: String, limit: Int) {
+    /** Quality is a height, Quality.BEST or Quality.AUDIO; null uses the default setting. */
+    fun addLinks(urls: List<String>, quality: Int?) {
+        viewModelScope.launch {
+            for (url in urls) downloadManager.enqueue(url = url, maxHeight = quality)
+        }
+    }
+
+    fun redownload(job: DownloadJob) {
+        downloadManager.redownload(job)
+        toast("Queued again")
+    }
+
+    fun openFile(job: DownloadJob) = fileAction(job) { Files.open(app, it) }
+
+    fun shareFiles(jobs: List<DownloadJob>) {
+        val paths = jobs.mapNotNull { it.savedPath() }
+        if (paths.isEmpty()) return toast("Only finished downloads can be shared.")
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { Files.share(app, paths) }?.let(::toast)
+        }
+    }
+
+    fun renameFile(job: DownloadJob, newName: String) {
+        val path = job.savedPath() ?: return
+        viewModelScope.launch {
+            val renamed = withContext(Dispatchers.IO) { Files.rename(app, path, newName) }
+            if (renamed == null) return@launch toast("Could not rename the file. It may have been moved or deleted.")
+            app.database.jobDao().updateFileInfo(job.id, renamed, renamed.substringAfterLast('/'))
+        }
+    }
+
+    /** Removes the entries; with deleteFiles, an entry whose file cannot be deleted stays listed. */
+    fun deleteJobs(jobs: List<DownloadJob>, deleteFiles: Boolean) {
+        viewModelScope.launch {
+            val kept = if (!deleteFiles) emptyList() else withContext(Dispatchers.IO) {
+                jobs.filter { job -> job.savedPath()?.let { !Files.delete(app, it) } == true }
+            }
+            downloadManager.removeAll((jobs - kept.toSet()).map { it.id })
+            if (kept.isNotEmpty()) toast("${kept.size} file(s) could not be deleted and stay in the list.")
+        }
+    }
+
+    private fun fileAction(job: DownloadJob, action: (String) -> String?) {
+        val path = job.savedPath() ?: return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { action(path) }?.let(::toast)
+        }
+    }
+
+    private fun DownloadJob.savedPath(): String? = filePath?.takeIf { status == JobStatus.DONE && it.isNotBlank() }
+
+    private fun toast(message: String) {
+        Toast.makeText(app, message, Toast.LENGTH_LONG).show()
+    }
+
+    fun fetchPlaylist(url: String, limit: Int, fromBrowser: Boolean) {
         viewModelScope.launch {
             _playlistState.value = PlaylistUiState(isLoading = true)
             try {
@@ -127,7 +247,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     url = url.trim(),
                     limit = limit,
                     existingUrls = existing,
-                    httpClient = app.httpClient
+                    httpClient = app.httpClient,
+                    cookies = if (fromBrowser) browserCookies(url.trim()) else null
                 )
                 val defaultSelected = res.entries
                     .filter { !it.alreadyDownloaded }
@@ -136,7 +257,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _playlistState.value = PlaylistUiState(
                     isLoading = false,
                     result = res,
-                    selectedUrls = defaultSelected
+                    selectedUrls = defaultSelected,
+                    fromBrowser = fromBrowser
                 )
             } catch (e: Throwable) {
                 _playlistState.value = PlaylistUiState(
@@ -170,6 +292,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun downloadSelectedPlaylist(numbered: Boolean, maxHeight: Int?) {
         val result = _playlistState.value.result ?: return
         val selected = _playlistState.value.selectedUrls
+        val fromBrowser = _playlistState.value.fromBrowser
         val chosen = result.entries.filter { it.url in selected }
         if (chosen.isEmpty()) return
 
@@ -184,6 +307,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 url = entry.url,
                 title = prefix + entry.title,
                 kind = entry.kind,
+                headersJson = if (fromBrowser) sessionHeaders(entry.url) else "{}",
                 maxHeight = maxHeight
             )
         }
@@ -240,8 +364,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun pauseAll() = downloadManager.pauseAll()
     fun resumeAll() = downloadManager.resumeAll()
     fun cancelJob(id: Long) = downloadManager.cancel(id)
-    fun removeJob(id: Long) = downloadManager.remove(id)
-    fun clearCompleted() = downloadManager.clearCompleted()
 
     fun updateSegments(v: Int) = viewModelScope.launch { settingsRepo.setSegments(v) }
     fun updateMaxConcurrent(v: Int) = viewModelScope.launch { settingsRepo.setMaxConcurrent(v) }

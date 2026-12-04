@@ -14,6 +14,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -86,6 +87,8 @@ class GrabbitApp : Application() {
             awaitEngine = ::awaitEngine
         )
 
+        downloadManager.watchNetwork()
+
         appScope.launch {
             database.jobDao().pauseAllRunningOnStartup()
             initYoutubeDl()
@@ -94,6 +97,8 @@ class GrabbitApp : Application() {
                 updateYoutubeDl().onFailure { android.util.Log.w("GrabbitApp", "yt-dlp update skipped", it) }
             }
             engine.complete(Unit)
+            // Downloads that were waiting for Wi-Fi when the app last closed are still queued.
+            if (settingsRepository.settings.first().wifiOnly) downloadManager.pumpQueue()
         }
     }
 

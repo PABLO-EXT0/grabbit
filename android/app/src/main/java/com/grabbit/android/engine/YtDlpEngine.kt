@@ -1,7 +1,10 @@
 package com.grabbit.android.engine
 
 import android.content.Context
+import android.webkit.CookieManager
+import com.grabbit.android.core.BrowserSession
 import com.grabbit.android.core.Categories
+import com.grabbit.android.core.Quality
 import com.grabbit.android.core.StorageHelper
 import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.service.DownloadManager
@@ -23,11 +26,19 @@ object YtDlpEngine {
         val workDir = File(StorageHelper.stagingDir(context), "job_${job.id}")
         if (!workDir.exists()) workDir.mkdirs()
 
-        val request = buildRequest(job, workDir)
-        addJsRuntime(request, context.applicationInfo.nativeLibraryDir)
+        // Outside workDir, so it can never be taken for the download; removed whatever happens.
+        val cookieFile = browserCookies(job)?.let { text ->
+            File(context.noBackupFilesDir, "cookies_${job.id}.txt").apply { writeText(text) }
+        }
+        try {
+            val request = buildRequest(job, workDir, cookieFile)
+            addJsRuntime(request, context.applicationInfo.nativeLibraryDir)
 
-        YoutubeDL.getInstance().execute(request, processId(job.id)) { progress, eta, line ->
-            onProgress(progress.coerceIn(0f, 100f), eta, line)
+            YoutubeDL.getInstance().execute(request, processId(job.id)) { progress, eta, line ->
+                onProgress(progress.coerceIn(0f, 100f), eta, line)
+            }
+        } finally {
+            cookieFile?.delete()
         }
 
         val downloadedFile = workDir.listFiles()
@@ -62,7 +73,14 @@ object YtDlpEngine {
         request.addOption("--js-runtimes", "quickjs:$nativeLibDir/libqjs.so")
     }
 
-    internal fun buildRequest(job: DownloadJob, workDir: File): YoutubeDLRequest {
+    /** The cookies the in-app browser holds for this link now, if the download was started there. */
+    private fun browserCookies(job: DownloadJob): String? {
+        if (BrowserSession.HEADER !in parseHeaders(job.headersJson)) return null
+        val header = runCatching { CookieManager.getInstance().getCookie(job.url) }.getOrNull()
+        return BrowserSession.cookieFile(job.url, header)
+    }
+
+    internal fun buildRequest(job: DownloadJob, workDir: File, cookieFile: File? = null): YoutubeDLRequest {
         return YoutubeDLRequest(job.url).apply {
             addOption("--no-playlist")
             addOption("--no-mtime")
@@ -73,22 +91,29 @@ object YtDlpEngine {
             // Otherwise a refused fragment is skipped, leaving a holed video or "Unable to open fragment 0".
             addOption("--abort-on-unavailable-fragments")
 
-            val formatSpec = when (val h = job.maxHeight) {
-                null -> "bestvideo+bestaudio/best"
-                else -> "bestvideo[height<=$h]+bestaudio/best[height<=$h]/best"
+            if (job.maxHeight == Quality.AUDIO) {
+                addOption("-f", "bestaudio/best")
+                addOption("-x")
+                addOption("--audio-format", "m4a")
+            } else {
+                val formatSpec = when (val h = job.maxHeight) {
+                    null -> "bestvideo+bestaudio/best"
+                    else -> "bestvideo[height<=$h]+bestaudio/best[height<=$h]/best"
+                }
+                addOption("-f", formatSpec)
+                // yt-dlp's own "mp4" sort order: H.264 and AAC first, since many players reject VP9/AV1/Opus.
+                // shortcut: sites with H.264 only up to 1080p stop there; make it a setting if 4K is wanted.
+                addOption("-S", "vcodec:h264,lang,quality,res,fps,hdr:12,acodec:aac")
+                addOption("--merge-output-format", "mp4")
             }
-            addOption("-f", formatSpec)
-            // yt-dlp's own "mp4" sort order: H.264 and AAC first, since many players reject VP9/AV1/Opus.
-            // shortcut: sites with H.264 only up to 1080p stop there; make it a setting if 4K is wanted.
-            addOption("-S", "vcodec:h264,lang,quality,res,fps,hdr:12,acodec:aac")
-            addOption("--merge-output-format", "mp4")
 
             // Parallel HLS/DASH fragments using yt-dlp's native downloader
             val fragments = job.segments.coerceIn(2, 8)
             addOption("--concurrent-fragments", fragments.toString())
 
             // Pass any sniffed headers (cookies, User-Agent, Referer)
-            val headers = parseHeaders(job.headersJson)
+            cookieFile?.let { addOption("--cookies", it.absolutePath) }
+            val headers = parseHeaders(job.headersJson) - BrowserSession.HEADER
             headers["User-Agent"]?.let { addOption("--user-agent", it) }
             headers["Referer"]?.let { addOption("--referer", it) }
             headers["Cookie"]?.let { addOption("--add-header", "Cookie:$it") }

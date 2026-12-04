@@ -12,6 +12,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,16 +33,22 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,6 +77,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.grabbit.android.core.Page
+import com.grabbit.android.data.prefs.BrowserState
+import com.grabbit.android.ui.MainViewModel
 import com.grabbit.android.ui.SniffedMedia
 import com.grabbit.android.ui.theme.GrabbitColors
 
@@ -90,18 +100,29 @@ fun BrowserSnifferScreen(
     onDownloadCurrentPage: (url: String, title: String) -> Unit,
     onGetPlaylistFromPage: (url: String) -> Unit,
     onClearSniffed: () -> Unit,
-    onNukeSession: () -> Unit
+    onNukeSession: () -> Unit,
+    browser: BrowserState,
+    onVisit: (url: String, title: String) -> Unit,
+    onToggleBookmark: (Page) -> Unit,
+    onSetStartPage: (url: String) -> Unit,
+    onClearHistory: () -> Unit
 ) {
     var addressInput by remember(currentUrl) { mutableStateOf(currentUrl) }
     var loadProgress by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var popupWebView by remember { mutableStateOf<WebView?>(null) }
     var showSniffedSheet by remember { mutableStateOf(false) }
+    var showMenu by remember { mutableStateOf(false) }
+    var showBookmarks by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
+    val bookmarked = browser.bookmarks.any { it.url == currentUrl }
     val keyboard = LocalSoftwareKeyboardController.current
     val context = LocalContext.current
     // The WebView factory runs once; without these its callbacks keep the first page's URL and title.
     val pageUrl by rememberUpdatedState(currentUrl)
     val pageTitle by rememberUpdatedState(currentTitle)
+    val visit by rememberUpdatedState(onVisit)
 
     fun navigateTo(raw: String) {
         val trimmed = raw.trim()
@@ -128,9 +149,10 @@ fun BrowserSnifferScreen(
         popupWebView?.destroy()
         popupWebView = null
         onClearSniffed()
+        onClearHistory()
         onNukeSession()
         webViewRef?.loadUrl("about:blank")
-        Toast.makeText(context, "History, cookies & site data nuked", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "Browser data cleared", Toast.LENGTH_SHORT).show()
     }
 
     Scaffold(
@@ -155,27 +177,34 @@ fun BrowserSnifferScreen(
                     IconButton(onClick = { webViewRef?.reload() }) {
                         Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = GrabbitColors.Text)
                     }
-                    IconButton(onClick = { nukeBrowserData() }) {
+                    IconButton(onClick = { onToggleBookmark(Page(currentUrl, currentTitle)) }) {
                         Icon(
-                            Icons.Default.DeleteForever,
-                            contentDescription = "Nuke history and cookies",
-                            tint = GrabbitColors.Danger
+                            if (bookmarked) Icons.Default.Star else Icons.Default.StarBorder,
+                            contentDescription = if (bookmarked) "Remove bookmark" else "Bookmark this page",
+                            tint = if (bookmarked) GrabbitColors.Accent else GrabbitColors.Text
                         )
                     }
-                    IconButton(onClick = { onGetPlaylistFromPage(currentUrl) }) {
-                        Icon(Icons.Default.PlaylistPlay, contentDescription = "Playlist from page", tint = GrabbitColors.Accent)
-                    }
-                    IconButton(onClick = { showSniffedSheet = true }) {
-                        BadgedBox(
-                            badge = {
-                                if (sniffedMedia.isNotEmpty()) {
-                                    Badge(containerColor = GrabbitColors.Accent) {
-                                        Text("${sniffedMedia.size}", color = GrabbitColors.AccentText)
+                    Box {
+                        IconButton(onClick = { showMenu = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "Browser menu", tint = GrabbitColors.Text)
+                        }
+                        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                            listOf<Pair<String, () -> Unit>>(
+                                "Home" to { navigateTo(browser.startPage ?: MainViewModel.DEFAULT_BROWSER_URL) },
+                                "Set as start page" to { onSetStartPage(currentUrl) },
+                                "Bookmarks" to { showBookmarks = true },
+                                "History" to { showHistory = true },
+                                "Playlist from this page" to { onGetPlaylistFromPage(currentUrl) },
+                                "Clear browser data…" to { confirmClear = true }
+                            ).forEach { (label, action) ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    onClick = {
+                                        showMenu = false
+                                        action()
                                     }
-                                }
+                                )
                             }
-                        ) {
-                            Icon(Icons.Default.Download, contentDescription = "Sniffed media", tint = GrabbitColors.Text)
                         }
                     }
                 }
@@ -213,7 +242,10 @@ fun BrowserSnifferScreen(
                             }
 
                             override fun onReceivedTitle(view: WebView?, title: String?) {
-                                if (!title.isNullOrBlank()) onPageChanged(view?.url ?: pageUrl, title)
+                                val url = view?.url ?: pageUrl
+                                if (title.isNullOrBlank() || url == "about:blank") return
+                                onPageChanged(url, title)
+                                visit(url, title)
                             }
 
                             override fun onCreateWindow(
@@ -273,6 +305,14 @@ fun BrowserSnifferScreen(
                                 }
                             }
 
+                            // Also fires for in-page navigation, which never "starts" a page.
+                            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                                if (url.isNullOrBlank() || url == "about:blank") return
+                                onPageChanged(url, null)
+                                addressInput = url
+                                visit(url, "")
+                            }
+
                             override fun shouldInterceptRequest(
                                 view: WebView?,
                                 request: WebResourceRequest?
@@ -294,7 +334,65 @@ fun BrowserSnifferScreen(
                     }
                 }
             )
+            FloatingActionButton(
+                onClick = { showSniffedSheet = true },
+                containerColor = GrabbitColors.Accent,
+                contentColor = GrabbitColors.AccentText,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp)
+            ) {
+                BadgedBox(
+                    badge = {
+                        if (sniffedMedia.isNotEmpty()) {
+                            Badge(containerColor = GrabbitColors.Surface) {
+                                Text("${sniffedMedia.size}", color = GrabbitColors.Text)
+                            }
+                        }
+                    }
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = "Detected media")
+                }
+            }
         }
+    }
+
+    if (showBookmarks) {
+        PageListSheet(
+            title = "Bookmarks",
+            pages = browser.bookmarks,
+            emptyText = "Tap the star to keep a page here.",
+            onOpen = { navigateTo(it.url) },
+            onRemove = onToggleBookmark,
+            onDismiss = { showBookmarks = false }
+        )
+    }
+
+    if (showHistory) {
+        PageListSheet(
+            title = "History",
+            pages = browser.history,
+            emptyText = "Pages you visit show up here.",
+            onOpen = { navigateTo(it.url) },
+            onRemove = null,
+            onDismiss = { showHistory = false }
+        )
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            containerColor = GrabbitColors.Surface,
+            title = { Text("Clear browser data?") },
+            text = { Text("Removes history, cookies and site data, so you are signed out of sites. Bookmarks and downloads stay.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    nukeBrowserData()
+                }) { Text("Clear data", color = GrabbitColors.Danger) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) { Text("Cancel", color = GrabbitColors.Muted) }
+            }
+        )
     }
 
     if (popupWebView != null) {
@@ -449,6 +547,68 @@ fun BrowserSnifferScreen(
                                         Icon(Icons.Default.Download, contentDescription = "Download", tint = GrabbitColors.Accent)
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PageListSheet(
+    title: String,
+    pages: List<Page>,
+    emptyText: String,
+    onOpen: (Page) -> Unit,
+    onRemove: ((Page) -> Unit)?,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = GrabbitColors.Surface) {
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = GrabbitColors.Text)
+            Spacer(Modifier.height(8.dp))
+            if (pages.isEmpty()) {
+                Text(
+                    emptyText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = GrabbitColors.Muted,
+                    modifier = Modifier.padding(bottom = 24.dp)
+                )
+            }
+            LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
+                items(pages, key = { it.url }) { page ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onOpen(page)
+                                onDismiss()
+                            }
+                            .padding(vertical = 8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                page.title.ifBlank { page.url },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = GrabbitColors.Text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                page.url,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = GrabbitColors.Muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (onRemove != null) {
+                            IconButton(onClick = { onRemove(page) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Remove", tint = GrabbitColors.Muted)
                             }
                         }
                     }
