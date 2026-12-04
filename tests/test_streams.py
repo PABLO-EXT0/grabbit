@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from grabbit.core.api import Manager
+from grabbit.core.api import Manager, link_kind
 from grabbit.core.osutil import WINDOWS
-from grabbit.core.streams import DRM_MESSAGE
+from grabbit.core.streams import DRM_MESSAGE, ytdlp
 from tests import media
 from tests.helpers import drain, until
 
@@ -341,7 +341,7 @@ async def test_a_plain_file_is_still_a_file_job(manager, server, out):
     assert (job.kind, job.status, job.path.name) == ("file", "done", "index0.ts")
 
 
-@pytest.mark.parametrize("options", [{"kind": "exe"}, {"max_height": 0}])
+@pytest.mark.parametrize("options", [{"kind": "exe"}, {"max_height": -1}])
 def test_bad_options_are_rejected(tmp_path, options):
     with pytest.raises(ValueError):
         Manager(tmp_path / "jobs.db").add("http://x/a.m3u8", **options)
@@ -424,6 +424,86 @@ async def test_pausing_stops_ytdlp_and_resume_finishes(manager, server, out, pag
     manager.resume(1)
     await drain(manager, 60)
     assert_video(manager.get(1))
+
+
+async def test_a_page_download_is_named_after_its_title(manager, server, out, page):
+    server.files["watch.html"] = (
+        b'<html><title>My: Trip/Home</title><video src="clip.mp4"></video></html>'
+    )
+    manager.add(page, {}, out, kind="ytdlp")
+    await drain(manager, 60)
+    job = manager.get(1)
+    assert_video(job)
+    assert job.path.name.startswith("My") and "Home" in job.path.name
+    assert sorted(job.path.parent.iterdir()) == [job.path]  # no .part, no working folder
+
+
+async def test_audio_only_saves_an_m4a(manager, server, out, page):
+    manager.add(page, {}, out + "Song", kind="ytdlp", max_height=0)
+    await drain(manager, 60)
+    job = manager.get(1)
+    assert (job.status, job.path.name) == ("done", "Song.m4a"), job.error
+    assert media.probe(job.path)["streams"] == ["audio"]
+    assert media.decodes(job.path)
+    assert sorted(job.path.parent.iterdir()) == [job.path]
+
+
+def test_audio_only_goes_to_ytdlp_unless_it_is_audio_already(tmp_path):
+    manager = Manager(tmp_path / "jobs.db")
+    for url in ("http://x/watch", "http://x/film.mp4", "http://x/a.m3u8", "http://x/song.mp3"):
+        manager.add(url, max_height=0)
+    assert [(j.kind, j.page_url) for j in manager.list()] == [
+        ("ytdlp", "http://x/watch"),
+        ("ytdlp", "http://x/film.mp4"),
+        ("ytdlp", "http://x/a.m3u8"),
+        ("file", None),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("url", "kind"),
+    [
+        ("http://x/a.zip?k=1", "file"),
+        ("http://x/setup.AppImage", "file"),
+        ("http://x/live.mpd", "stream"),
+        ("http://x/watch?v=1", "link"),
+        ("http://x/page.html", "link"),
+        ("http://x/", "link"),
+    ],
+)
+def test_the_kind_of_a_typed_address(url, kind):
+    assert link_kind(url) == kind
+
+
+async def test_a_link_to_a_web_page_goes_to_ytdlp(manager, server, out, page):
+    manager.add(page, {}, out, kind="link")
+    await drain(manager, 60)
+    job = manager.get(1)
+    assert_video(job)
+    assert (job.kind, job.page_url) == ("ytdlp", page)
+
+
+async def test_a_link_to_a_file_is_downloaded_as_one(manager, server, out):
+    server.files["get"] = bytes(1000)
+    manager.add(server.url("get"), {}, out, kind="link")
+    await drain(manager)
+    job = manager.get(1)
+    assert (job.kind, job.status, job.path.read_bytes()) == ("file", "done", bytes(1000))
+
+
+@pytest.mark.parametrize(("refusals", "status"), [(2, "done"), (99, "failed")])
+async def test_expired_links_are_asked_for_again(
+    manager, server, out, page, monkeypatch, refusals, status
+):
+    monkeypatch.setattr(ytdlp, "GONE_WAIT", 0.05)
+    server.gone["clip.mp4"] = refusals
+    manager.add(page, {}, out, kind="ytdlp")
+    await drain(manager, 90)
+    job = manager.get(1)
+    assert job.status == status, job.error
+    if status == "failed":
+        assert "410" in job.error
+        assert len([p for m, p, _ in server.requests if p == "/watch.html" and m == "GET"]) == 3
 
 
 def running_in(folder) -> list[int]:

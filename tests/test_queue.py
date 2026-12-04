@@ -2,6 +2,7 @@ import asyncio
 
 import pytest
 
+from grabbit.core import queue
 from grabbit.core.api import Manager
 from tests.helpers import drain, until
 
@@ -207,3 +208,97 @@ async def test_remove_job_run_by_another_manager(tmp_path, file_server):
         await drain(runner)
         assert runner.list() == []
         assert not list(tmp_path.glob("50mb.bin*"))
+
+
+async def finished(manager, server, folder, name="1mb.bin"):
+    job_id = manager.add(server.url(name), None, folder)
+    await drain(manager)
+    return manager.get(job_id)
+
+
+async def test_rename_keeps_the_type_and_never_overwrites(manager, file_server, tmp_path):
+    job = await finished(manager, file_server, tmp_path)
+    (tmp_path / "taken.bin").write_bytes(b"mine")
+    for bad in ("taken", "taken.bin", "", "..."):
+        with pytest.raises(ValueError):
+            manager.rename(job.id, bad)
+    assert (tmp_path / "taken.bin").read_bytes() == b"mine"
+    manager.rename(job.id, "../../Holiday")  # only the last part counts
+    assert manager.get(job.id).path == tmp_path / "Holiday.bin"
+    assert (tmp_path / "Holiday.bin").is_file() and not job.path.exists()
+    manager.rename(job.id, "again.BIN")
+    assert manager.get(job.id).path.name == "again.BIN"
+
+
+async def test_only_a_finished_download_can_be_renamed(manager, file_server, tmp_path):
+    del file_server.files["1mb.bin"]
+    job = await finished(manager, file_server, tmp_path)
+    with pytest.raises(ValueError):
+        manager.rename(job.id, "x")
+
+
+@pytest.mark.parametrize("delete_file", [False, True])
+async def test_remove_deletes_the_file_only_when_asked(manager, file_server, tmp_path, delete_file):
+    job = await finished(manager, file_server, tmp_path)
+    await manager.remove(job.id, delete_file=delete_file)
+    assert manager.list() == []
+    assert job.path.exists() != delete_file
+
+
+async def test_remove_spares_a_file_another_entry_shows(manager, file_server, tmp_path):
+    first = await finished(manager, file_server, tmp_path)
+    first.path.unlink()
+    second = await finished(manager, file_server, tmp_path)
+    assert second.path == first.path
+    await manager.remove(first.id, delete_file=True)
+    assert second.path.is_file()
+
+
+@pytest.mark.parametrize("end", ["failed", "cancelled"])
+async def test_an_ended_download_can_be_started_again(manager, file_server, tmp_path, end):
+    data = file_server.files.pop("1mb.bin")
+    job = await finished(manager, file_server, tmp_path)
+    if end == "cancelled":
+        await manager.cancel(job.id)
+    assert manager.get(job.id).status == end
+    file_server.files["1mb.bin"] = data
+    manager.redownload(job.id)
+    await drain(manager)
+    assert manager.get(job.id).path.read_bytes() == data
+
+
+async def test_hold_stops_downloads_and_release_finishes_them(manager, file_server, tmp_path):
+    file_server.delay = 0.05
+    job_id = manager.add(file_server.url("50mb.bin"), None, tmp_path)
+    await until(lambda: manager.get(job_id).downloaded > 0)
+    manager.hold(True)
+    await until(lambda: not manager.active())
+    waiting = manager.add(file_server.url("1mb.bin"), None, tmp_path)
+    await asyncio.sleep(0.6)
+    assert statuses(manager) == ["queued", "queued"]
+    file_server.delay = 0.0
+    manager.hold(False)
+    await drain(manager)
+    assert manager.get(waiting).status == manager.get(job_id).status == "done"
+
+
+async def test_page_downloads_run_two_at_a_time_and_apart(tmp_path, monkeypatch):
+    starts = []
+
+    async def engine(db, job, client, **options):
+        starts.append((job.kind, asyncio.get_running_loop().time()))
+        await asyncio.sleep(0.8)
+        raise OSError("enough")
+
+    monkeypatch.setattr(queue, "download_ytdlp", engine)
+    monkeypatch.setattr(queue, "download", engine)
+    async with Manager(tmp_path / "jobs.db", site_gap=0.3) as manager:
+        manager.max_jobs = 5
+        for n in range(3):
+            manager.add(f"http://x/watch/{n}", kind="ytdlp")
+        manager.add("http://x/file.bin")
+        await drain(manager)
+    pages = [at for kind, at in starts if kind == "ytdlp"]
+    assert pages[1] - pages[0] >= 0.3
+    assert pages[2] - pages[0] >= 0.8  # waited for a place
+    assert [kind for kind, _ in starts][1] == "file"  # which files don't need

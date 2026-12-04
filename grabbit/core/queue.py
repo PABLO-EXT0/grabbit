@@ -20,14 +20,15 @@ import httpx
 from .db import Database, Job
 from .errors import describe
 from .osutil import replace, try_lock
-from .probe import FetchError
+from .probe import FetchError, safe_name
 from .segmenter import download, part_path, parts_dir, unique_path
 from .streams.base import StreamError
 from .streams.download import download_stream
-from .streams.ytdlp import download_ytdlp, usable
+from .streams.ytdlp import download_link, download_ytdlp, usable
 
 DEFAULT_MAX_JOBS = 3
 POLL = 0.25  # how quickly changes made by other processes are noticed
+SITE_JOBS = 2  # page downloads (yt-dlp) at once: more soon meets a site's request limit
 FINISHED = {"done", "cancelled"}
 UNFINISHED = {"queued", "running", "paused"}
 
@@ -48,7 +49,15 @@ class Event:
 
 class JobQueue:
     def __init__(
-        self, db: Database, locks: Path, *, retries: int, backoff: float, interval: float, timeout
+        self,
+        db: Database,
+        locks: Path,
+        *,
+        retries: int,
+        backoff: float,
+        interval: float,
+        timeout,
+        site_gap: float,
     ):
         self.db, self.locks = db, locks
         self.retries, self.backoff, self.interval, self.timeout = (
@@ -57,6 +66,9 @@ class JobQueue:
             interval,
             timeout,
         )
+        self.site_gap = site_gap
+        self.held = False
+        self._site_started = float("-inf")
         self.tasks: dict[int, asyncio.Task] = {}
         self.subscribers: set[asyncio.Queue] = set()
         self._wake = asyncio.Event()
@@ -88,6 +100,11 @@ class JobQueue:
             await asyncio.sleep(0.02)
 
     # --- control
+
+    def hold(self, held: bool) -> None:
+        """While held, nothing downloads: running jobs go back to waiting in the queue."""
+        self.held = held
+        self._wake.set()
 
     async def pause(self, job_id: int) -> None:
         self._transition(job_id, "paused", {"queued", "running"})
@@ -126,16 +143,40 @@ class JobQueue:
         self.emit(job_id)
 
     def redownload(self, job_id: int) -> None:
-        """Queue a finished job again, from scratch (its file is gone or unwanted)."""
+        """Queue an ended job again, from scratch."""
         lock = self._lock(job_id)
         if lock is None:
             raise ValueError(f"job {job_id} is busy")
         with lock:
             fresh = dict(size=None, downloaded=0, etag=None, last_modified=None, error=None)
-            self._transition(job_id, "queued", {"done"}, **fresh)
+            self._transition(job_id, "queued", {"done", "failed", "cancelled"}, **fresh)
             self._discard(job_id)  # forgets the old path, so a new name is chosen
         self.emit(job_id)
         self._wake.set()
+
+    def rename(self, job_id: int, name: str) -> None:
+        """Give a finished download's file a new name in the same folder, keeping its type."""
+        job = self.db.get(job_id)
+        if job.status != "done" or not job.path:
+            raise ValueError("only a finished download can be renamed")
+        name = safe_name(name)
+        if not name:
+            raise ValueError("that name can't be used")
+        if not name.lower().endswith(job.path.suffix.lower()):
+            name = safe_name(name + job.path.suffix)
+        target = job.path.with_name(name)
+        if target == job.path:
+            return
+        if os.path.lexists(target) or str(target) in self.db.claimed_paths(job_id):
+            raise ValueError(f"{target.name} already exists")
+        if self._shared(job):
+            raise ValueError("another download in the list uses this file")
+        os.rename(job.path, target)
+        self.db.update(job_id, path=target)
+        self.emit(job_id)
+
+    def _shared(self, job: Job) -> bool:
+        return any(other.id != job.id and other.path == job.path for other in self.db.list())
 
     async def check_files(self) -> set[int]:
         """Compare the jobs with the disk; return the finished jobs whose file is gone.
@@ -161,7 +202,7 @@ class JobQueue:
             log.info("job %s cancelled: its file was deleted", job.id)
         return missing
 
-    async def remove(self, job_id: int) -> None:
+    async def remove(self, job_id: int, delete_file: bool = False) -> None:
         if self.db.get(job_id).status not in FINISHED:
             try:
                 await self.cancel(job_id)
@@ -175,8 +216,11 @@ class JobQueue:
         else:
             raise ValueError(f"job {job_id} is busy")
         with lock:
-            if self.db.get(job_id).status == "cancelled":  # a done job's path stays
+            job = self.db.get(job_id)
+            if job.status == "cancelled":  # a done job's path stays
                 self._discard(job_id)
+            elif delete_file and job.status == "done" and job.path and not self._shared(job):
+                job.path.unlink(missing_ok=True)  # if it can't be deleted, the entry stays
             self.db.delete(job_id)
         log.info("job %s removed", job_id)
 
@@ -227,7 +271,7 @@ class JobQueue:
 
     def _tick(self) -> None:
         for job_id, task in self.tasks.items():
-            if self.db.get(job_id).status != "running" and not task.cancelling():
+            if (self.held or self.db.get(job_id).status != "running") and not task.cancelling():
                 task.cancel()
         self.recover()
         while claimed := self._claim():
@@ -239,13 +283,23 @@ class JobQueue:
             self.emit(job.id)
 
     def _claim(self):
+        if self.held:
+            return None
+        now = asyncio.get_running_loop().time()
         with self.db.transaction():
-            # Counted in the database, so the limit holds across processes.
-            if len(self.db.list("running")) >= self.max_jobs:
+            # Counted in the database, so the limits hold across processes.
+            running = self.db.list("running")
+            if len(running) >= self.max_jobs:
                 return None
+            sites = sum(job.kind == "ytdlp" for job in running)
+            site_free = sites < SITE_JOBS and now - self._site_started >= self.site_gap
             for job in self.db.list("queued"):
+                if job.kind == "ytdlp" and not site_free:
+                    continue
                 if job.id not in self.tasks and (lock := self._lock(job.id)):
                     self.db.update(job.id, status="running", error=None)
+                    if job.kind == "ytdlp":
+                        self._site_started = now
                     return job, lock
         return None
 
@@ -254,7 +308,12 @@ class JobQueue:
         limits = httpx.Limits(max_connections=None, max_keepalive_connections=None)
         try:
             async with httpx.AsyncClient(timeout=self.timeout, limits=limits) as client:
-                engines = {"file": download, "stream": download_stream, "ytdlp": download_ytdlp}
+                engines = {
+                    "file": download,
+                    "stream": download_stream,
+                    "ytdlp": download_ytdlp,
+                    "link": download_link,
+                }
                 engine = engines[job.kind]
                 await engine(
                     self.db,

@@ -5,13 +5,17 @@ no cookies: they were captured for the media server, not for whatever the page l
 """
 
 import asyncio
+import os
+import shutil
 import sqlite3
 from collections import deque
 from contextlib import suppress
+from pathlib import Path
 
 from ..db import Database, Job
 from ..osutil import find_tool, kill_group, own_session, replace
-from ..segmenter import part_path, parts_dir, reserve
+from ..probe import FetchError, probe, safe_name
+from ..segmenter import download, part_path, parts_dir, reserve, retrying, unique_path
 from .base import DRM_MESSAGE, StreamError, output_name
 from .mux import tools
 
@@ -19,6 +23,10 @@ PROGRESS = (
     "download:grabbit:%(progress.downloaded_bytes)s %(progress.total_bytes)s"
     " %(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s"
 )
+# H.264 with AAC plays everywhere; sites offer it up to 1080p.
+SORT = "vcodec:h264,lang,quality,{}fps,hdr:12,acodec:aac"
+GONE_TRIES = 3
+GONE_WAIT = 5.0  # seconds before asking a site again for links it called gone
 
 
 def usable(job: Job) -> bool:
@@ -32,6 +40,30 @@ def usable(job: Job) -> bool:
     )
 
 
+async def download_link(db: Database, job: Job, client, **options) -> None:
+    """A typed address that may be anything: a web page goes to yt-dlp, the rest is a file."""
+    page = False
+    try:
+        info = await retrying(
+            lambda: probe(client, job.url, job.headers),
+            lambda: 0,
+            options["retries"],
+            options["backoff"],
+        )
+        page = (info.content_type or "").partition(";")[0].strip().lower() == "text/html"
+    except FetchError as error:
+        if error.status is None or not find_tool("yt-dlp"):
+            raise
+        page = True  # sites often refuse a plain client; yt-dlp knows how to ask
+    if page and find_tool("yt-dlp"):
+        # Back into the queue, so that the limits on page downloads apply to it.
+        db.update(job.id, only_if="running", kind="ytdlp", page_url=job.url, status="queued")
+        return
+    db.update(job.id, kind="file")
+    job.kind = "file"
+    await download(db, job, client, **options)
+
+
 async def download_ytdlp(
     db: Database, job: Job, client, *, retries: int, backoff: float, interval: float, report
 ) -> None:
@@ -39,29 +71,80 @@ async def download_ytdlp(
     if not program:
         raise StreamError("yt-dlp is not installed.")
     ffmpeg, _ = tools()
-    path = reserve(db, job, output_name(job.url), suffix=".mp4")
+    audio = job.max_height == 0
+    suffix = ".m4a" if audio else ".mp4"
+    path = reserve(db, job, str(Path(output_name(job.url)).with_suffix(suffix)), suffix=suffix)
     work = parts_dir(path)
-    work.mkdir(exist_ok=True)  # yt-dlp resumes from what is already in it
     options = [
         *("--ignore-config", "--no-allow-unplayable-formats", "--no-playlist"),
         *("--newline", "--progress", "--progress-template", PROGRESS),
-        *("--ffmpeg-location", ffmpeg, "--merge-output-format", "mp4", "--remux-video", "mp4"),
+        *("--ffmpeg-location", ffmpeg, "--abort-on-unavailable-fragments"),
         # Relative to the working folder: yt-dlp would expand "$VAR" in a path given to it.
         *("-o", "video.%(ext)s", "--retries", str(retries)),
+        *("--print-to-file", "after_move:%(title).100B", "title.txt"),
         # Back off: many queued videos from one site soon meet its request limit.
         *("--retry-sleep", "http:exp=1:30", "--retry-sleep", "extractor:exp=1:30"),
     ]
-    if job.max_height:
-        options += ["-S", f"res:{job.max_height}"]
+    if audio:
+        options += ["-f", "bestaudio/best", "-x", "--audio-format", "m4a"]
+    else:
+        options += ["--merge-output-format", "mp4", "--remux-video", "mp4", "-S"]
+        if job.max_height:
+            options.append(f"res:{job.max_height}," + SORT.format(""))
+        else:
+            options.append(SORT.format("res,"))
     for name, value in job.headers.items():
         if option := {"user-agent": "--user-agent", "referer": "--referer"}.get(name.lower()):
             options += [option, value]
+    command = [program, *options, "--", job.page_url]
+    for attempt in range(1, GONE_TRIES + 1):
+        work.mkdir(exist_ok=True)  # yt-dlp resumes from what is already in it
+        (work / "title.txt").unlink(missing_ok=True)
+        code, errors = await _run(command, work, db, job.id, interval, report)
+        if not code:
+            break
+        reason = next((e for e in reversed(errors) if e.startswith("ERROR")), None)
+        reason = reason or (errors[-1] if errors else f"exit code {code}")
+        if "drm" in reason.lower():
+            raise StreamError(DRM_MESSAGE)
+        if "HTTP Error 410" not in reason or attempt == GONE_TRIES:
+            raise StreamError(f"yt-dlp: {reason[:300]}")
+        # The links the site handed out have expired: start over and ask for new ones.
+        shutil.rmtree(work, ignore_errors=True)
+        await asyncio.sleep(GONE_WAIT)
+    result = work / f"video{suffix}"
+    if not result.is_file():
+        raise StreamError(f"yt-dlp finished without producing an {suffix[1:]} file")
+    size = result.stat().st_size
+    target = _titled(db, job, path, work / "title.txt")
+    replace(result, part_path(target))
+    db.update(job.id, path=target, size=size, downloaded=size)
+    if target != path:
+        part_path(path).unlink(missing_ok=True)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _titled(db: Database, job: Job, path: Path, note: Path) -> Path:
+    """A free name made from the video's title, next to `path`. `path` itself without a title,
+    or when a file name was asked for."""
+    if not (job.dest.endswith(os.sep) or os.path.isdir(job.dest)):
+        return path
+    try:
+        title = note.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return path
+    title = safe_name(title.replace("/", "_").replace("\\", "_"))
+    if title in ("", "NA"):
+        return path
+    target = path.with_name(safe_name(title + path.suffix))
+    return path if target == path else unique_path(target, db.claimed_paths(job.id))
+
+
+async def _run(command, work: Path, db, job_id: int, interval: float, report):
+    """One yt-dlp run: its exit code and the last lines it wrote to stderr."""
     # shortcut: if Grabbit itself is killed, yt-dlp runs on; tie their lifetimes if that bites
     process = await asyncio.create_subprocess_exec(
-        program,
-        *options,
-        "--",
-        job.page_url,
+        *command,
         cwd=work,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
@@ -69,28 +152,16 @@ async def download_ytdlp(
         **own_session(),  # so that stopping also stops the ffmpeg it starts
     )
     errors = deque(maxlen=20)
-
     try:
         async with asyncio.TaskGroup() as readers:  # both pipes, so neither fills up
-            readers.create_task(_progress(db, job.id, process.stdout, interval, report))
+            readers.create_task(_progress(db, job_id, process.stdout, interval, report))
             readers.create_task(_keep(process.stderr, errors))
         await process.wait()
     finally:
         if process.returncode is None:
             kill_group(process.pid)
             await process.wait()
-    if process.returncode:
-        reason = next((e for e in reversed(errors) if e.startswith("ERROR")), None)
-        reason = reason or (errors[-1] if errors else f"exit code {process.returncode}")
-        if "drm" in reason.lower():
-            raise StreamError(DRM_MESSAGE)
-        raise StreamError(f"yt-dlp: {reason[:300]}")
-    result = work / "video.mp4"
-    if not result.is_file():
-        raise StreamError("yt-dlp finished without producing an mp4 file")
-    size = result.stat().st_size
-    replace(result, part_path(path))
-    db.update(job.id, size=size, downloaded=size)
+    return process.returncode, errors
 
 
 async def _keep(stream, lines: deque) -> None:

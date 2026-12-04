@@ -10,12 +10,14 @@ from pathlib import Path
 
 import httpx
 
+from .categories import category
 from .db import Database, Job
-from .osutil import data_dir
+from .osutil import data_dir, find_tool
+from .probe import filename_from
 from .queue import Event, JobQueue
 from .streams.ytdlp import usable
 
-__all__ = ["Event", "Job", "Manager"]
+__all__ = ["Event", "Job", "Manager", "link_kind"]
 
 DEFAULT_SEGMENTS = 8
 MAX_SEGMENTS = 32
@@ -29,6 +31,8 @@ ENGINE_HEADERS = {
     "range",
     "transfer-encoding",
 }
+# Other extensions `link_kind` takes for files, besides those that have a category.
+PROGRAMS = {".apk", ".appimage", ".bin", ".deb", ".dmg", ".exe", ".img", ".msi", ".rpm", ".torrent"}
 
 
 class Manager:
@@ -46,6 +50,7 @@ class Manager:
         backoff: float = 0.5,
         interval: float = 0.5,
         timeout: float = 30,
+        site_gap: float = 5.0,
     ):
         """`backoff` is the first retry delay; `interval` the progress/checkpoint period."""
         path = Path(db_path) if db_path else data_dir() / "grabbit.db"
@@ -57,6 +62,7 @@ class Manager:
             backoff=backoff,
             interval=interval,
             timeout=timeout,
+            site_gap=site_gap,
         )
 
     async def __aenter__(self):
@@ -89,8 +95,9 @@ class Manager:
     ) -> int:
         """Queue a download into `dest` (a directory or a file name) and return its id.
 
-        `kind` is "file" or "stream" (an HLS or DASH manifest, saved as mp4); by default it
-        follows the URL's extension. `max_height` limits which stream variant is picked.
+        `kind` is "file", "stream" (an HLS or DASH manifest, saved as mp4), "ytdlp" (a web
+        page) or "link" (find out whether it is a page or a file); by default it follows the
+        URL's extension. `max_height` limits which variant is picked; 0 means audio only.
         `page_url` is the web page a stream came from, for `use_ytdlp`. With `categorize`
         the file goes into a subfolder (Video, Audio, ...) chosen by its extension.
         """
@@ -99,12 +106,18 @@ class Manager:
             raise ValueError("only http and https URLs can be downloaded")
         if kind is None:
             kind = "stream" if parsed.path.lower().endswith((".m3u8", ".mpd")) else "file"
-        if kind not in ("file", "stream", "ytdlp"):
+        if kind not in ("file", "stream", "ytdlp", "link"):
             raise ValueError(f"unknown kind of download {kind!r}")
-        if max_height is not None and max_height < 1:
-            raise ValueError("the height limit must be positive")
+        if max_height is not None and max_height < 0:
+            raise ValueError("the height limit can't be negative")
         if page_url and _web_url(page_url) is None:
             page_url = None
+        if max_height == 0 and category(parsed.path) != "Audio":
+            if not find_tool("yt-dlp"):
+                raise ValueError("audio only needs yt-dlp, which is not installed")
+            kind = "ytdlp"  # it takes the audio out of anything, manifests and videos too
+        if kind == "ytdlp":
+            page_url = url if max_height == 0 else page_url or url
         if not 1 <= segments <= MAX_SEGMENTS:
             raise ValueError(f"segments must be between 1 and {MAX_SEGMENTS}")
         kept = {}
@@ -131,16 +144,27 @@ class Manager:
         """Stop the job and delete its partial file. Finished files are never touched."""
         await self._queue.cancel(job_id)
 
-    async def remove(self, job_id: int) -> None:
+    async def remove(self, job_id: int, *, delete_file: bool = False) -> None:
         """Cancel if unfinished, then delete the job and its stored headers (cookies).
 
-        Finished files are never touched.
+        A finished file stays, unless `delete_file` is set.
         """
-        await self._queue.remove(job_id)
+        await self._queue.remove(job_id, delete_file)
 
     def redownload(self, job_id: int) -> None:
-        """Queue a finished job again from scratch. Raises ValueError unless it is done."""
+        """Queue a done, failed or cancelled job again from scratch.
+
+        Raises ValueError for any other. A finished file that still exists is left alone.
+        """
         self._queue.redownload(job_id)
+
+    def rename(self, job_id: int, name: str) -> None:
+        """Rename a finished download's file. Raises ValueError or OSError."""
+        self._queue.rename(job_id, name)
+
+    def hold(self, held: bool) -> None:
+        """Stop downloading while `held`, without pausing anything (metered connections)."""
+        self._queue.hold(held)
 
     async def check_files(self) -> set[int]:
         """Cancel unfinished jobs whose .part file was deleted; return finished jobs whose
@@ -189,6 +213,17 @@ class Manager:
         if value < 1:
             raise ValueError("max_jobs must be at least 1")
         self._db.set_setting("max_jobs", str(value))
+
+
+def link_kind(url: str) -> str:
+    """The `kind` for an address somebody typed, which may be a web page."""
+    parsed = _web_url(url)
+    path = parsed.path.lower() if parsed else ""
+    if path.endswith((".m3u8", ".mpd")):
+        return "stream"
+    name = filename_from(None, url)
+    known = category(name) != "Other" or os.path.splitext(name)[1].lower() in PROGRAMS
+    return "file" if known else "link"
 
 
 def _web_url(url: str) -> httpx.URL | None:
