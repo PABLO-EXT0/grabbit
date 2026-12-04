@@ -164,7 +164,7 @@ def test_a_list_without_a_title_is_named_after_its_address():
     one = listing(flat("http://s.test/1", "Say &quot;hi&quot; &amp; go"), title=None)
     for url, name in [
         ("http://de.site.test/model/some-one/videos", "some-one"),
-        ("http://site.test/pornstar/lexi-luna/videos/upload?page=2", "lexi-luna"),
+        ("http://site.test/pornstar/other-one/videos/upload?page=2", "other-one"),
         ("http://site.test/@Some%20One/videos/", "@Some One"),
         ("http://site.test/videos", ""),
     ]:
