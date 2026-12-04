@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Grabbit",
-  "version": "0.4.0",
+  "version": "1.0.0",
   "description": "Finds the video and audio playing on a page and sends it to the Grabbit download manager.",
   "permissions": [
     "webRequest",
