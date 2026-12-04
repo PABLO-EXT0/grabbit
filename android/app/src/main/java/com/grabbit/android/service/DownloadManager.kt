@@ -254,25 +254,29 @@ class DownloadManager(
                 }
                 JobKind.STREAM, JobKind.YTDLP -> {
                     awaitEngine()
-                    if (job.kind == JobKind.YTDLP) siteGate.pass()
                     var lastWriteMs = 0L
-                    val (path, size) = YtDlpEngine.download(
-                        context = context,
-                        job = job,
-                        onProgress = { percent, _, line ->
-                            val report = Progress.parse(line)
-                            val now = System.currentTimeMillis()
-                            if (report.totalBytes != null && now - lastWriteMs >= 500L) {
-                                lastWriteMs = now
-                                // Written on yt-dlp's own thread, so reports stay in order.
-                                val done = (report.totalBytes * (percent / 100.0)).toLong()
-                                runBlocking {
-                                    dao.updateProgress(job.id, done, report.totalBytes, percent, report.speed ?: 0L)
+                    val (path, size) = YtDlpEngine.retryDeadLinks(
+                        beforeRetry = { YtDlpEngine.discardPartial(context, job.id) }
+                    ) {
+                        if (job.kind == JobKind.YTDLP) siteGate.pass()
+                        YtDlpEngine.download(
+                            context = context,
+                            job = job,
+                            onProgress = { percent, _, line ->
+                                val report = Progress.parse(line)
+                                val now = System.currentTimeMillis()
+                                if (report.totalBytes != null && now - lastWriteMs >= 500L) {
+                                    lastWriteMs = now
+                                    // Written on yt-dlp's own thread, so reports stay in order.
+                                    val done = (report.totalBytes * (percent / 100.0)).toLong()
+                                    runBlocking {
+                                        dao.updateProgress(job.id, done, report.totalBytes, percent, report.speed ?: 0L)
+                                    }
                                 }
+                                maybeNotify(job.title, percent.toInt())
                             }
-                            maybeNotify(job.title, percent.toInt())
-                        }
-                    )
+                        )
+                    }
                     dao.updateProgress(job.id, size, size, 100f, 0L)
                     path
                 }
