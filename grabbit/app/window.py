@@ -52,6 +52,7 @@ class MainWindow(QMainWindow):
         self.service = service
         self.events: dict[int, Event] = {}  # latest per job, for speed and ETA
         self.statuses: dict[int, str] = {}
+        self._drawn: dict[int, tuple] = {}  # what each row shows, to redraw only changes
         self.missing: set[int] = set()  # finished jobs whose file is gone from the disk
         self.ytdlp_ids: set[int] = set()  # failed jobs yt-dlp can be offered for
         self.close_to_tray = False  # set once there is a tray icon to bring the window back
@@ -186,15 +187,37 @@ class MainWindow(QMainWindow):
         self.statuses = {job.id: job.status for job in jobs}
         self.missing &= self.statuses.keys()
         self.ytdlp_ids = {job.id for job in jobs if self.service.manager.can_use_ytdlp(job)}
-        for row in reversed(range(self.table.rowCount())):
-            if self._id(row) not in self.statuses:
-                self.table.removeRow(row)
-        rows = {self._id(row): row for row in range(self.table.rowCount())}
-        for job in jobs:
-            row = rows[job.id] if job.id in rows else self._append(job.id)
-            self._show(row, job)
+        # With thousands of rows, repainting each new one as it is filled takes a minute.
+        bulk = self.statuses.keys() != self._drawn.keys()  # rows come or go
+        if bulk:
+            self.table.setUpdatesEnabled(False)
+        try:
+            self._sync(jobs)
+        finally:
+            if bulk:
+                self.table.setUpdatesEnabled(True)
         self._update_actions()
         self._announce(jobs)
+
+    def _sync(self, jobs: list[Job]) -> None:
+        for row in reversed(range(self.table.rowCount())):
+            if self._id(row) not in self.statuses:
+                self._drawn.pop(self._id(row), None)
+                self.table.removeRow(row)
+        rows = {self._id(row): row for row in range(self.table.rowCount())}
+        new = [job.id for job in jobs if job.id not in rows]
+        if new:
+            first = self.table.rowCount()
+            self.table.setRowCount(first + len(new))
+            for row, job_id in enumerate(new, first):
+                self._fill_row(row, job_id)
+                rows[job_id] = row
+        for job in jobs:
+            event = self.events.get(job.id)
+            drawn = (job, event, job.id in self.missing, job.id in self.ytdlp_ids)
+            if self._drawn.get(job.id) != drawn:
+                self._show(rows[job.id], job)
+                self._drawn[job.id] = drawn
 
     def _announce(self, jobs: list[Job]) -> None:
         """Notify about jobs that finished or failed since the last look."""
@@ -212,16 +235,13 @@ class MainWindow(QMainWindow):
     def _id(self, row: int) -> int:
         return self.table.item(row, NAME).data(Qt.ItemDataRole.UserRole)
 
-    def _append(self, job_id: int) -> int:
-        row = self.table.rowCount()
-        self.table.insertRow(row)
+    def _fill_row(self, row: int, job_id: int) -> None:
         for column in range(len(HEADINGS)):
             self.table.setItem(row, column, QTableWidgetItem())
         self.table.item(row, NAME).setData(Qt.ItemDataRole.UserRole, job_id)
         bar = QProgressBar()
         bar.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.table.setCellWidget(row, PROGRESS, bar)
-        return row
 
     def _show(self, row: int, job: Job) -> None:
         event = self.events.get(job.id)
