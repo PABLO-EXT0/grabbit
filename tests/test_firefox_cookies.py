@@ -8,6 +8,7 @@ import os
 import shutil
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -46,13 +47,19 @@ def make(path: Path, rows=ROWS, wal_rows=()):
     return keep  # open: closing it would merge the -wal file
 
 
+def firefox_folder(home: Path) -> Path:
+    """Where this system's Firefox keeps profiles, under the test's empty home."""
+    return home / ("Mozilla/Firefox/Profiles" if sys.platform == "win32" else ".mozilla/firefox")
+
+
 @pytest.fixture
 def profile(home):
-    return home / ".mozilla/firefox/abc.default"
+    return firefox_folder(home) / "abc.default"
 
 
 def read(folder):
-    with sqlite3.connect(Path(folder) / "cookies.sqlite") as db:
+    # closed at once: Windows can't delete a folder with an open file in it
+    with closing(sqlite3.connect(Path(folder) / "cookies.sqlite")) as db:
         return sorted(db.execute("SELECT name, value FROM moz_cookies"))
 
 
@@ -101,14 +108,10 @@ async def test_the_folder_is_gone_after_failure_and_cancel(profile):
 
 
 async def test_the_newest_profile_is_taken(home):
-    old = make(home / ".config/mozilla/firefox/old/cookies.sqlite", [("a", "OLD", "1", "")])
-    old.close()
-    new = make(
-        home / ".var/app/org.mozilla.firefox/.mozilla/firefox/new/cookies.sqlite",
-        [("a", "NEW", "1", "")],
-    )
-    new.close()
-    os.utime(home / ".config/mozilla/firefox/old/cookies.sqlite", (1, 1))
+    first, *_, last = map(Path, firefox._roots())  # two different places it searches
+    make(first / "old/cookies.sqlite", [("a", "OLD", "1", "")]).close()
+    make(last / "new/cookies.sqlite", [("a", "NEW", "1", "")]).close()
+    os.utime(first / "old/cookies.sqlite", (1, 1))
     async with firefox.cookie_options("firefox") as options:
         assert read(options[1].partition(":")[2]) == [("NEW", "1")]
 

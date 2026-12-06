@@ -15,7 +15,7 @@ from grabbit.core.osutil import WINDOWS
 from grabbit.core.streams import DRM_MESSAGE, ytdlp
 from tests import media
 from tests.helpers import drain, until
-from tests.test_firefox_cookies import make
+from tests.test_firefox_cookies import firefox_folder, make
 
 
 @pytest.fixture(scope="session")
@@ -558,18 +558,18 @@ async def test_ytdlp_uses_a_browser_sign_in_only_when_chosen():
 async def test_the_ytdlp_download_gets_the_filtered_folder(
     manager, server, out, home, tmp_path, monkeypatch
 ):
-    profile = home / ".mozilla/firefox/abc.default"
+    profile = firefox_folder(home) / "abc.default"
     make(profile / "cookies.sqlite").close()
     seen = tmp_path / "seen"
     script = tmp_path / "yt-dlp"
     script.write_text(
-        f"#!{sys.executable}\n"
         "import sys, pathlib\n"
         "arg = sys.argv[sys.argv.index('--cookies-from-browser') + 1]\n"
         f"pathlib.Path({str(seen)!r}).write_text(arg)\n"
         "print('ERROR: nope', file=sys.stderr); sys.exit(1)\n"
     )
-    script.chmod(0o755)
+    run = ytdlp._run  # Windows can't start a script by itself, so Python is put in front of it
+    monkeypatch.setattr(ytdlp, "_run", lambda command, *a: run([sys.executable, *command], *a))
     real = shutil.which
     monkeypatch.setattr(
         shutil, "which", lambda n, *a: str(script) if n == "yt-dlp" else real(n, *a)
