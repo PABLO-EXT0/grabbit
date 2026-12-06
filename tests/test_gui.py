@@ -89,7 +89,7 @@ def text(window, column, row=0):
 
 
 def bar(window, row=0):
-    return window.table.cellWidget(row, columns.PROGRESS)
+    return window.table.cellWidget(row, columns.PROGRESS).bar
 
 
 def status_is(window, status):

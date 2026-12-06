@@ -86,6 +86,18 @@ class _Bar(QProgressBar):
             painter.drawText(groove, Qt.AlignmentFlag.AlignCenter, self.text())
 
 
+class _Cell(QWidget):
+    """Holds a bar so it sits in the middle of its row instead of at the top."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.bar = _Bar()
+        self.bar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.bar, alignment=Qt.AlignmentFlag.AlignVCenter)
+
+
 class _NameItem(QTableWidgetItem):
     """Sorting the table by the name column puts the rows in the order of their rank."""
 
@@ -454,9 +466,7 @@ class MainWindow(QMainWindow):
             self.table.setItem(row, column, _NameItem() if column == NAME else QTableWidgetItem())
         self.table.item(row, NAME).setData(RANK, row)
         self.table.item(row, NAME).setData(Qt.ItemDataRole.UserRole, job_id)
-        bar = _Bar()
-        bar.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.table.setCellWidget(row, PROGRESS, bar)
+        self.table.setCellWidget(row, PROGRESS, _Cell())
 
     def _show(self, row: int, job: Job) -> None:
         event = self.events.get(job.id)
@@ -488,7 +498,7 @@ class MainWindow(QMainWindow):
             # Forced rich text with escaping: server text can't smuggle in markup.
             markup = escape(tooltip)
             item.setToolTip(f"<qt>{markup.replace(chr(10), '<br>')}</qt>" if tooltip else "")
-        bar = self.table.cellWidget(row, PROGRESS)
+        bar = self.table.cellWidget(row, PROGRESS).bar
         ratio = percent(downloaded, job.size, job.status)
         # A 0..0 range is Qt's "busy" bar: running with an unknown size.
         bar.setRange(0, 0 if ratio is None and job.status == "running" else STEPS)
