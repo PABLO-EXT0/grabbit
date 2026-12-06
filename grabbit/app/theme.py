@@ -34,7 +34,7 @@ QTableWidget {{ background: {BG}; alternate-background-color: {BG}; border: 0; o
 QTableWidget::item {{ padding: 0 8px; border-bottom: 1px solid {BORDER}; }}
 QTableWidget::item:hover {{ background: {SURFACE}; }}
 QHeaderView::section {{ background: {BG}; color: {MUTED}; border: 0; border-bottom: 1px solid {BORDER}; padding: 8px; font-weight: 600; }}
-QProgressBar {{ background: {SURFACE}; border: 0; border-radius: 3px; color: {TEXT}; text-align: center; max-height: 14px; margin: 0 8px; }}
+QProgressBar {{ background: {SURFACE}; border: 0; border-radius: 3px; color: transparent; text-align: center; max-height: 14px; margin: 0 8px; }}
 QProgressBar::chunk {{ background: {ACCENT}; border-radius: 3px; }}
 QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextEdit {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 6px; padding: 5px 8px; selection-background-color: {ACCENT}; selection-color: {ACCENT_TEXT}; }}
 QPushButton {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 6px; padding: 6px 14px; }}

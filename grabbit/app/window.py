@@ -11,8 +11,8 @@ from datetime import date
 from functools import partial
 from html import escape
 
-from PySide6.QtCore import Qt, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence
+from PySide6.QtCore import QRect, Qt, QUrl, Signal
+from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -29,6 +29,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QStyle,
+    QStyleOptionProgressBar,
     QTableWidget,
     QTableWidgetItem,
     QToolButton,
@@ -60,6 +62,28 @@ CANCELLABLE = PAUSABLE | RESUMABLE
 REPEATABLE = {"done", "failed", "cancelled"}
 
 log = logging.getLogger(__name__)
+
+
+class _Bar(QProgressBar):
+    """Stylesheets colour a bar's text one way: draw it dark over the fill, cream over the rest."""
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)  # its own text is transparent: see theme.py
+        span = self.maximum() - self.minimum()
+        if not self.isTextVisible() or span <= 0:
+            return
+        option = QStyleOptionProgressBar()
+        self.initStyleOption(option)
+        groove = self.style().subElementRect(QStyle.SubElement.SE_ProgressBarGroove, option, self)
+        edge = groove.left() + round(groove.width() * (self.value() - self.minimum()) / span)
+        painter = QPainter(self)
+        for left, right, ink in (
+            (groove.left(), edge, "#1c1506"),
+            (edge, groove.right() + 1, "#f1ebdf"),
+        ):
+            painter.setClipRect(QRect(left, groove.top(), right - left, groove.height()))
+            painter.setPen(QColor(ink))
+            painter.drawText(groove, Qt.AlignmentFlag.AlignCenter, self.text())
 
 
 class _NameItem(QTableWidgetItem):
@@ -430,7 +454,7 @@ class MainWindow(QMainWindow):
             self.table.setItem(row, column, _NameItem() if column == NAME else QTableWidgetItem())
         self.table.item(row, NAME).setData(RANK, row)
         self.table.item(row, NAME).setData(Qt.ItemDataRole.UserRole, job_id)
-        bar = QProgressBar()
+        bar = _Bar()
         bar.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.table.setCellWidget(row, PROGRESS, bar)
 
