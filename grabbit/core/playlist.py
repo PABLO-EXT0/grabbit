@@ -17,6 +17,7 @@ from .api import _web_url
 from .osutil import find_tool, kill_group, own_session
 from .probe import filename_from, safe_name
 from .streams.base import DRM_MESSAGE, best
+from .streams.ytdlp import SIGN_IN, cookie_options
 
 LIMIT = 200  # listed unless the user asks for more
 LIMITS = (LIMIT, 500, 1000, 5000)
@@ -123,7 +124,13 @@ def folder_name(title: str) -> str:
     return safe_name(_clean(title)) or "Playlist"
 
 
-async def list_playlist(url: str, limit: int = LIMIT, *, timeout: float | None = None) -> Playlist:  # noqa: ASYNC109
+async def list_playlist(
+    url: str,
+    limit: int = LIMIT,
+    *,
+    timeout: float | None = None,  # noqa: ASYNC109
+    browser: str = "",
+) -> Playlist:
     """The videos of a playlist, channel or profile page: the first `limit` of them."""
     if _web_url(url) is None:
         raise PlaylistError("Only http and https pages can be listed.")
@@ -132,7 +139,7 @@ async def list_playlist(url: str, limit: int = LIMIT, *, timeout: float | None =
     try:
         async with asyncio.timeout(timeout):
             try:
-                return parse(await _ask_ytdlp(url, limit), url, limit=limit)
+                return parse(await _ask_ytdlp(url, limit, browser), url, limit=limit)
             except _Unlisted as unlisted:
                 return await _read_links(url, limit, str(unlisted))
     except TimeoutError:
@@ -157,11 +164,12 @@ async def _read_links(url: str, limit: int, otherwise: str) -> Playlist:
     return Playlist(title, entries, len(found) > limit, guessed=True, note=links.note)
 
 
-async def _ask_ytdlp(url: str, limit: int) -> dict:
+async def _ask_ytdlp(url: str, limit: int, browser: str = "") -> dict:
     options = ["--ignore-config", "--no-allow-unplayable-formats", "--flat-playlist", "-J"]
     process = await asyncio.create_subprocess_exec(
         *_command(),
         *options,
+        *cookie_options(browser),
         *("--playlist-end", str(limit + 1), "--", url),
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
@@ -205,6 +213,8 @@ def _explain(errors: str, code: int) -> str:
         return NOTHING
     if "429" in low or "too many requests" in low:
         return "The site is limiting requests. Wait a while and try again."
+    if "not a bot" in low:
+        return SIGN_IN
     if re.search(LOGIN, low):
         return "This page needs a login or is private, which Grabbit doesn't support."
     return f"yt-dlp: {reason[:300]}"

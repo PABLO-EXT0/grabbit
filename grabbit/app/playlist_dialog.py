@@ -106,7 +106,9 @@ class PlaylistDialog(_Form):
     async def _load(self, url: str) -> None:
         # Cancellation passes straight through: the dialog may be gone by then.
         try:
-            found = await playlist.list_playlist(url, self.limit.currentData())
+            found = await playlist.list_playlist(
+                url, self.limit.currentData(), browser=self.service.manager.cookies_from_browser
+            )
         except Exception as error:  # whatever went wrong, the user has to hear about it
             if not isinstance(error, playlist.PlaylistError):
                 log.exception("listing a playlist failed")

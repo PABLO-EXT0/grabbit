@@ -1,7 +1,9 @@
 """The fallback for pages whose manifest Grabbit can't handle: let yt-dlp try the page.
 
-Only on the user's request. yt-dlp is told to leave DRM-protected formats alone, and it gets
-no cookies: they were captured for the media server, not for whatever the page leads to.
+Only on the user's request. yt-dlp is told to leave DRM-protected formats alone. It gets no
+cookies, except those of a browser the user chose in Settings (off by default): yt-dlp reads
+them on this machine and sends each only to the site it belongs to. The ones captured for a
+media server are never passed on, they are not for whatever the page leads to.
 """
 
 import asyncio
@@ -27,6 +29,25 @@ PROGRESS = (
 SORT = "vcodec:h264,lang,quality,{}fps,hdr:12,acodec:aac"
 GONE_TRIES = 3
 GONE_WAIT = 5.0  # seconds before asking a site again for links it called gone
+BROWSERS = ("brave", "chrome", "chromium", "edge", "firefox", "opera", "vivaldi")
+SIGN_IN = (
+    "The site wants proof that you are not a robot. Open it in your browser and sign in, then"
+    " choose that browser under Settings, Use my browser's sign-in, and try again. YouTube can"
+    " restrict an account that is used for downloading: a spare one is safer."
+)
+
+
+def cookie_options(browser: str) -> list[str]:
+    """yt-dlp's options to use the sign-in of `browser`; none when it is off or unknown."""
+    return ["--cookies-from-browser", browser] if browser in BROWSERS else []
+
+
+def explain(reason: str) -> str:
+    """The message for a failed run: yt-dlp's own, or advice when the site asks for a sign-in."""
+    low = reason.lower()
+    if "not a bot" in low:
+        return SIGN_IN
+    return f"yt-dlp: {reason[:300]}"
 
 
 def usable(job: Job) -> bool:
@@ -93,6 +114,7 @@ async def download_ytdlp(
             options.append(f"res:{job.max_height}," + SORT.format(""))
         else:
             options.append(SORT.format("res,"))
+    options += cookie_options(db.setting("cookies_from_browser", ""))
     for name, value in job.headers.items():
         if option := {"user-agent": "--user-agent", "referer": "--referer"}.get(name.lower()):
             options += [option, value]
@@ -108,7 +130,7 @@ async def download_ytdlp(
         if "drm" in reason.lower():
             raise StreamError(DRM_MESSAGE)
         if "HTTP Error 410" not in reason or attempt == GONE_TRIES:
-            raise StreamError(f"yt-dlp: {reason[:300]}")
+            raise StreamError(explain(reason))
         # The links the site handed out have expired: start over and ask for new ones.
         shutil.rmtree(work, ignore_errors=True)
         await asyncio.sleep(GONE_WAIT)

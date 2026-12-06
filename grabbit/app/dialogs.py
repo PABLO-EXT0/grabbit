@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from grabbit import __version__
 from grabbit.core.api import MAX_SEGMENTS, link_kind
+from grabbit.core.streams.ytdlp import BROWSERS
 
 from .joblist import extract_links
 from .service import AppService
@@ -230,6 +231,19 @@ class SettingsDialog(_Form):
         self.pause_metered.setToolTip("For example a phone's hotspot, if the system marks it so.")
         self.pause_metered.setChecked(service.settings.pause_metered)
         self.form.addRow("Network", self.pause_metered)
+        self.sign_in = QComboBox()
+        self.sign_in.addItem("Off", "")
+        for name in BROWSERS:
+            self.sign_in.addItem(name.capitalize(), name)
+        self.sign_in.setCurrentIndex(
+            max(0, self.sign_in.findData(service.manager.cookies_from_browser))
+        )
+        self.sign_in.setToolTip(
+            "For sites that ask you to sign in or prove you are not a robot, such as YouTube."
+            " yt-dlp reads that browser's cookies on this computer and sends them only to the"
+            " site they belong to. YouTube can restrict accounts used for downloading."
+        )
+        self.form.addRow("Use &browser's sign-in", self.sign_in)
         self.auto_update = QCheckBox("Check for &updates at startup and once a day")
         self.auto_update.setChecked(service.settings.auto_update)
         self.form.addRow("Updates", self.auto_update)
@@ -247,4 +261,5 @@ class SettingsDialog(_Form):
         self.service.settings.pause_metered = self.pause_metered.isChecked()
         self.service.settings.store.sync()
         self.service.manager.max_jobs = self.max_jobs.value()
+        self.service.manager.cookies_from_browser = self.sign_in.currentData()
         super().accept()

@@ -543,3 +543,24 @@ async def test_jobs_from_an_older_database_still_work(tmp_path, server):
         await drain(manager)
         job = manager.get(1)
         assert (job.kind, job.status) == ("file", "done")
+
+
+def test_ytdlp_uses_a_browser_sign_in_only_when_chosen():
+    assert ytdlp.cookie_options("") == []
+    assert ytdlp.cookie_options("../evil") == []
+    assert ytdlp.cookie_options("firefox") == ["--cookies-from-browser", "firefox"]
+
+
+def test_a_bot_check_gets_a_next_step():
+    refused = "ERROR: [youtube] x: Sign in to confirm you’re not a bot. Use --cookies"
+    assert ytdlp.explain(refused) == ytdlp.SIGN_IN
+    assert "restrict" in ytdlp.SIGN_IN
+    assert ytdlp.explain("ERROR: gone") == "yt-dlp: ERROR: gone"
+
+
+def test_the_browser_choice_is_stored_and_checked(manager):
+    assert manager.cookies_from_browser == ""
+    manager.cookies_from_browser = "firefox"
+    assert manager.cookies_from_browser == "firefox"
+    with pytest.raises(ValueError):
+        manager.cookies_from_browser = "netscape"

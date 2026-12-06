@@ -1,10 +1,19 @@
 # ruff: noqa: E501
 """The desktop app's look: the same tokens as the extension popup (extension/popup.css), dark only."""
 
-BG, SURFACE, HOVER, BORDER = "#16171a", "#1e2024", "#26292e", "#2e3138"
-TEXT, MUTED = "#ececee", "#9a9ea8"
-ACCENT, ACCENT_TEXT = "#5b8def", "#0b1020"
-SUCCESS, DANGER, WARNING = "#3fb96b", "#ef5a5a", "#e0a030"
+BG, SURFACE, HOVER, BORDER = (
+    "#0e0d0b",
+    "#131210",
+    "#1c1b18",
+    "#252320",
+)  # BORDER: cream at 10% on BG
+TEXT, MUTED = "#f1ebdf", "#aaa398"
+ACCENT, ACCENT_TEXT = "#cda866", "#1c1506"
+SUCCESS, DANGER, WARNING = (
+    "#86b885",
+    "#e0675b",
+    "#8fa8c4",
+)  # warning: paused, missing; not gold, which is the accent
 
 STATUS_COLORS = {
     "done": SUCCESS,

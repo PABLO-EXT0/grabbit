@@ -18,6 +18,10 @@ import java.io.File
 
 object YtDlpEngine {
 
+    const val SIGN_IN = "The site wants proof that you are not a robot. Open the video in Grabbit's " +
+        "Browser tab, sign in there, and start the download from that page: Grabbit then uses " +
+        "that sign-in for this site only. YouTube can restrict an account that is used for downloading."
+
     fun processId(jobId: Long): String = "grabbit_job_$jobId"
 
     /** Returns the saved path and its size in bytes. */
@@ -166,7 +170,11 @@ object YtDlpEngine {
     fun errorMessage(raw: String?): String {
         val lines = raw.orEmpty().lines().map { it.trim() }.filter { it.isNotEmpty() }
         val line = lines.lastOrNull { it.startsWith("ERROR:") } ?: lines.lastOrNull() ?: return "Download failed"
-        return if ("DRM" in line) "Protected content (DRM): this video cannot be downloaded." else line
+        return when {
+            "DRM" in line -> "Protected content (DRM): this video cannot be downloaded."
+            "not a bot" in line -> SIGN_IN
+            else -> line
+        }
     }
 
     fun cancel(jobId: Long) {

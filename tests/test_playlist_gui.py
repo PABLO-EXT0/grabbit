@@ -62,7 +62,7 @@ def listed(monkeypatch):
     """Set what listing returns (or raises)."""
     result = {"data": clips()}
 
-    async def fake(url, limit=playlist.LIMIT):
+    async def fake(url, limit=playlist.LIMIT, **_):
         result["limit"] = limit
         if isinstance(result["data"], Exception):
             raise result["data"]
@@ -238,7 +238,7 @@ def stuck(monkeypatch):
     """A listing that never ends; says whether it was cancelled."""
     state = []
 
-    async def forever(url, limit):
+    async def forever(url, limit, **_):
         try:
             state.append("started")
             await asyncio.Event().wait()

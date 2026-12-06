@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.Grabbit" parent="android:Theme.Material.NoActionBar">
-        <item name="android:statusBarColor">#16171A</item>
-        <item name="android:navigationBarColor">#16171A</item>
-        <item name="android:windowBackground">#16171A</item>
+        <item name="android:statusBarColor">#0E0D0B</item>
+        <item name="android:navigationBarColor">#0E0D0B</item>
+        <item name="android:windowBackground">#0E0D0B</item>
     </style>
 </resources>

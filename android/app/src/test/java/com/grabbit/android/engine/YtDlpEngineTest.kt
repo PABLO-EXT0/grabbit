@@ -19,6 +19,7 @@ class YtDlpEngineTest {
         val raw = "WARNING: [x] Failed to download m3u8 information: HTTP Error 412\nERROR: [x] 1: No video formats\n"
         assertEquals("ERROR: [x] 1: No video formats", YtDlpEngine.errorMessage(raw))
         assertEquals("boom", YtDlpEngine.errorMessage("boom"))
+        assertEquals(YtDlpEngine.SIGN_IN, YtDlpEngine.errorMessage("ERROR: [youtube] x: Sign in to confirm you’re not a bot."))
         assertEquals("Download failed", YtDlpEngine.errorMessage(null))
         assertTrue(YtDlpEngine.errorMessage("ERROR: This video is DRM protected").startsWith("Protected content"))
     }

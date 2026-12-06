@@ -6,22 +6,38 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 object GrabbitColors {
-    val Bg = Color(0xFF16171A)
-    val Surface = Color(0xFF1E2024)
-    val Hover = Color(0xFF26292E)
-    val Border = Color(0xFF2E3138)
-    val Text = Color(0xFFECECEE)
-    val Muted = Color(0xFF9A9EA8)
-    val Accent = Color(0xFF5B8DEF)
-    val AccentText = Color(0xFF0B1020)
-    val Success = Color(0xFF3FB96B)
-    val Danger = Color(0xFFEF5A5A)
-    val Warning = Color(0xFFE0A030)
+    val Bg = Color(0xFF0E0D0B)
+    val Surface = Color(0xFF131210)
+    val Hover = Color(0xFF1C1B18)
+    val Border = Color(0x1AF1EBDF)
+    val Text = Color(0xFFF1EBDF)
+    val Muted = Color(0xFFAAA398)
+    val Accent = Color(0xFFCDA866)
+    val AccentText = Color(0xFF1C1506)
+    val Success = Color(0xFF86B885)
+    val Danger = Color(0xFFE0675B)
+    val Warning = Color(0xFF8FA8C4)
 }
 
 private val GrabbitDarkScheme = darkColorScheme(
     primary = GrabbitColors.Accent,
     onPrimary = GrabbitColors.AccentText,
+    primaryContainer = GrabbitColors.Hover,
+    onPrimaryContainer = GrabbitColors.Accent,
+    secondary = GrabbitColors.Accent,
+    onSecondary = GrabbitColors.AccentText,
+    secondaryContainer = GrabbitColors.Hover,
+    onSecondaryContainer = GrabbitColors.Accent,
+    tertiary = GrabbitColors.Muted,
+    onTertiary = GrabbitColors.AccentText,
+    tertiaryContainer = GrabbitColors.Hover,
+    onTertiaryContainer = GrabbitColors.Text,
+    surfaceContainerLowest = GrabbitColors.Bg,
+    surfaceContainerLow = GrabbitColors.Surface,
+    surfaceContainer = GrabbitColors.Surface,
+    surfaceContainerHigh = GrabbitColors.Hover,
+    surfaceContainerHighest = GrabbitColors.Hover,
+    outlineVariant = GrabbitColors.Border,
     background = GrabbitColors.Bg,
     onBackground = GrabbitColors.Text,
     surface = GrabbitColors.Surface,
@@ -30,7 +46,7 @@ private val GrabbitDarkScheme = darkColorScheme(
     onSurfaceVariant = GrabbitColors.Muted,
     outline = GrabbitColors.Border,
     error = GrabbitColors.Danger,
-    onError = Color.White
+    onError = GrabbitColors.AccentText
 )
 
 @Composable

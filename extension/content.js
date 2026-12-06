@@ -12,8 +12,8 @@
     box.setAttribute("role", ok ? "status" : "alert");
     box.textContent = text;
     box.style.cssText =
-      "font:13px system-ui,sans-serif;color:#fff;background:#1f2328;border:2px solid;" +
-      `border-color:${ok ? "#2e9d52" : "#d93f3f"};border-radius:6px;padding:10px 14px;` +
+      "font:13px system-ui,sans-serif;color:#f1ebdf;background:#131210;border:2px solid;" +
+      `border-color:${ok ? "#86b885" : "#e0675b"};border-radius:6px;padding:10px 14px;` +
       "max-width:320px;overflow-wrap:anywhere;";
     // closed shadow root: the page cannot read the message
     host.attachShadow({ mode: "closed" }).append(box);
@@ -31,7 +31,7 @@
     button.textContent = "Download";
     button.title = "Download with Grabbit";
     button.style.cssText =
-      "font:600 13px system-ui,sans-serif;color:#fff;background:#1f2328;border:1px solid #fff;" +
+      "font:600 13px system-ui,sans-serif;color:#1c1506;background:#cda866;border:1px solid #1c1506;" +
       "border-radius:6px;padding:6px 12px;cursor:pointer;";
     button.addEventListener("click", async (event) => {
       event.preventDefault();

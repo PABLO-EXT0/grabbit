@@ -15,7 +15,7 @@ from .db import Database, Job
 from .osutil import data_dir, find_tool
 from .probe import filename_from
 from .queue import Event, JobQueue
-from .streams.ytdlp import usable
+from .streams.ytdlp import BROWSERS, usable
 
 __all__ = ["Event", "Job", "Manager", "link_kind"]
 
@@ -213,6 +213,17 @@ class Manager:
         if value < 1:
             raise ValueError("max_jobs must be at least 1")
         self._db.set_setting("max_jobs", str(value))
+
+    @property
+    def cookies_from_browser(self) -> str:
+        """The browser whose sign-in yt-dlp may use; empty, the default, for none."""
+        return self._db.setting("cookies_from_browser", "")
+
+    @cookies_from_browser.setter
+    def cookies_from_browser(self, value: str) -> None:
+        if value and value not in BROWSERS:
+            raise ValueError(f"unknown browser: {value}")
+        self._db.set_setting("cookies_from_browser", value)
 
 
 def link_kind(url: str) -> str:

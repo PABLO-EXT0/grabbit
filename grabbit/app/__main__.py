@@ -34,23 +34,23 @@ def dark_theme(app: QApplication) -> None:
     palette = QPalette()
     Role = QPalette.ColorRole
     for role, color in {
-        Role.Window: "#202124",
-        Role.WindowText: "#e8eaed",
-        Role.Base: "#17181a",
-        Role.AlternateBase: "#202124",
-        Role.Text: "#e8eaed",
-        Role.PlaceholderText: "#9aa0a6",
-        Role.Button: "#2d2e31",
-        Role.ButtonText: "#e8eaed",
-        Role.ToolTipBase: "#2d2e31",
-        Role.ToolTipText: "#e8eaed",
-        Role.Highlight: "#2f65ca",
-        Role.HighlightedText: "#ffffff",
-        Role.Link: "#8ab4f8",
+        Role.Window: "#131210",
+        Role.WindowText: "#f1ebdf",
+        Role.Base: "#0e0d0b",
+        Role.AlternateBase: "#131210",
+        Role.Text: "#f1ebdf",
+        Role.PlaceholderText: "#aaa398",
+        Role.Button: "#1c1b18",
+        Role.ButtonText: "#f1ebdf",
+        Role.ToolTipBase: "#1c1b18",
+        Role.ToolTipText: "#f1ebdf",
+        Role.Highlight: "#cda866",
+        Role.HighlightedText: "#1c1506",
+        Role.Link: "#cda866",
     }.items():
         palette.setColor(role, QColor(color))
     for role in (Role.WindowText, Role.Text, Role.ButtonText):
-        palette.setColor(QPalette.ColorGroup.Disabled, role, QColor("#6f7377"))
+        palette.setColor(QPalette.ColorGroup.Disabled, role, QColor("#6f6a61"))
     app.setPalette(palette)
     app.setStyleSheet(STYLESHEET)
 

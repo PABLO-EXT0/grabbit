@@ -7,7 +7,11 @@ playing on a page and sends it to the app in one click.
 - HLS and DASH streams saved as a single mp4. `yt-dlp` fallback for pages it cannot read.
 - A Download button on every video, and optional takeover of large browser downloads.
 - Playlists, channels and profiles: pick the videos a page lists (up to 5000) and save them,
-  numbered, in one folder (needs `yt-dlp`; no logins).
+  numbered, in one folder (needs `yt-dlp`).
+- Sites that ask you to sign in or prove you are not a robot (YouTube does, now and then): off by
+  default, Settings has "Use browser's sign-in", and yt-dlp then reads that browser's cookies on your
+  computer and sends them only to the site they belong to. YouTube can restrict an account used for
+  downloading. On Android, sign in once in the app's Browser tab and download from there.
 
 ## Download
 
