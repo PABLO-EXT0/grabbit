@@ -33,8 +33,8 @@ GONE_WAIT = 5.0  # seconds before asking a site again for links it called gone
 BROWSERS = ("brave", "chrome", "chromium", "edge", "firefox", "opera", "vivaldi")
 SIGN_IN = (
     "The site wants proof that you are not a robot. Open it in your browser and sign in, then"
-    " choose that browser under Settings, Use my browser's sign-in, and try again. In Firefox,"
-    " sign in in a normal tab, not a container or private one. YouTube can restrict an account"
+    " choose that browser under Settings, Use browser's sign-in, and try again. In Firefox,"
+    " use a normal tab to sign in, not a container or private one. YouTube can restrict an account"
     " that is used for downloading: a spare one is safer."
 )
 

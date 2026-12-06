@@ -10,9 +10,8 @@ playing on a page and sends it to the app in one click.
   numbered, in one folder (needs `yt-dlp`).
 - Sites that ask you to sign in or prove you are not a robot (YouTube does, now and then): off by
   default, Settings has "Use browser's sign-in", and yt-dlp then reads that browser's cookies on your
-  computer and sends them only to the site they belong to. In Firefox, sign in in a normal tab, not a container or
-  private one. YouTube can restrict an account used for
-  downloading. On Android, sign in once in the app's Browser tab and download from there.
+  computer and sends them only to the site they belong to. In Firefox, use a normal tab to sign in, not a
+  container or private one. YouTube can restrict an account used for downloading. On Android, sign in once in the app's Browser tab and download from there.
 
 ## Download
 

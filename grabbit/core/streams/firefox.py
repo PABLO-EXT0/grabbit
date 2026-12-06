@@ -79,12 +79,14 @@ async def cookie_options(browser: str) -> AsyncIterator[list[str]]:
     folder = None
     try:
         if browser == "firefox" and (source := await asyncio.to_thread(profile_database)):
+            # nothing may await between here and the try: the folder holds live sign-in cookies
             folder = tempfile.mkdtemp(prefix="grabbit-cookies-")  # private to the user
-            await asyncio.to_thread(_copy_normal_cookies, source, folder)
-            browser = f"firefox:{folder}"
-    except (OSError, sqlite3.Error):
-        pass  # as before: yt-dlp reads the profile itself
-    try:
+            try:
+                _copy_normal_cookies(source, folder)  # milliseconds; not cancellable halfway
+                browser = f"firefox:{folder}"
+            except (OSError, sqlite3.Error):  # as before: yt-dlp reads the profile itself
+                shutil.rmtree(folder, ignore_errors=True)
+                folder = None
         yield ["--cookies-from-browser", browser]
     finally:
         if folder:

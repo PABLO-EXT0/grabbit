@@ -2,6 +2,7 @@
 
 # ruff: noqa: ASYNC240, ASYNC110 - tiny local files, and a wait for a task to start
 
+import asyncio
 import json
 import os
 import shutil
@@ -163,3 +164,20 @@ async def test_the_installed_ytdlp_reads_the_filtered_cookies(profile, tmp_path)
         await process.wait()
     text = jar.read_text() if jar.exists() else ""
     assert "normal" in text and "container" not in text and "framed" not in text
+
+
+@pytest.mark.parametrize("error", [RuntimeError, asyncio.CancelledError])
+async def test_no_folder_is_left_when_the_copy_is_interrupted(profile, monkeypatch, error):
+    make(profile / "cookies.sqlite").close()
+    copy, folders = firefox._copy_normal_cookies, []
+
+    def interrupted(source, folder):
+        copy(source, folder)  # the live cookies are on disk by now
+        folders.append(folder)
+        raise error
+
+    monkeypatch.setattr(firefox, "_copy_normal_cookies", interrupted)
+    with pytest.raises(error):
+        async with firefox.cookie_options("firefox"):
+            pass
+    assert len(folders) == 1 and not Path(folders[0]).exists()

@@ -241,8 +241,8 @@ class SettingsDialog(_Form):
         self.sign_in.setToolTip(
             "For sites that ask you to sign in or prove you are not a robot, such as YouTube."
             " yt-dlp reads that browser's cookies on this computer and sends them only to the"
-            " site they belong to. In Firefox, sign in in a normal tab, not a container or private"
-            " one. YouTube can restrict accounts used for downloading."
+            " site they belong to. In Firefox, use a normal tab to sign in, not a container or"
+            " private one. YouTube can restrict accounts used for downloading."
         )
         self.form.addRow("Use &browser's sign-in", self.sign_in)
         self.auto_update = QCheckBox("Check for &updates at startup and once a day")
