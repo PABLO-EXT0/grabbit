@@ -79,3 +79,38 @@ def test_the_upload_goes_to_this_versions_release(monkeypatch, tmp_path):
     [command] = ran
     assert command[:4] == ["gh", "release", "upload", f"v{grabbit.__version__}"]
     assert str(out / "grabbit-firefox.xpi") in command and str(out / "updates.json") in command
+
+
+HAVE = {"grabbit-firefox.xpi", "updates.json", "SHA256SUMS"}
+LISTS = "abc  Grabbit-windows-x64.zip\ndef  grabbit-firefox.xpi\n123  updates.json\n"
+
+
+@pytest.mark.parametrize(
+    ("info", "expected"),
+    [
+        (None, "missing"),
+        ({"file": {"status": "unreviewed"}}, "pending"),
+        ({"file": None}, "pending"),
+        ({"file": {"status": "public"}}, "approved"),
+        ({"file": {"status": "disabled"}}, "rejected"),
+        ({"is_disabled": True, "file": {"status": "unreviewed"}}, "rejected"),
+    ],
+)
+def test_what_mozilla_has_done_with_a_version(info, expected):
+    assert firefox_release.decide(set(), "", lambda: info) == expected
+
+
+def test_a_release_with_the_addon_listed_is_left_alone():
+    def never():
+        raise AssertionError("asked Mozilla")
+
+    assert firefox_release.decide(HAVE, LISTS, never) == "done"
+
+
+def test_a_partial_upload_is_finished_from_the_published_xpi():
+    assets = {"grabbit-firefox.xpi", "SHA256SUMS"}
+    assert firefox_release.decide(assets, LISTS, lambda: None) == "use-published"
+    assert (
+        firefox_release.decide(HAVE, "abc  Grabbit-windows-x64.zip\n", lambda: None)
+        == "use-published"
+    )

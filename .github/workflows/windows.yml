@@ -164,24 +164,34 @@ jobs:
           name: grabbit-android
           path: out
       - run: mv out/grabbit-chrome-extension-*.zip out/grabbit-chrome-extension.zip # a name the README can link
+      - name: Checksums, which the app checks its update against
+        run: cd out && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS .
+      # Re-running all jobs must leave a published release alone.
+      - run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::notice::$GITHUB_REF_NAME is already published; leaving its files as they are."
+          else
+            gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --generate-notes --verify-tag
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # Apart from the release, so that Mozilla taking its time never holds the other files back.
+  # If it times out, "Re-run failed jobs" carries on: it finds the submission and adds the add-on.
+  firefox:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Sign the Firefox extension, if the repository has AMO keys
+      - name: Add the signed Firefox extension to the release, if the repository has AMO keys
         env:
           WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
           WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
-        run: |
-          if [[ -z $WEB_EXT_API_KEY || -z $WEB_EXT_API_SECRET ]]; then
-            echo "::notice::No AMO keys: sign by hand and run scripts/firefox_release.py (see README)."
-            exit 0
-          fi
-          rm -rf extension/tests extension/package.json # not part of the extension
-          npx --yes web-ext@10 sign --channel unlisted --source-dir extension --artifacts-dir signed
-          python3 scripts/firefox_release.py signed/*.xpi --out firefox
-          mv firefox/* out/
-      - name: Checksums, which the app checks its update against
-        run: cd out && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS .
-      - run: gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --generate-notes --verify-tag
-        env:
           GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/firefox_release.py --ci

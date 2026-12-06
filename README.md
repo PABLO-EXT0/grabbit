@@ -140,16 +140,22 @@ uv run python -m grabbit.app
 Chrome folder.
 
 **Release:** raise the version in `grabbit/__init__.py` and `extension/manifest.json`, then push
-the matching `v*` tag. GitHub Actions builds and publishes the Windows, Linux and Chrome files
-with `SHA256SUMS`. With the repository secrets `AMO_JWT_ISSUER` and `AMO_JWT_SECRET` (API keys
-from addons.mozilla.org) it also signs the Firefox extension and adds `grabbit-firefox.xpi` and
-`updates.json`. Without them, sign the extension yourself (unlisted) and upload both with:
+the matching `v*` tag. GitHub Actions builds and publishes the Windows, Linux, Android and Chrome
+files with `SHA256SUMS` straight away. A second job, `firefox`, needs the repository secrets
+`AMO_JWT_ISSUER` and `AMO_JWT_SECRET` (API keys from addons.mozilla.org): it submits the
+extension to Mozilla unless that version was submitted already, waits about 15 minutes for the
+approval, then adds `grabbit-firefox.xpi`, `updates.json` and their `SHA256SUMS` lines to the
+release. If Mozilla is slower, that job fails; use **Re-run failed jobs** on the run later. It
+finds the submission, waits again, and adds only what is missing (published files are never
+replaced, and the lines already in `SHA256SUMS` stay as they are). A version Mozilla rejected
+fails with its own message: release a new version. Without the keys, sign the extension
+yourself (unlisted) and upload both with:
 
 ```bash
 uv run python scripts/firefox_release.py path/to/signed.xpi --upload
 ```
 
-Until then, that release has no Firefox download and installed copies find no update.
+Until the add-on is on the release, installed copies find no Firefox update.
 
 **Android:** needs JDK 17 or newer, the Android SDK (platform 35) and Gradle 8.10.2:
 
