@@ -19,6 +19,7 @@ from ..osutil import find_tool, kill_group, own_session, replace
 from ..probe import FetchError, probe, safe_name
 from ..segmenter import download, part_path, parts_dir, reserve, retrying, unique_path
 from .base import DRM_MESSAGE, StreamError, output_name
+from .firefox import cookie_options
 from .mux import tools
 
 PROGRESS = (
@@ -32,14 +33,10 @@ GONE_WAIT = 5.0  # seconds before asking a site again for links it called gone
 BROWSERS = ("brave", "chrome", "chromium", "edge", "firefox", "opera", "vivaldi")
 SIGN_IN = (
     "The site wants proof that you are not a robot. Open it in your browser and sign in, then"
-    " choose that browser under Settings, Use my browser's sign-in, and try again. YouTube can"
-    " restrict an account that is used for downloading: a spare one is safer."
+    " choose that browser under Settings, Use my browser's sign-in, and try again. In Firefox,"
+    " sign in in a normal tab, not a container or private one. YouTube can restrict an account"
+    " that is used for downloading: a spare one is safer."
 )
-
-
-def cookie_options(browser: str) -> list[str]:
-    """yt-dlp's options to use the sign-in of `browser`; none when it is off or unknown."""
-    return ["--cookies-from-browser", browser] if browser in BROWSERS else []
 
 
 def explain(reason: str) -> str:
@@ -114,15 +111,16 @@ async def download_ytdlp(
             options.append(f"res:{job.max_height}," + SORT.format(""))
         else:
             options.append(SORT.format("res,"))
-    options += cookie_options(db.setting("cookies_from_browser", ""))
     for name, value in job.headers.items():
         if option := {"user-agent": "--user-agent", "referer": "--referer"}.get(name.lower()):
             options += [option, value]
-    command = [program, *options, "--", job.page_url]
     for attempt in range(1, GONE_TRIES + 1):
         work.mkdir(exist_ok=True)  # yt-dlp resumes from what is already in it
         (work / "title.txt").unlink(missing_ok=True)
-        code, errors = await _run(command, work, db, job.id, interval, report)
+        # A new copy of the cookies for each run, so that a retry sees the newest.
+        async with cookie_options(db.setting("cookies_from_browser", "")) as cookies:
+            command = [program, *options, *cookies, "--", job.page_url]
+            code, errors = await _run(command, work, db, job.id, interval, report)
         if not code:
             break
         reason = next((e for e in reversed(errors) if e.startswith("ERROR")), None)

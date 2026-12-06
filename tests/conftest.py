@@ -207,3 +207,12 @@ def runtime_dir(monkeypatch):
         # nor ask GitHub whether there is a newer version
         monkeypatch.setenv("GRABBIT_NO_UPDATE_CHECK", "1")
         yield Path(path)
+
+
+@pytest.fixture(autouse=True)
+def home(tmp_path_factory, monkeypatch):
+    """An empty home: no test may find the real Firefox profile and its cookies."""
+    path = tmp_path_factory.mktemp("home")
+    for name in ("HOME", "USERPROFILE", "XDG_CONFIG_HOME", "APPDATA", "LOCALAPPDATA"):
+        monkeypatch.setenv(name, str(path))
+    return path

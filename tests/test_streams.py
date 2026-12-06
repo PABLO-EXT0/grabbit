@@ -4,6 +4,7 @@ import asyncio
 import os
 import shutil
 import sqlite3
+import sys
 from contextlib import suppress
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from grabbit.core.osutil import WINDOWS
 from grabbit.core.streams import DRM_MESSAGE, ytdlp
 from tests import media
 from tests.helpers import drain, until
+from tests.test_firefox_cookies import make
 
 
 @pytest.fixture(scope="session")
@@ -545,10 +547,41 @@ async def test_jobs_from_an_older_database_still_work(tmp_path, server):
         assert (job.kind, job.status) == ("file", "done")
 
 
-def test_ytdlp_uses_a_browser_sign_in_only_when_chosen():
-    assert ytdlp.cookie_options("") == []
-    assert ytdlp.cookie_options("../evil") == []
-    assert ytdlp.cookie_options("firefox") == ["--cookies-from-browser", "firefox"]
+async def test_ytdlp_uses_a_browser_sign_in_only_when_chosen():
+    for off in ("", "../evil"):
+        async with ytdlp.cookie_options(off) as options:
+            assert options == []
+    async with ytdlp.cookie_options("chrome") as options:
+        assert options == ["--cookies-from-browser", "chrome"]
+
+
+async def test_the_ytdlp_download_gets_the_filtered_folder(
+    manager, server, out, home, tmp_path, monkeypatch
+):
+    profile = home / ".mozilla/firefox/abc.default"
+    make(profile / "cookies.sqlite").close()
+    seen = tmp_path / "seen"
+    script = tmp_path / "yt-dlp"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import sys, pathlib\n"
+        "arg = sys.argv[sys.argv.index('--cookies-from-browser') + 1]\n"
+        f"pathlib.Path({str(seen)!r}).write_text(arg)\n"
+        "print('ERROR: nope', file=sys.stderr); sys.exit(1)\n"
+    )
+    script.chmod(0o755)
+    real = shutil.which
+    monkeypatch.setattr(
+        shutil, "which", lambda n, *a: str(script) if n == "yt-dlp" else real(n, *a)
+    )
+    manager.cookies_from_browser = "firefox"
+    manager.add(
+        "http://example.test/watch", {}, out, kind="ytdlp", page_url="http://example.test/watch"
+    )
+    await drain(manager, 60)
+    arg = seen.read_text()
+    assert arg.startswith("firefox:")
+    assert not Path(arg.partition(":")[2]).exists()  # noqa: ASYNC240
 
 
 def test_a_bot_check_gets_a_next_step():

@@ -166,22 +166,23 @@ async def _read_links(url: str, limit: int, otherwise: str) -> Playlist:
 
 async def _ask_ytdlp(url: str, limit: int, browser: str = "") -> dict:
     options = ["--ignore-config", "--no-allow-unplayable-formats", "--flat-playlist", "-J"]
-    process = await asyncio.create_subprocess_exec(
-        *_command(),
-        *options,
-        *cookie_options(browser),
-        *("--playlist-end", str(limit + 1), "--", url),
-        stdin=asyncio.subprocess.DEVNULL,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        **own_session(),
-    )
-    try:
-        output, errors = await process.communicate()
-    finally:
-        if process.returncode is None:
-            kill_group(process.pid)
-            await process.wait()
+    async with cookie_options(browser) as cookies:
+        process = await asyncio.create_subprocess_exec(
+            *_command(),
+            *options,
+            *cookies,
+            *("--playlist-end", str(limit + 1), "--", url),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            **own_session(),
+        )
+        try:
+            output, errors = await process.communicate()
+        finally:
+            if process.returncode is None:
+                kill_group(process.pid)
+                await process.wait()
     if process.returncode:
         message = _explain(errors.decode(errors="replace"), process.returncode)
         raise (_Unlisted if message == NOTHING else PlaylistError)(message)
