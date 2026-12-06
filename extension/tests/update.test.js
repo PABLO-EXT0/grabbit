@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { beforeEach, test } from "node:test";
-import { reloadIfOutdated } from "../update.js";
+import { checkForUpdate, reloadIfOutdated, reloadNow, safeUrl } from "../update.js";
 
 const MINUTE = 60_000;
 let installed, asked, reloads, stored;
@@ -87,4 +87,85 @@ test("Firefox updates itself through update_url instead", async () => {
     manifest.browser_specific_settings.gecko.update_url,
     "https://github.com/PABLO-EXT0/grabbit/releases/latest/download/updates.json",
   );
+});
+
+// the button: a press checks, and changes nothing until pressed again
+const release = (tag, ...assets) => ({ tag_name: tag, draft: false, prerelease: false, assets: assets.map((name) => ({ name })) });
+const SIGNED = ["grabbit-firefox.xpi", "updates.json"];
+function github(list, status = 200) {
+  globalThis.fetch = async () => ({ ok: status === 200, status, json: async () => list });
+}
+
+test("Firefox: up to date", async () => {
+  chrome.runtime.getBrowserInfo = async () => ({});
+  github([release("v0.2.0", ...SIGNED), release("v0.1.0", ...SIGNED)]);
+  assert.deepEqual(await checkForUpdate(), { kind: "current" });
+});
+
+test("Firefox: a newer signed release gets the add-on link", async () => {
+  chrome.runtime.getBrowserInfo = async () => ({});
+  github([release("v0.10.0", ...SIGNED), release("v0.3.0", ...SIGNED)]);
+  assert.deepEqual(await checkForUpdate(), {
+    kind: "firefox",
+    version: "0.10.0",
+    url: "https://github.com/PABLO-EXT0/grabbit/releases/download/v0.10.0/grabbit-firefox.xpi",
+  });
+});
+
+test("Firefox: a newest release without its add-on is skipped", async () => {
+  chrome.runtime.getBrowserInfo = async () => ({});
+  github([release("v0.4.0", "grabbit-chrome-extension.zip"), release("v0.3.0", ...SIGNED)]);
+  assert.equal((await checkForUpdate()).version, "0.3.0");
+  github([release("v0.4.0"), release("v0.3.0", "grabbit-firefox.xpi")]); // no updates.json yet
+  assert.deepEqual(await checkForUpdate(), { kind: "current" });
+});
+
+test("a failed check says so", async () => {
+  chrome.runtime.getBrowserInfo = async () => ({});
+  github([], 403);
+  assert.deepEqual(await checkForUpdate(), { kind: "error", message: "GitHub answered 403" });
+  globalThis.fetch = async () => {
+    throw new TypeError("NetworkError");
+  };
+  assert.equal((await checkForUpdate()).kind, "error");
+  github({ message: "nope" });
+  assert.equal((await checkForUpdate()).kind, "error");
+});
+
+test("Chrome: files the app installed reload, once pressed", async () => {
+  github([release("v0.2.0")]);
+  assert.deepEqual(await checkForUpdate(), { kind: "reload", version: "0.3.0" });
+  assert.equal(reloads, 0);
+  await reloadNow("0.3.0"); // no 5-minute wait, and not stopped by the automatic reload's limit
+  assert.equal(reloads, 1);
+  await stored.local.set({ reloadedFor: "0.3.0" });
+  assert.equal((await checkForUpdate()).kind, "folder"); // still old after the reload
+  installed = "0.4.0";
+  assert.equal((await checkForUpdate()).kind, "reload");
+});
+
+test("Chrome: a release the app does not have yet points to the app", async () => {
+  installed = "0.2.0";
+  github([release("v0.5.0"), release("v0.2.0")]);
+  assert.deepEqual(await checkForUpdate(), {
+    kind: "app",
+    version: "0.5.0",
+    url: "https://github.com/PABLO-EXT0/grabbit/releases/tag/v0.5.0",
+  });
+  installed = null; // app not installed
+  github([release("v0.2.0"), release("v0.5.0-rc1"), { ...release("v9.0.0"), draft: true }]);
+  assert.deepEqual(await checkForUpdate(), { kind: "current" });
+});
+
+test("only this project's GitHub pages are opened", () => {
+  assert.ok(safeUrl("https://github.com/PABLO-EXT0/grabbit/releases/tag/v1.2.2"));
+  for (const url of [
+    "https://github.com/evil/grabbit/",
+    "https://github.com/PABLO-EXT0/grabbit/../../evil",
+    "http://github.com/PABLO-EXT0/grabbit/",
+    "https://github.com.evil.com/PABLO-EXT0/grabbit/",
+    "javascript:1",
+    undefined,
+  ])
+    assert.equal(safeUrl(url), false, String(url));
 });

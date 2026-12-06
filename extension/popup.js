@@ -1,3 +1,4 @@
+import { checkForUpdate, reloadNow, safeUrl } from "./update.js";
 import { fileName, formatSize, listed } from "./detect.js";
 
 const list = document.querySelector("#items");
@@ -35,6 +36,46 @@ playlist.addEventListener("click", async () => {
   playlist.disabled = false;
   if (reply?.ok) toast("ok", "Choose the videos in Grabbit.", "check");
   else toast("error", `Could not get the playlist: ${reply?.error}`, "alert");
+});
+
+document.querySelector("#version").textContent = chrome.runtime.getManifest().version;
+const update = document.querySelector("#update");
+let action; // what the next press does: null checks again
+update.addEventListener("click", async () => {
+  if (action) return action();
+  update.disabled = true;
+  toast("", "Checking for updates…", "spinner");
+  const found = await checkForUpdate();
+  update.disabled = false;
+  const release = (text, url) => {
+    toast("error", `${text} `, "alert");
+    if (!safeUrl(url)) return;
+    const link = document.createElement("a");
+    link.href = url;
+    link.textContent = "Open the release page";
+    link.addEventListener("click", (event) => {
+      event.preventDefault();
+      chrome.tabs.create({ url });
+    });
+    status.append(link);
+  };
+  if (found.kind === "current") toast("ok", "Grabbit is up to date.", "check");
+  else if (found.kind === "error") toast("error", `Could not check for updates: ${found.message}`, "alert");
+  else if (found.kind === "app") release(`Grabbit ${found.version} is out. Update the Grabbit app first.`, found.url);
+  else if (found.kind === "folder") release(`Grabbit ${found.version} is installed, but this copy loads from another folder: replace that folder.`, found.url);
+  else {
+    const reload = found.kind === "reload";
+    toast("ok", reload ? `Grabbit ${found.version} is installed: reload to use it.` : `Grabbit ${found.version} is available.`, "download");
+    update.textContent = `${reload ? "Reload to" : "Update to"} ${found.version}`;
+    action = () => {
+      action = null;
+      update.textContent = "Check for updates";
+      if (reload) return reloadNow(found.version);
+      // Firefox installs only from a click on a link in a page, never from tabs.create: this page has it
+      chrome.tabs.create({ url: chrome.runtime.getURL(`install.html?v=${found.version}`) });
+      window.close();
+    };
+  }
 });
 
 const ICONS = {

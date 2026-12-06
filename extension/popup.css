@@ -43,6 +43,10 @@ h1 { flex: 1; margin: 0; font-size: var(--fs-head); font-weight: 600; }
 #take-over-error { margin: var(--s1) 0 0; color: var(--danger); font-size: var(--fs-meta); }
 #take-over-error:empty { display: none; }
 
+.version { display: flex; gap: var(--s3); align-items: center; justify-content: space-between; margin-top: var(--s3); color: var(--text-muted); }
+.version .secondary { width: auto; padding: 0 var(--s3); color: var(--text); }
+#status a { color: var(--accent-ink); }
+
 main { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s3) var(--s4); }
 ul { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2); }
 li { display: grid; grid-template-columns: 32px 1fr auto; grid-template-areas: "kind info actions" "kind tabs tabs"; gap: var(--s1) var(--s3); align-items: center; padding: var(--s3); background: var(--surface); border: 1px solid var(--border); border-radius: var(--r2); transition: background var(--t-fast) var(--ease); }
@@ -86,3 +90,9 @@ footer { padding: 0 var(--s4) var(--s3); }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 @media (forced-colors: active) { .primary, .tabs button[aria-pressed="true"] { border: 1px solid ButtonText; } }
+
+/* install.html: the page the Firefox update button opens */
+.install { display: grid; gap: var(--s3); justify-items: start; padding: var(--s4); }
+.install p { margin: 0; }
+a.primary { text-decoration: none; }
+a.primary:focus-visible { outline-offset: 2px; }
