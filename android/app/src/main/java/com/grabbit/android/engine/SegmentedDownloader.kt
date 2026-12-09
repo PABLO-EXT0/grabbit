@@ -39,6 +39,7 @@ object SegmentedDownloader {
         job: DownloadJob,
         onProgress: suspend (downloaded: Long, total: Long, percent: Float, speedBps: Long) -> Unit
     ): String {
+        StorageHelper.requireDownloadsAccess(context)
         val workDir = File(StorageHelper.stagingDir(context), "job_${job.id}")
         val finished = fetch(httpClient, dao, job, workDir, onProgress)
         val subFolder = job.destDir.takeIf { it.isNotBlank() && it != "Downloads/Grabbit" }

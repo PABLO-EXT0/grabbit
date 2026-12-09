@@ -30,6 +30,7 @@ object YtDlpEngine {
         job: DownloadJob,
         onProgress: (progress: Float, etaSeconds: Long, line: String) -> Unit
     ): Pair<String, Long> {
+        StorageHelper.requireDownloadsAccess(context)
         val workDir = workDir(context, job.id)
         if (!workDir.exists()) workDir.mkdirs()
 
