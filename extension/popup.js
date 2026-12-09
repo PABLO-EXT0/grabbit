@@ -39,7 +39,7 @@ playlist.addEventListener("click", async () => {
   else toast("error", `Could not get the playlist: ${reply?.error}`, "alert");
 });
 
-document.querySelector("#version").textContent = chrome.runtime.getManifest().version;
+document.querySelector("#version").textContent = `v${chrome.runtime.getManifest().version}`;
 const update = document.querySelector("#update");
 function offer(found) {
   const reload = found.kind === "reload";
