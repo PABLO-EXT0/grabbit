@@ -31,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import com.grabbit.android.core.Links
+import com.grabbit.android.core.StorageHelper
 import com.grabbit.android.ui.MainViewModel
 import com.grabbit.android.ui.UpdateViewModel
 import com.grabbit.android.ui.screens.AddLinksDialog
@@ -50,6 +51,11 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { _ -> }
 
+    // Android 8 and 9: without it, finished downloads cannot be saved to Downloads.
+    private val storagePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -59,6 +65,11 @@ class MainActivity : ComponentActivity() {
             ) {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
+        }
+
+        if (StorageHelper.needsStoragePermission() && !StorageHelper.canWriteDownloads(this)) {
+            // Android stops showing the dialog itself once the user picks "Don't ask again".
+            storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
 
         handleShareIntent(intent)
