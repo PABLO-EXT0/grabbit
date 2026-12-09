@@ -134,7 +134,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 make lint test
 ```
 ```bash
-node --test extension/tests/
+node --test extension/tests/*.test.js
 ```
 ```bash
 uv run python -m grabbit.app
