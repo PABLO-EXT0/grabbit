@@ -1,4 +1,5 @@
 import { checkForUpdate, reloadNow, safeUrl } from "./update.js";
+import { withHidden } from "./prefs.js";
 import { fileName, formatSize, listed } from "./detect.js";
 
 const list = document.querySelector("#items");
@@ -40,6 +41,19 @@ playlist.addEventListener("click", async () => {
 
 document.querySelector("#version").textContent = chrome.runtime.getManifest().version;
 const update = document.querySelector("#update");
+function offer(found) {
+  const reload = found.kind === "reload";
+  toast("ok", reload ? `Grabbit ${found.version} is installed: reload to use it.` : `Grabbit ${found.version} is available.`, "download");
+  update.textContent = `${reload ? "Reload to" : "Update to"} ${found.version}`;
+  action = () => {
+    action = null;
+    update.textContent = "Check for updates";
+    if (reload) return reloadNow(found.version);
+    // Firefox installs only from a click on a link in a page, never from tabs.create: this page has it
+    chrome.tabs.create({ url: chrome.runtime.getURL(`install.html?v=${found.version}`) });
+    window.close();
+  };
+}
 let action; // what the next press does: null checks again
 update.addEventListener("click", async () => {
   if (action) return action();
@@ -64,18 +78,22 @@ update.addEventListener("click", async () => {
   else if (found.kind === "app") release(`Grabbit ${found.version} is out. Update the Grabbit app first.`, found.url);
   else if (found.kind === "folder") release(`Grabbit ${found.version} is installed, but this copy loads from another folder: replace that folder.`, found.url);
   else {
-    const reload = found.kind === "reload";
-    toast("ok", reload ? `Grabbit ${found.version} is installed: reload to use it.` : `Grabbit ${found.version} is available.`, "download");
-    update.textContent = `${reload ? "Reload to" : "Update to"} ${found.version}`;
-    action = () => {
-      action = null;
-      update.textContent = "Check for updates";
-      if (reload) return reloadNow(found.version);
-      // Firefox installs only from a click on a link in a page, never from tabs.create: this page has it
-      chrome.tabs.create({ url: chrome.runtime.getURL(`install.html?v=${found.version}`) });
-      window.close();
-    };
+    offer(found);
   }
+});
+
+// the daily background check may already have found one
+const { updateFound } = await chrome.storage.local.get("updateFound");
+if (updateFound) offer(updateFound);
+
+const showButton = document.querySelector("#show-button");
+const host = /^https?:/i.test(tab.url ?? "") ? new URL(tab.url).hostname : "";
+const { hiddenSites = [] } = await chrome.storage.local.get("hiddenSites");
+showButton.hidden = !hiddenSites.includes(host);
+showButton.addEventListener("click", async () => {
+  const { hiddenSites } = await chrome.storage.local.get("hiddenSites");
+  await chrome.storage.local.set({ hiddenSites: withHidden(hiddenSites, host, false) });
+  showButton.hidden = true;
 });
 
 const ICONS = {

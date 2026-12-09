@@ -91,3 +91,15 @@ export async function reloadIfOutdated(now = Date.now()) {
   await chrome.storage.local.set({ reloadedFor: installed });
   chrome.runtime.reload();
 }
+
+/** The daily check: remember what it found and flag it on the toolbar icon; installing stays a click. */
+export async function backgroundCheck() {
+  const found = await checkForUpdate();
+  if (found.kind === "error") return; // keep what we knew; try again tomorrow
+  if (found.kind === "current") {
+    await chrome.storage.local.remove("updateFound");
+    return chrome.action.setBadgeText({ text: "" });
+  }
+  await chrome.storage.local.set({ updateFound: found });
+  await chrome.action.setBadgeText({ text: "↑" });
+}

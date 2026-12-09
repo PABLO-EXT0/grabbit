@@ -2,6 +2,17 @@
 (() => {
   const buttons = new Map(); // video element -> button host
   let timer;
+  let hiddenSites = [];
+  let pos = { top: 8, right: 8 }; // same on every site; keep in step with prefs.js (content scripts cannot import)
+  const clamp = (v, max) => Math.min(Math.max(v, 0), Math.max(max, 0));
+  const load = () =>
+    chrome.storage.local.get(["hiddenSites", "buttonPos"]).then((s) => {
+      hiddenSites = s.hiddenSites ?? [];
+      pos = s.buttonPos ?? pos;
+      place();
+    }, () => {});
+  load();
+  chrome.storage.onChanged.addListener(load); // the popup's "Show download button" works without a reload
   let toast;
 
   function showToast(ok, text) {
@@ -36,6 +47,7 @@
     button.addEventListener("click", async (event) => {
       event.preventDefault();
       event.stopPropagation();
+      if (moved) return (moved = false); // that was a drag
       if (!event.isTrusted) return; // downloads are user-initiated only
       button.disabled = true; // starting the app takes a moment: no double downloads
       button.textContent = "Sending…";
@@ -50,7 +62,46 @@
       button.textContent = "Download";
       showToast(!!reply?.ok, reply?.ok ? "Sent to Grabbit." : `Not sent. ${reply?.error ?? ""}`);
     });
-    root.append(button);
+    const hide = document.createElement("button");
+    hide.type = "button";
+    hide.textContent = "×";
+    hide.title = "Hide the download button on this site";
+    hide.setAttribute("aria-label", hide.title);
+    hide.style.cssText =
+      "font:600 13px system-ui,sans-serif;color:#1c1506;background:#cda866;border:1px solid #1c1506;" +
+      "border-radius:6px;padding:6px 8px;margin-left:4px;cursor:pointer;";
+    hide.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!event.isTrusted) return;
+      chrome.storage.local.set({ hiddenSites: [...new Set([...hiddenSites, location.hostname])] }).catch(() => {});
+    });
+    // drag the button to move it: one spot for every site; a drag never counts as a click
+    let drag;
+    let moved = false;
+    button.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      drag = { x: event.clientX, y: event.clientY, start: { ...pos } };
+      moved = false;
+      button.setPointerCapture(event.pointerId);
+    });
+    button.addEventListener("pointermove", (event) => {
+      if (!drag) return;
+      const dx = event.clientX - drag.x;
+      const dy = event.clientY - drag.y;
+      if (!moved && Math.hypot(dx, dy) < 4) return;
+      moved = true;
+      const box = video.getBoundingClientRect();
+      pos = {
+        top: clamp(drag.start.top + dy, box.height - host.offsetHeight),
+        right: clamp(drag.start.right - dx, box.width - host.offsetWidth),
+      };
+      place();
+    });
+    button.addEventListener("pointerup", () => {
+      if (drag && moved) chrome.storage.local.set({ buttonPos: pos }).catch(() => {});
+      drag = null;
+    });
+    root.append(button, hide);
     return host;
   }
 
@@ -71,15 +122,20 @@
         box.top < innerHeight &&
         video.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
       let host = buttons.get(video);
-      if (!visible) {
+      if (!visible || hiddenSites.includes(location.hostname)) {
         if (host) host.style.display = "none";
         continue;
       }
       if (!host) buttons.set(video, (host = makeButton(video)));
       if (!host.isConnected) document.documentElement.append(host);
       host.style.display = "block";
-      host.style.top = `${Math.max(box.top, 0) + 8}px`;
-      host.style.right = `${Math.max(document.documentElement.clientWidth - box.right, 0) + 8}px`;
+      // saved offset from the video's top-right corner, kept inside the video and the viewport
+      const w = host.offsetWidth;
+      const h = host.offsetHeight;
+      const top = clamp(pos.top, box.height - h);
+      const right = clamp(pos.right, box.width - w);
+      host.style.top = `${clamp(box.top + top, innerHeight - h)}px`;
+      host.style.right = `${clamp(document.documentElement.clientWidth - box.right + right, document.documentElement.clientWidth - w)}px`;
     }
   }
 

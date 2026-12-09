@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { beforeEach, test } from "node:test";
-import { checkForUpdate, reloadIfOutdated, reloadNow, safeUrl } from "../update.js";
+import { backgroundCheck, checkForUpdate, reloadIfOutdated, reloadNow, safeUrl } from "../update.js";
 
 const MINUTE = 60_000;
 let installed, asked, reloads, stored;
@@ -168,4 +168,19 @@ test("only this project's GitHub pages are opened", () => {
     undefined,
   ])
     assert.equal(safeUrl(url), false, String(url));
+});
+
+test("background check flags a newer release and clears the flag when current", async () => {
+  const badges = [];
+  stored.local.remove = async (key) => void delete stored.local.values[key];
+  chrome.action = { setBadgeText: async ({ text }) => void badges.push(text) };
+  chrome.runtime.getBrowserInfo = undefined;
+  await backgroundCheck();
+  assert.deepEqual(stored.local.values.updateFound, { kind: "reload", version: "0.3.0" });
+  assert.deepEqual(badges, ["↑"]);
+  installed = "0.2.0";
+  globalThis.fetch = async () => ({ ok: true, json: async () => [] });
+  await backgroundCheck();
+  assert.equal(stored.local.values.updateFound, undefined);
+  assert.deepEqual(badges, ["↑", ""]);
 });

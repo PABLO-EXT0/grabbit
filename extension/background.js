@@ -9,7 +9,7 @@ import {
   references,
 } from "./detect.js";
 import { takeOver } from "./takeover.js";
-import { reloadIfOutdated } from "./update.js";
+import { backgroundCheck, reloadIfOutdated } from "./update.js";
 
 // Set `debug` in storage.local (from the background console) to log what is detected.
 let debug = false;
@@ -154,6 +154,12 @@ chrome.downloads.onCreated.addListener((download) => {
 // did an app update replace the folder this was loaded from? Asked at start and while browsing.
 const checkVersion = () => reloadIfOutdated().catch((error) => console.warn("[grabbit]", error));
 checkVersion();
+
+// about once a day, look for a newer release and flag it on the toolbar icon
+chrome.alarms.create("update-check", { delayInMinutes: 1, periodInMinutes: 24 * 60 });
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === "update-check") backgroundCheck().catch((error) => console.warn("[grabbit]", error));
+});
 
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (change.status === "complete") checkVersion();

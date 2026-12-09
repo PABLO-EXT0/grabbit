@@ -12,7 +12,8 @@
     "activeTab",
     "scripting",
     "nativeMessaging",
-    "downloads"
+    "downloads",
+    "alarms"
   ],
   "host_permissions": ["<all_urls>"],
   "background": {
