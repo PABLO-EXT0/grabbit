@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { beforeEach, test } from "node:test";
-import { backgroundCheck, checkForUpdate, reloadIfOutdated, reloadNow, safeUrl } from "../update.js";
+import { backgroundCheck, checkForUpdate, dropStaleUpdate, reloadIfOutdated, reloadNow, safeUrl } from "../update.js";
 
 const MINUTE = 60_000;
 let installed, asked, reloads, stored;
@@ -183,4 +183,17 @@ test("background check flags a newer release and clears the flag when current", 
   await backgroundCheck();
   assert.equal(stored.local.values.updateFound, undefined);
   assert.deepEqual(badges, ["↑", ""]);
+});
+
+test("a stored update that is installed now is dropped with its badge", async () => {
+  const badges = [];
+  stored.local.remove = async (key) => void delete stored.local.values[key];
+  chrome.action = { setBadgeText: async ({ text }) => void badges.push(text) };
+  stored.local.values.updateFound = { kind: "reload", version: "0.3.0" };
+  await dropStaleUpdate();
+  assert.ok(stored.local.values.updateFound); // 0.3.0 is still newer than 0.2.0
+  stored.local.values.updateFound.version = "0.2.0";
+  await dropStaleUpdate();
+  assert.equal(stored.local.values.updateFound, undefined);
+  assert.deepEqual(badges, [""]);
 });

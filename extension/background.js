@@ -9,7 +9,7 @@ import {
   references,
 } from "./detect.js";
 import { takeOver } from "./takeover.js";
-import { backgroundCheck, reloadIfOutdated } from "./update.js";
+import { backgroundCheck, dropStaleUpdate, reloadIfOutdated } from "./update.js";
 
 // Set `debug` in storage.local (from the background console) to log what is detected.
 let debug = false;
@@ -156,7 +156,11 @@ const checkVersion = () => reloadIfOutdated().catch((error) => console.warn("[gr
 checkVersion();
 
 // about once a day, look for a newer release and flag it on the toolbar icon
-chrome.alarms.create("update-check", { delayInMinutes: 1, periodInMinutes: 24 * 60 });
+dropStaleUpdate().catch((error) => console.warn("[grabbit]", error)); // installed since the last check
+// not on every service-worker wake: that would restart the delay
+chrome.alarms.get("update-check").then((alarm) => {
+  if (!alarm) chrome.alarms.create("update-check", { delayInMinutes: 1, periodInMinutes: 24 * 60 });
+});
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "update-check") backgroundCheck().catch((error) => console.warn("[grabbit]", error));
 });

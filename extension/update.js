@@ -93,6 +93,13 @@ export async function reloadIfOutdated(now = Date.now()) {
 }
 
 /** The daily check: remember what it found and flag it on the toolbar icon; installing stays a click. */
+export async function dropStaleUpdate() {
+  const { updateFound } = await chrome.storage.local.get("updateFound");
+  if (!updateFound || newer(updateFound.version, chrome.runtime.getManifest().version)) return;
+  await chrome.storage.local.remove("updateFound");
+  await chrome.action.setBadgeText({ text: "" });
+}
+
 export async function backgroundCheck() {
   const found = await checkForUpdate();
   if (found.kind === "error") return; // keep what we knew; try again tomorrow

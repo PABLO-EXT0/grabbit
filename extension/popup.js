@@ -1,4 +1,4 @@
-import { checkForUpdate, reloadNow, safeUrl } from "./update.js";
+import { checkForUpdate, newer, reloadNow, safeUrl } from "./update.js";
 import { withHidden } from "./prefs.js";
 import { fileName, formatSize, listed } from "./detect.js";
 
@@ -54,13 +54,7 @@ function offer(found) {
     window.close();
   };
 }
-let action; // what the next press does: null checks again
-update.addEventListener("click", async () => {
-  if (action) return action();
-  update.disabled = true;
-  toast("", "Checking for updates…", "spinner");
-  const found = await checkForUpdate();
-  update.disabled = false;
+function show(found) {
   const release = (text, url) => {
     toast("error", `${text} `, "alert");
     if (!safeUrl(url)) return;
@@ -77,23 +71,16 @@ update.addEventListener("click", async () => {
   else if (found.kind === "error") toast("error", `Could not check for updates: ${found.message}`, "alert");
   else if (found.kind === "app") release(`Grabbit ${found.version} is out. Update the Grabbit app first.`, found.url);
   else if (found.kind === "folder") release(`Grabbit ${found.version} is installed, but this copy loads from another folder: replace that folder.`, found.url);
-  else {
-    offer(found);
-  }
-});
-
-// the daily background check may already have found one
-const { updateFound } = await chrome.storage.local.get("updateFound");
-if (updateFound) offer(updateFound);
-
-const showButton = document.querySelector("#show-button");
-const host = /^https?:/i.test(tab.url ?? "") ? new URL(tab.url).hostname : "";
-const { hiddenSites = [] } = await chrome.storage.local.get("hiddenSites");
-showButton.hidden = !hiddenSites.includes(host);
-showButton.addEventListener("click", async () => {
-  const { hiddenSites } = await chrome.storage.local.get("hiddenSites");
-  await chrome.storage.local.set({ hiddenSites: withHidden(hiddenSites, host, false) });
-  showButton.hidden = true;
+  else offer(found);
+}
+let action; // what the next press does: null checks again
+update.addEventListener("click", async () => {
+  if (action) return action();
+  update.disabled = true;
+  toast("", "Checking for updates…", "spinner");
+  const found = await checkForUpdate();
+  update.disabled = false;
+  show(found);
 });
 
 const ICONS = {
@@ -246,3 +233,17 @@ chrome.storage.session.onChanged.addListener((changes) => {
   if (change && shown(change.newValue) !== shown(change.oldValue)) render(change.newValue);
 });
 render((await chrome.storage.session.get(key))[key]);
+
+const showButton = document.querySelector("#show-button");
+const host = /^https?:/i.test(tab.url ?? "") ? new URL(tab.url).hostname : "";
+const { hiddenSites = [] } = await chrome.storage.local.get("hiddenSites");
+showButton.hidden = !hiddenSites.includes(host);
+showButton.addEventListener("click", async () => {
+  const { hiddenSites } = await chrome.storage.local.get("hiddenSites");
+  await chrome.storage.local.set({ hiddenSites: withHidden(hiddenSites, host, false) });
+  showButton.hidden = true;
+});
+
+// the daily background check may already have found one; ignore it once it is installed
+const { updateFound } = await chrome.storage.local.get("updateFound");
+if (updateFound && newer(updateFound.version, chrome.runtime.getManifest().version)) show(updateFound);

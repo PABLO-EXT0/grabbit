@@ -3,7 +3,7 @@
   const buttons = new Map(); // video element -> button host
   let timer;
   let hiddenSites = [];
-  let pos = { top: 8, right: 8 }; // same on every site; keep in step with prefs.js (content scripts cannot import)
+  let pos = { top: 8, right: 8 }; // the same on every site
   const clamp = (v, max) => Math.min(Math.max(v, 0), Math.max(max, 0));
   const load = () =>
     chrome.storage.local.get(["hiddenSites", "buttonPos"]).then((s) => {
