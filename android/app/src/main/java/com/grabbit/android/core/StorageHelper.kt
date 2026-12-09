@@ -1,7 +1,9 @@
 package com.grabbit.android.core
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -14,6 +16,21 @@ import java.io.File
  * (optionally categorized into Video/Audio/Archives/Documents/Other).
  */
 object StorageHelper {
+    const val NO_STORAGE_PERMISSION =
+        "Grabbit may not save to Downloads. Allow Storage for Grabbit in Android settings, then retry."
+
+    /** Android 8 and 9 have no MediaStore.Downloads, so writing to Downloads takes WRITE_EXTERNAL_STORAGE. */
+    fun needsStoragePermission(sdkInt: Int = Build.VERSION.SDK_INT): Boolean = sdkInt < Build.VERSION_CODES.Q
+
+    fun canWriteDownloads(context: Context): Boolean =
+        !needsStoragePermission() ||
+            context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+
+    /** Called before a download starts, so nothing is fetched that could not be saved. */
+    fun requireDownloadsAccess(context: Context) {
+        if (!canWriteDownloads(context)) throw IllegalStateException(NO_STORAGE_PERMISSION)
+    }
+
 
     fun stagingDir(context: Context): File {
         val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "staging")
@@ -72,12 +89,19 @@ object StorageHelper {
                 ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: fileName
             return "Downloads/$relativeSubPath/$saved"
         } else {
+            // The finished file stays in staging, so a retry after allowing Storage does not download it again.
+            requireDownloadsAccess(context)
             @Suppress("DEPRECATION")
             val downloadsRoot = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             val targetDir = File(downloadsRoot, relativeSubPath)
-            if (!targetDir.exists()) targetDir.mkdirs()
+            if (!targetDir.exists() && !targetDir.mkdirs()) error("Could not create $targetDir")
             val targetFile = uniqueFile(targetDir, fileName)
-            sourceFile.copyTo(targetFile, overwrite = false)
+            try {
+                sourceFile.copyTo(targetFile, overwrite = false)
+            } catch (e: Throwable) {
+                targetFile.delete()
+                throw e
+            }
             sourceFile.delete()
             return targetFile.absolutePath
         }
