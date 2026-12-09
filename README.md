@@ -82,14 +82,14 @@ finds there.
   **Settings**), or when you press **Check for updates** there. It downloads the new `.apk`, checks
   it against `SHA256SUMS` and opens Android's installer, where you confirm. The first time, Android
   asks you to allow Grabbit to install apps. Running downloads stop; resume them afterwards.
-- **Firefox:** the signed `.xpi` updates itself. A temporary add-on does not. To check by hand, open
-  the gear in the extension popup and press **Check for updates**: a newer signed add-on becomes
+- **Firefox:** the signed `.xpi` updates itself. A temporary add-on does not. To check by hand, press
+  **Check for updates** at the bottom of the extension popup (its version shows next to the title): a newer signed add-on becomes
   **Update to …**, which opens a page whose **Install** link shows Firefox's install prompt.
 - **Chrome and others:** if you loaded the folder the app installs
   (`~/.local/share/grabbit/extension`, on Windows `%LOCALAPPDATA%\Grabbit\chrome-extension`), it
   reloads itself after an app update. A folder you unzipped yourself from the extension zip
   **cannot update itself**: replace it and press reload on `chrome://extensions`. **Check for
-  updates** in the popup's gear reloads files the app already installed, and otherwise says whether
+  updates** in the popup reloads files the app already installed, and otherwise says whether
   to update the app or that folder.
 - Versions before 0.2.0 do not update themselves: install 0.2.0 by hand once, app and extension.
 
