@@ -31,7 +31,6 @@ object StorageHelper {
         if (!canWriteDownloads(context)) throw IllegalStateException(NO_STORAGE_PERMISSION)
     }
 
-
     fun stagingDir(context: Context): File {
         val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "staging")
         if (!dir.exists()) dir.mkdirs()
