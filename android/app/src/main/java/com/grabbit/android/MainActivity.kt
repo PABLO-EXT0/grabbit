@@ -75,7 +75,8 @@ class MainActivity : ComponentActivity() {
         handleShareIntent(intent)
 
         setContent {
-            GrabbitTheme {
+            val themeMode by viewModel.settings.collectAsState()
+            GrabbitTheme(themeMode.themeMode) {
                 val jobs by viewModel.jobs.collectAsState()
                 val settings by viewModel.settings.collectAsState()
                 val ytDlpReady by viewModel.ytDlpReady.collectAsState()
@@ -205,7 +206,8 @@ class MainActivity : ComponentActivity() {
                                 update = update,
                                 onCheckUpdate = { updates.check() },
                                 onInstallUpdate = updates::install,
-                                onCheckUpdatesChange = { viewModel.updateCheckUpdates(it) }
+                                onCheckUpdatesChange = { viewModel.updateCheckUpdates(it) },
+                                onThemeModeChange = viewModel::updateThemeMode
                             )
                         }
                     }

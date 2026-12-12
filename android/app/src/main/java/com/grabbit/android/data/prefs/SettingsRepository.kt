@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.map
 
 internal val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "grabbit_settings")
 
+enum class ThemeMode { AUTO, DARK, LIGHT }
+
 data class GrabbitSettings(
     val segments: Int = 8,
     val maxConcurrent: Int = 3,
@@ -25,7 +27,8 @@ data class GrabbitSettings(
     val clipboardAutoDetect: Boolean = true,
     val playlistLimit: Int = 200,
     val wifiOnly: Boolean = false,
-    val checkUpdates: Boolean = true
+    val checkUpdates: Boolean = true,
+    val themeMode: ThemeMode = ThemeMode.AUTO
 )
 
 class SettingsRepository(private val context: Context) {
@@ -38,6 +41,7 @@ class SettingsRepository(private val context: Context) {
         val PLAYLIST_LIMIT = intPreferencesKey("playlist_limit")
         val WIFI_ONLY = booleanPreferencesKey("wifi_only")
         val CHECK_UPDATES = booleanPreferencesKey("check_updates")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
         val LIST_STATUS = stringPreferencesKey("list_status")
         val LIST_TYPE = stringPreferencesKey("list_type")
         val LIST_SITE = stringPreferencesKey("list_site")
@@ -60,7 +64,8 @@ class SettingsRepository(private val context: Context) {
             clipboardAutoDetect = prefs[Keys.CLIPBOARD_DETECT] ?: true,
             playlistLimit = prefs[Keys.PLAYLIST_LIMIT] ?: 200,
             wifiOnly = prefs[Keys.WIFI_ONLY] ?: false,
-            checkUpdates = prefs[Keys.CHECK_UPDATES] ?: true
+            checkUpdates = prefs[Keys.CHECK_UPDATES] ?: true,
+            themeMode = ThemeMode.entries.firstOrNull { it.name == prefs[Keys.THEME_MODE] } ?: ThemeMode.AUTO
         )
     }
 
@@ -84,6 +89,10 @@ class SettingsRepository(private val context: Context) {
             it[Keys.LIST_ASCENDING] = value.ascending
             it[Keys.LIST_ACTIVE_FIRST] = value.activeFirst
         }
+    }
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        context.dataStore.edit { it[Keys.THEME_MODE] = mode.name }
     }
 
     suspend fun setWifiOnly(enabled: Boolean) {
