@@ -1,0 +1,99 @@
+"""Typed application settings, stored as one JSON value in the database's settings table."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+
+from .ratelimit import SpeedProfile
+from .rules import SiteRule
+from .schedule import ON_FINISH, ScheduleRule
+
+KEY = "settings"
+THEMES = ("auto", "dark", "light")
+UNLIMITED = "Unlimited"
+MIB = 1024 * 1024
+
+
+def default_profiles() -> list[SpeedProfile]:
+    return [SpeedProfile(UNLIMITED, 0), SpeedProfile("Work", MIB), SpeedProfile("Night", 5 * MIB)]
+
+
+@dataclass
+class Settings:
+    """Everything the user can configure beyond `max_jobs` and `cookies_from_browser`.
+
+    Unknown or missing keys in stored data fall back to the defaults, so older and newer
+    versions can share a database.
+    """
+
+    profiles: list[SpeedProfile] = field(default_factory=default_profiles)
+    active_profile: str = UNLIMITED
+    schedule: list[ScheduleRule] = field(default_factory=list)  # empty: always on
+    on_queue_finish: str = "none"  # one of schedule.ON_FINISH
+    site_rules: list[SiteRule] = field(default_factory=list)  # the first match wins
+    takeover_min_bytes: int = 10 * MIB  # browser downloads smaller than this are left alone
+    theme: str = "auto"
+
+    def validate(self) -> None:
+        names = [p.name for p in self.profiles]
+        for profile in self.profiles:
+            profile.validate()
+        if len(set(names)) != len(names):
+            raise ValueError("speed profile names must be unique")
+        if self.active_profile not in names and self.active_profile != UNLIMITED:
+            raise ValueError(f"no speed profile {self.active_profile!r}")
+        for rule in self.schedule:
+            rule.validate()
+        if self.on_queue_finish not in ON_FINISH:
+            raise ValueError(f"on_queue_finish must be one of {', '.join(ON_FINISH)}")
+        for rule in self.site_rules:
+            rule.validate()
+            if rule.profile and rule.profile not in names and rule.profile != UNLIMITED:
+                raise ValueError(f"no speed profile {rule.profile!r}")
+        if self.takeover_min_bytes < 0:
+            raise ValueError("takeover_min_bytes can't be negative")
+        if self.theme not in THEMES:
+            raise ValueError(f"theme must be one of {', '.join(THEMES)}")
+
+    def profile(self, name: str | None = None) -> SpeedProfile:
+        """The named profile (default: the active one); unknown names mean unlimited."""
+        name = name or self.active_profile
+        return next((p for p in self.profiles if p.name == name), SpeedProfile(UNLIMITED, 0))
+
+    def to_json(self) -> str:
+        data = _plain(self)
+        return json.dumps(data, sort_keys=True)
+
+    @classmethod
+    def from_json(cls, text: str) -> Settings:
+        """Parse stored settings; anything unusable gives the defaults."""
+        try:
+            data = json.loads(text)
+            default = cls()
+            if not isinstance(data, dict):
+                return default
+            known = {
+                "profiles": lambda v: [SpeedProfile(**p) for p in v],
+                "schedule": lambda v: [
+                    ScheduleRule(**{**r, "days": tuple(r.get("days", range(7)))}) for r in v
+                ],
+                "site_rules": lambda v: [SiteRule(**r) for r in v],
+            }
+            values = {}
+            for key in default.__dataclass_fields__:
+                if key in data:
+                    values[key] = known[key](data[key]) if key in known else data[key]
+            settings = cls(**values)
+            settings.validate()
+            return settings
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return cls()
+
+
+def _plain(value):
+    if hasattr(value, "__dataclass_fields__"):
+        return {k: _plain(getattr(value, k)) for k in value.__dataclass_fields__}
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    return value

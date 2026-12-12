@@ -80,6 +80,15 @@ class Settings:
         self.store.setValue("quality", -1 if value is None else value)
 
     @property
+    def clipboard_watch(self) -> bool:
+        """Whether copied links are offered for download."""
+        return self._flag("clipboard_watch", False)
+
+    @clipboard_watch.setter
+    def clipboard_watch(self, value: bool) -> None:
+        self.store.setValue("clipboard_watch", "true" if value else "false")
+
+    @property
     def playlist_limit(self) -> int:
         return self._number("playlist_limit", 0)
 

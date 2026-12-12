@@ -302,3 +302,33 @@ async def test_page_downloads_run_two_at_a_time_and_apart(tmp_path, monkeypatch)
     assert pages[1] - pages[0] >= 0.3
     assert pages[2] - pages[0] >= 0.8  # waited for a place
     assert [kind for kind, _ in starts][1] == "file"  # which files don't need
+
+
+async def test_no_finished_event_when_the_run_only_failed(tmp_path, file_server):
+    async with Manager(tmp_path / "jobs.db", backoff=0.01, interval=0.05) as manager:
+        events = manager.subscribe_queue_events()
+        job_id = manager.add(file_server.url("missing.bin"), None, tmp_path, segments=1)
+        await until(lambda: manager.get(job_id).status == "failed")
+        await asyncio.sleep(0.4)
+        assert all(e.kind != "finished" for e in drain_events(events))
+
+
+async def test_no_finished_event_while_a_job_is_paused(tmp_path, file_server):
+    async with Manager(tmp_path / "jobs.db", interval=0.05) as manager:
+        events = manager.subscribe_queue_events()
+        manager.hold(True)
+        waiting = manager.add(file_server.url("1mb.bin"), None, tmp_path, segments=1)
+        await manager.pause(waiting)
+        manager.hold(False)
+        other = manager.add(file_server.url("1mb.bin"), None, tmp_path, segments=1)
+        await until(lambda: manager.get(other).status == "done")
+        await asyncio.sleep(0.4)
+        assert manager.get(waiting).status == "paused"
+        assert all(e.kind != "finished" for e in drain_events(events))
+
+
+def drain_events(events):
+    found = []
+    while not events.empty():
+        found.append(events.get_nowait())
+    return found

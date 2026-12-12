@@ -103,3 +103,19 @@ test("leaves other downloads to the browser", async () => {
   assert.equal(sent, undefined);
   assert.equal(cancelled(), false);
 });
+
+test("the size threshold comes from the stored setting (MB), default 10", async () => {
+  later = [{}];
+  stored.takeOverMb = 50;
+  await takeOver(download({ totalBytes: 20 * 1024 * 1024 }), new Set());
+  assert.equal(sent, undefined, "20 MB is below 50 MB");
+  await takeOver(download({ totalBytes: 50 * 1024 * 1024 }), new Set());
+  assert.equal(sent.kind, "file");
+  sent = undefined;
+  delete stored.takeOverMb;
+  await takeOver(download({ totalBytes: 9 * 1024 * 1024 }), new Set());
+  assert.equal(sent, undefined);
+  stored.takeOverMb = "junk";
+  await takeOver(download({ totalBytes: MIN_BYTES }), new Set());
+  assert.equal(sent.kind, "file");
+});

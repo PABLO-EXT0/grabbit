@@ -298,12 +298,12 @@ async def test_open_folder(window, service, file_server, tmp_path, monkeypatch):
 
 
 async def test_window_state_is_restored(window, service):
-    window.resize(900, 333)
+    window.resize(900, 420)
     window.table.setColumnWidth(columns.NAME, 321)
     window.close()
     restored = MainWindow(service)
     assert restored.table.columnWidth(columns.NAME) == 321
-    assert restored.height() == 333
+    assert restored.height() == 420
 
 
 def test_windows_and_dialogs_are_freed(qapp, tmp_path, settings):
