@@ -113,7 +113,12 @@ async def test_closing_hides_to_the_tray_and_quit_really_closes(service):
     assert window.isVisible()
     tray.activated(QSystemTrayIcon.ActivationReason.Trigger)
     assert not window.isVisible()
-    assert [a.text() for a in tray.menu.actions() if a.text()] == ["Show Grabbit", "Quit"]
+    assert [a.text() for a in tray.menu.actions() if a.text()] == [
+        "Show Grabbit",
+        "Add links from clipboard",
+        "Speed profile",
+        "Quit",
+    ]
     tray.menu.actions()[-1].trigger()
     assert closed == [True]
 
