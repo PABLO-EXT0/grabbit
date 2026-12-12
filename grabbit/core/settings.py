@@ -49,7 +49,7 @@ class Settings:
             raise ValueError(f"on_queue_finish must be one of {', '.join(ON_FINISH)}")
         for rule in self.site_rules:
             rule.validate()
-            if rule.profile and rule.profile not in names:
+            if rule.profile and rule.profile not in names and rule.profile != UNLIMITED:
                 raise ValueError(f"no speed profile {rule.profile!r}")
         if self.takeover_min_bytes < 0:
             raise ValueError("takeover_min_bytes can't be negative")

@@ -125,6 +125,9 @@ def apply_palette(app: QApplication, palette: theme.Palette) -> None:
     app.setStyleSheet(theme.stylesheet(palette))
 
 
+CLIP_REOFFER = 60.0  # seconds before a dismissed copied link may be offered again
+
+
 class MainWindow(QMainWindow):
     closed = Signal()
     notify = Signal(str, str)  # title, text: something the user may be waiting for
@@ -188,7 +191,8 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         self.setAcceptDrops(True)
         self._pending_links: list[str] = []  # copied links waiting for a click on the notice
-        self._clip_seen: set[str] = set()
+        self._clip_seen: dict[str, float] = {}  # link -> when it was last offered
+        self._own_copy: str | None = None
         self._last_sample = 0.0
         self._applied_theme = ""
         self.palette_dialog: CommandPalette | None = None
@@ -798,14 +802,18 @@ class MainWindow(QMainWindow):
     def _clipboard_changed(self) -> None:
         if not self.service.settings.clipboard_watch:
             return
+        text = QApplication.clipboard().text()
+        if text == self._own_copy:  # copied from inside Grabbit (Copy link)
+            return
+        now = time.monotonic()
         found = [
             url
-            for url in downloadable_urls(QApplication.clipboard().text())
-            if url not in self._clip_seen
+            for url in downloadable_urls(text)
+            if now - self._clip_seen.get(url, -CLIP_REOFFER) >= CLIP_REOFFER
         ]
         if not found:
             return
-        self._clip_seen.update(found)
+        self._clip_seen.update(dict.fromkeys(found, now))
         self.offer_links(found)
 
     def offer_links(self, links: list[str]) -> None:
@@ -1001,7 +1009,8 @@ class MainWindow(QMainWindow):
 
     def _copy_link(self) -> None:
         jobs = map(self.service.manager.get, self._selected())
-        QApplication.clipboard().setText("\n".join(job.page_url or job.url for job in jobs))
+        self._own_copy = "\n".join(job.page_url or job.url for job in jobs)
+        QApplication.clipboard().setText(self._own_copy)
 
     def _source(self, job_id: int) -> str:
         """The web page this download was found on, if it is one that may be opened."""
