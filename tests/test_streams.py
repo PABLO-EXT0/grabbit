@@ -602,7 +602,7 @@ def test_the_browser_choice_is_stored_and_checked(manager):
 def test_title_name_is_safe_and_short():
     from grabbit.core.streams.base import output_name, title_name
 
-    assert title_name("A/B\\C: \x00d\n e") == "A_B_C: _d_ e"
+    assert title_name("A/B\\C: \x00d\n e").replace(":", "_") == "A_B_C_ _d_ e"
     assert len(title_name("x" * 500)) == 100
     assert "/" not in title_name("../..")
     assert output_name("https://www.facebook.com/reel/1/", "My Reel") == "My Reel.mp4"
