@@ -55,8 +55,10 @@ def is_login_error(reason: str) -> bool:
 
 
 def _is_facebook(host: str) -> bool:
-    return host in ("fb.watch", "mbasic.facebook.com") or bool(HOSTS.match(host)) or host.endswith(
-        ".facebook.com"
+    return (
+        host in ("fb.watch", "mbasic.facebook.com")
+        or bool(HOSTS.match(host))
+        or host.endswith(".facebook.com")
     )
 
 
