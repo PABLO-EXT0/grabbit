@@ -18,7 +18,7 @@ from ..db import Database, Job
 from ..osutil import find_tool, kill_group, own_session, replace
 from ..probe import FetchError, probe, safe_name
 from ..segmenter import download, part_path, parts_dir, reserve, retrying, unique_path
-from .base import DRM_MESSAGE, StreamError, output_name
+from .base import DRM_MESSAGE, StreamError, output_name, title_name
 from .facebook import LOGIN_REQUIRED, is_login_error, resolve
 from .firefox import cookie_options
 from .mux import tools
@@ -94,7 +94,9 @@ async def download_ytdlp(
     ffmpeg, _ = tools()
     audio = job.max_height == 0
     suffix = ".m4a" if audio else ".mp4"
-    path = reserve(db, job, str(Path(output_name(job.url)).with_suffix(suffix)), suffix=suffix)
+    path = reserve(
+        db, job, str(Path(output_name(job.url, job.title)).with_suffix(suffix)), suffix=suffix
+    )
     work = parts_dir(path)
     options = [
         *("--ignore-config", "--no-allow-unplayable-formats", "--no-playlist"),
@@ -117,7 +119,9 @@ async def download_ytdlp(
     for name, value in job.headers.items():
         if option := {"user-agent": "--user-agent", "referer": "--referer"}.get(name.lower()):
             options += [option, value]
-    page_url = await resolve(job.page_url, job.headers)  # Facebook share links redirect
+    page_url = await resolve(
+        job.page_url, job.headers, browser=db.setting("cookies_from_browser", "")
+    )  # Facebook share links redirect
     for attempt in range(1, GONE_TRIES + 1):
         work.mkdir(exist_ok=True)  # yt-dlp resumes from what is already in it
         (work / "title.txt").unlink(missing_ok=True)
@@ -159,7 +163,9 @@ def _titled(db: Database, job: Job, path: Path, note: Path) -> Path:
         return path
     title = safe_name(title.replace("/", "_").replace("\\", "_"))
     if title in ("", "NA"):
-        return path
+        title = title_name(job.title or "")  # the page's own title, as the next best name
+        if not title:
+            return path
     target = path.with_name(safe_name(title + path.suffix))
     return path if target == path else unique_path(target, db.claimed_paths(job.id))
 

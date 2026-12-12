@@ -92,6 +92,7 @@ class Manager:
         max_height: int | None = None,
         page_url: str | None = None,
         categorize: bool = False,
+        title: str | None = None,
     ) -> int:
         """Queue a download into `dest` (a directory or a file name) and return its id.
 
@@ -100,6 +101,7 @@ class Manager:
         URL's extension. `max_height` limits which variant is picked; 0 means audio only.
         `page_url` is the web page a stream came from, for `use_ytdlp`. With `categorize`
         the file goes into a subfolder (Video, Audio, ...) chosen by its extension.
+        `title` (a page download only) names the file when yt-dlp finds no title of its own.
         """
         parsed = _web_url(url)
         if parsed is None:
@@ -130,7 +132,9 @@ class Manager:
                 kept[name] = value
         folder = str(dest).endswith((os.sep, os.altsep or os.sep))  # Windows also takes "/"
         target = os.path.abspath(dest) + (os.sep if folder else "")
-        job_id = self._db.add(url, kept, target, segments, kind, max_height, page_url, categorize)
+        job_id = self._db.add(
+            url, kept, target, segments, kind, max_height, page_url, categorize, title
+        )
         self._queue.emit(job_id)
         return job_id
 

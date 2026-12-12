@@ -597,3 +597,31 @@ def test_the_browser_choice_is_stored_and_checked(manager):
     assert manager.cookies_from_browser == "firefox"
     with pytest.raises(ValueError):
         manager.cookies_from_browser = "netscape"
+
+
+def test_title_name_is_safe_and_short():
+    from grabbit.core.streams.base import output_name, title_name
+
+    assert title_name("A/B\\C: \x00d\n e") == "A_B_C: _d_ e"
+    assert len(title_name("x" * 500)) == 100
+    assert "/" not in title_name("../..")
+    assert output_name("https://www.facebook.com/reel/1/", "My Reel") == "My Reel.mp4"
+    assert output_name("https://site.test/a/clip.mp4", "My Reel") == "clip.mp4"
+    assert output_name("https://site.test/", None) == "download.mp4"
+
+
+async def test_the_page_title_names_a_page_download_when_ytdlp_has_none(manager, out, tmp_path):
+    from grabbit.core.streams.ytdlp import _titled
+
+    manager.add("https://site.test/reel/1/", {}, out, kind="ytdlp", title="Our Trip")
+    job = manager.get(1)
+    note = tmp_path / "title.txt"
+    first = tmp_path / "out" / "x.mp4"
+    for text in ("NA", ""):
+        note.write_text(text)
+        assert _titled(manager._db, job, first, note).name == "Our Trip.mp4"
+    note.write_text("Real Title")
+    assert _titled(manager._db, job, first, note).name == "Real Title.mp4"
+    manager.add("https://site.test/reel/2/", {}, out, kind="ytdlp")
+    note.write_text("NA")
+    assert _titled(manager._db, manager.get(2), first, note) == first

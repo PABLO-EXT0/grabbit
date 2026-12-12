@@ -269,6 +269,7 @@ async def test_a_page_goes_to_ytdlp_when_installed(server, service, monkeypatch)
     assert (await send(message))["ok"]
     job = service.manager.get(1)
     assert (job.kind, job.url, job.page_url) == ("ytdlp", message["url"], message["url"])
+    assert job.title is None
 
 
 @pytest.fixture
@@ -308,3 +309,13 @@ async def test_nothing_is_sent_to_whoever_took_over_the_port(tcp):
             await send(add(cookies="session=private"))
         await until(lambda: len(received) == 2)
     assert received[1] == b"" and b"private" not in received[0]
+
+
+async def test_a_page_title_is_kept_as_a_safe_fallback_name(server, service, monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/yt-dlp")
+    message = {"type": "add", "kind": "page", "url": "http://site.test/reel/1/"}
+    assert (await send({**message, "title": "Trip/../home\n" + "x" * 300}))["ok"]
+    title = service.manager.get(1).title
+    assert title and "/" not in title and "\n" not in title and len(title) <= 100
+    assert (await send({**message, "title": "  "}))["ok"]
+    assert service.manager.get(2).title is None
