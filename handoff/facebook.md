@@ -41,3 +41,10 @@ node --test extension/tests/*.test.js
 
 ## Dependencies added
 - None.
+
+## Android (implemented, not compiled here; CI android job compiles)
+- `core/FacebookResolver.kt`: Kotlin mirror of streams/facebook.py (share regex, 8-hop manual redirect follow via OkHttp, https + Facebook hosts checked before every hop, Cookie only to those, login page raises `LoginRequiredException`, any other failure returns the original URL). Called from `YtDlpEngine.download` (`resolveShareLink`) with the WebView cookies when the job carries the browser-session marker. PlaylistExtractor is not changed.
+- `YtDlpEngine.errorMessage` maps Facebook login errors ("You must log in", "registered users", "No video found. Check if this post is accessible") to a "log in in the Browser tab" message.
+- Cookie bug confirmed by reading Python's cookiejar: the domain `.www.facebook.com` matches neither `www.facebook.com` nor `facebook.com`. `BrowserSession.cookieFile` now writes a host-only row for the host and a `.parent` domain row (www./m./web./mbasic. dropped), so facebook.com and www.facebook.com cookies reach yt-dlp. Affects all sites (ParsingTest updated).
+- Browser tab: an extended "Download" button (above the existing sniffed-media FAB) shows on any http(s) page once loading reaches 100%; it calls `onDownloadCurrentPage` (page URL + WebView cookies). No `<video>` polling.
+- Tests: `FacebookResolverTest`, `ParsingTest`.

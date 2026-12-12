@@ -68,18 +68,33 @@ object BrowserSession {
     /** A job header that is never sent: it says "use the cookies of the in-app browser". */
     const val HEADER = "Grabbit-Browser-Session"
 
+    /**
+     * Domain rows for a host. yt-dlp (Python's cookie jar) matches `.www.a.test` to neither `www.a.test`
+     * nor `a.test`, so the host itself is host-only and its parent (www., m., web., mbasic. dropped) is
+     * a domain cookie, as the WebView's own `.facebook.com` cookies are.
+     */
+    internal fun cookieDomains(host: String): List<Pair<String, String>> {
+        val parent = listOf("www.", "m.", "web.", "mbasic.").firstOrNull { host.startsWith(it) }
+            ?.let { host.removePrefix(it) } ?: host
+        return buildList {
+            add(host to "FALSE")
+            if ('.' in parent) add(".$parent" to "TRUE")
+        }
+    }
+
     /** A cookie file in the Netscape format yt-dlp reads, limited to the link's own host. */
     fun cookieFile(url: String, cookieHeader: String?): String? {
         if (!url.startsWith("http")) return null
         val host = url.substringAfter("://").takeWhile { it != '/' && it != '?' && it != '#' }
             .substringAfterLast('@').substringBefore(':').lowercase()
         val secure = if (url.startsWith("https")) "TRUE" else "FALSE"
-        val rows = cookieHeader.orEmpty().split(';').mapNotNull { pair ->
+        val domains = cookieDomains(host)
+        val rows = cookieHeader.orEmpty().split(';').map { pair ->
             val name = pair.substringBefore('=', "").trim()
             val value = pair.substringAfter('=', "").trim()
-            if (name.isEmpty() || (name + value).any { it < ' ' }) null
-            else ".$host\tTRUE\t/\t$secure\t0\t$name\t$value"
-        }
+            if (name.isEmpty() || (name + value).any { it < ' ' }) emptyList()
+            else domains.map { (domain, subdomains) -> "$domain\t$subdomains\t/\t$secure\t0\t$name\t$value" }
+        }.flatten()
         if (host.isEmpty() || rows.isEmpty()) return null
         return rows.joinToString("\n", prefix = "# Netscape HTTP Cookie File\n", postfix = "\n")
     }
