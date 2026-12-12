@@ -55,7 +55,22 @@ def is_login_error(reason: str) -> bool:
 
 
 def _is_facebook(host: str) -> bool:
-    return host == "fb.watch" or bool(HOSTS.match(host)) or host.endswith(".facebook.com")
+    return host in ("fb.watch", "mbasic.facebook.com") or bool(HOSTS.match(host)) or host.endswith(
+        ".facebook.com"
+    )
+
+
+def _allowed(url: str, trusted: frozenset[str]) -> bool:
+    """Whether `url` may be requested: https to a Facebook host (`trusted` hosts, for tests
+    with a local server, may also use http)."""
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return False
+    if host in trusted:
+        return parts.scheme in ("http", "https")
+    return parts.scheme == "https" and _is_facebook(host)
 
 
 def _is_login_page(url: str) -> bool:
@@ -63,36 +78,48 @@ def _is_login_page(url: str) -> bool:
     return bool(re.match(r"^/(login|checkpoint)(/|\.php|$)", parts.path, re.IGNORECASE))
 
 
-async def follow(url: str, cookie: str | None = None, client=None) -> str:
-    """The address `url` redirects to, by hand, so that each hop can be checked.
-    Raises StreamError for a login page. Network trouble leaves `url` as it is."""
+async def follow(
+    url: str,
+    cookie: str | None = None,
+    client=None,
+    trusted: frozenset[str] = frozenset(),
+) -> str:
+    """The address `url` redirects to, by hand, so that each hop is checked before it is
+    requested: https and a Facebook host only (`trusted` extra hosts are for tests). A hop that
+    fails the check, network trouble or too many hops leave the original `url`.
+    Raises StreamError for a login page."""
+    original = url
     own = client is None
     client = client or httpx.AsyncClient(timeout=TIMEOUT)
     try:
         for _ in range(HOPS):
+            if not _allowed(url, trusted):
+                return original
             headers = {"User-Agent": USER_AGENT, "Accept-Language": "en-US,en;q=0.9"}
-            if cookie and _is_facebook((urlsplit(url).hostname or "").lower()):
+            if cookie:
                 headers["Cookie"] = cookie
             try:
                 async with client.stream("GET", url, headers=headers) as response:
                     target = response.headers.get("location")
                     redirect = response.is_redirect and target
-            except httpx.HTTPError:
-                return url  # let yt-dlp try the address it was given
-            if not redirect:
-                break
-            url = urljoin(url, target)
-            if _is_login_page(url):
+                if not redirect:
+                    return url
+                url = urljoin(url, target)
+            except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+                return original  # let yt-dlp try the address it was given
+            if _allowed(url, trusted) and _is_login_page(url):
                 raise StreamError(LOGIN_REQUIRED)
-        return url
+        return original
     finally:
         if own:
             await client.aclose()
 
 
-async def resolve(url: str, headers: dict | None = None, client=None) -> str:
+async def resolve(
+    url: str, headers: dict | None = None, client=None, trusted: frozenset[str] = frozenset()
+) -> str:
     """`url` itself, or for a Facebook share link the page it leads to."""
     if not is_share_link(url):
         return url
     cookie = next((v for k, v in (headers or {}).items() if k.lower() == "cookie"), None)
-    return await follow(url, cookie, client)
+    return await follow(url, cookie, client, trusted)
