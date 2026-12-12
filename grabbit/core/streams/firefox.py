@@ -15,6 +15,7 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, closing
 
@@ -91,3 +92,41 @@ async def cookie_options(browser: str) -> AsyncIterator[list[str]]:
     finally:
         if folder:
             shutil.rmtree(folder, ignore_errors=True)
+
+
+def _host_matches(host: str, domain: str) -> bool:
+    host = host.lstrip(".").lower()
+    return host == domain or host.endswith("." + domain)
+
+
+def _read_cookie_header(source: str, domain: str) -> str | None:
+    with tempfile.TemporaryDirectory(prefix="grabbit-cookies-") as folder:  # private to the user
+        _copy_normal_cookies(source, folder)
+        with closing(sqlite3.connect(os.path.join(folder, "cookies.sqlite"))) as connection:
+            rows = connection.execute(
+                "SELECT host, name, value, isSecure, expiry FROM moz_cookies"
+            ).fetchall()
+    now = time.time()
+    pairs = [
+        f"{name}={value}"
+        for host, name, value, _secure, expiry in rows
+        # expiry is in seconds (older profiles: milliseconds); 0 is a session cookie
+        if _host_matches(host, domain)
+        and (not expiry or (expiry / 1000 if expiry > 1e11 else expiry) > now)
+        and value.isascii()
+        and not any(c in name + value for c in ";\r\n\0 ")
+    ]
+    return "; ".join(pairs) or None
+
+
+async def site_cookie(browser: str, domain: str) -> str | None:
+    """A `Cookie` header value with the normal-tab cookies Firefox holds for `domain` and its
+    subdomains. None for any other browser (the others encrypt theirs: yt-dlp does that, Grabbit
+    does not), when Firefox has none, or when anything goes wrong. The caller sends the value
+    over https to that site only, and never logs it."""
+    if browser != "firefox" or not (source := await asyncio.to_thread(profile_database)):
+        return None
+    try:
+        return await asyncio.to_thread(_read_cookie_header, source, domain)
+    except (OSError, sqlite3.Error):
+        return None

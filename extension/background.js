@@ -94,7 +94,7 @@ async function onResponse(details) {
   const found = classify(details);
   if (debug) console.log("[grabbit]", details.method, details.url.slice(0, 200), "→", found);
   if (!found) return;
-  if (found.sabr) return addPage(tabId, details);
+  if (found.sabr || found.page) return addPage(tabId, details);
   if (found.segment) return update(tabId, (items) => groupSegment(items, found.url));
   update(tabId, async (items) => {
     const tab = await chrome.tabs.get(tabId);
@@ -114,7 +114,7 @@ async function onResponse(details) {
   });
 }
 
-/** SABR streams cannot be saved from the network: offer the page itself, for yt-dlp. */
+/** SABR streams and Facebook chunks cannot be saved from the network: offer the page, for yt-dlp. */
 function addPage(tabId, details) {
   update(tabId, async (items) => {
     const tab = await chrome.tabs.get(tabId);

@@ -142,6 +142,7 @@ class AppService:
         page_url: str | None = None,
         max_height: int | None = None,
         categorize: bool | None = None,
+        title: str | None = None,
     ) -> int:
         """Queue a download and return its id. Raises ValueError for bad input.
 
@@ -160,6 +161,7 @@ class AppService:
             page_url=page_url,
             max_height=max_height,
             categorize=self.settings.categorize if categorize is None else categorize,
+            title=title,
         )
 
     def add_entry(

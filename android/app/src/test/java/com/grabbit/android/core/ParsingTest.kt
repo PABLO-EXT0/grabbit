@@ -33,11 +33,33 @@ class ParsingTest {
     @Test fun cookieFileStaysOnTheLinksHost() {
         val file = BrowserSession.cookieFile("https://www.a.test:443/v?x=1", "sid=abc; theme=a=b; junk")!!
         assertTrue(file.startsWith("# Netscape HTTP Cookie File\n"))
-        assertTrue(".www.a.test\tTRUE\t/\tTRUE\t0\tsid\tabc\n" in file)
+        assertTrue("www.a.test\tFALSE\t/\tTRUE\t0\tsid\tabc\n" in file)
+        assertTrue(".a.test\tTRUE\t/\tTRUE\t0\tsid\tabc\n" in file)
         assertTrue("\ttheme\ta=b\n" in file)
-        assertEquals(3, file.trim().lines().size)
+        assertEquals(5, file.trim().lines().size)
         assertNull(BrowserSession.cookieFile("https://a.test/", null))
         assertNull(BrowserSession.cookieFile("https://a.test/", "a=1\nevil\tx"))
+    }
+
+    @Test fun facebookCookiesMatchWwwAndBareHost() {
+        val file = BrowserSession.cookieFile("https://www.facebook.com/watch/?v=1", "c_user=1; xs=2")!!
+        assertTrue("www.facebook.com\tFALSE\t/\tTRUE\t0\tc_user\t1\n" in file)
+        assertTrue(".facebook.com\tTRUE\t/\tTRUE\t0\txs\t2\n" in file)
+        assertTrue(".www.facebook.com" !in file)
+        assertEquals(listOf("localhost" to "FALSE"), BrowserSession.cookieDomains("localhost"))
+    }
+
+    @Test fun cookieDomainsNeverWidenToPublicSuffix() {
+        assertEquals(
+            listOf("www.facebook.com" to "FALSE", ".facebook.com" to "TRUE"),
+            BrowserSession.cookieDomains("www.facebook.com"),
+        )
+        assertEquals(listOf("m.co.uk" to "FALSE"), BrowserSession.cookieDomains("m.co.uk"))
+        assertEquals(listOf("www.co.uk" to "FALSE"), BrowserSession.cookieDomains("www.co.uk"))
+        assertEquals(
+            listOf("www.a.test" to "FALSE", ".a.test" to "TRUE"),
+            BrowserSession.cookieDomains("www.a.test"),
+        )
     }
 
     @Test fun historyAndBookmarks() {

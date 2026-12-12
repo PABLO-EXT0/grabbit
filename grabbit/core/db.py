@@ -42,6 +42,7 @@ ADDED_COLUMNS = {
     "max_height": "INTEGER",  # streams: best variant no taller than this
     "page_url": "TEXT",  # the web page the media was found on, for the yt-dlp fallback
     "categorize": "INTEGER NOT NULL DEFAULT 0",  # sort into a subfolder by file type
+    "title": "TEXT",  # the page's title: a fallback name for a yt-dlp page download
 }
 
 
@@ -64,6 +65,7 @@ class Job:
     max_height: int | None
     page_url: str | None
     categorize: int
+    title: str | None = None
 
 
 @dataclass
@@ -115,11 +117,22 @@ class Database:
         max_height: int | None = None,
         page_url: str | None = None,
         categorize: bool = False,
+        title: str | None = None,
     ) -> int:
         return self._db.execute(
             "INSERT INTO jobs (url, headers, dest, segments, kind, max_height, page_url,"
-            " categorize) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (url, json.dumps(headers), dest, segments, kind, max_height, page_url, categorize),
+            " categorize, title) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                url,
+                json.dumps(headers),
+                dest,
+                segments,
+                kind,
+                max_height,
+                page_url,
+                categorize,
+                title,
+            ),
         ).lastrowid
 
     def get(self, job_id: int) -> Job:
