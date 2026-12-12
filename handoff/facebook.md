@@ -24,6 +24,13 @@ node --test extension/tests/*.test.js
 - Cookies for the resolve step come only from the job's Cookie header (desktop yt-dlp uses `--cookies-from-browser`, whose cookies Grabbit cannot read for Chrome). Without them, a signed-out share link reports the login advice; the user must enable browser cookies, and yt-dlp still gets them for the resolved URL. Caveat: the resolve step itself is unauthenticated, so a share link that needs a login always reports the advice, even with browser cookies enabled. If that proves wrong in practice, the resolve step should read cookies from the chosen browser (Firefox copy exists in `streams/firefox.py`).
 - The real share link was never requested.
 
+## Review fix
+- `follow` checks every hop, the first included, before requesting it: https and a Facebook host only (facebook.com subdomains, mbasic, fb.watch). A failing hop (other host, http, file://, invalid URL), httpx errors and the 8-hop limit all return the original URL; the cookie and login-page detection apply to Facebook hosts only. Tests reach a local server through the `trusted` parameter (hosts allowed over http), never set in production.
+
+## Follow-ups
+- Browser cookies (Firefox-only read in streams/firefox.py) are not used for the resolve step, so login-gated share links give the login advice.
+- Android needs the same resolve step (see below).
+
 ## Known issues
 - Not run here: tests/test_desktop, gui, ipc, playlist_gui, update_gui (no libEGL in sandbox). 9 test_streams failures plus test_host need real yt-dlp or the GUI stack and fail on main too.
 
