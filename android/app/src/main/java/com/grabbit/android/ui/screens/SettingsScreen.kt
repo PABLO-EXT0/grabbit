@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +27,13 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
@@ -43,12 +51,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.grabbit.android.BuildConfig
 import com.grabbit.android.core.Quality
 import com.grabbit.android.data.prefs.GrabbitSettings
+import com.grabbit.android.data.prefs.ThemeMode
 import com.grabbit.android.ui.UpdateState
 import com.grabbit.android.ui.theme.GrabbitColors
 import kotlin.math.roundToInt
@@ -69,8 +80,13 @@ fun SettingsScreen(
     update: UpdateState,
     onCheckUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
-    onCheckUpdatesChange: (Boolean) -> Unit
+    onCheckUpdatesChange: (Boolean) -> Unit,
+    onThemeModeChange: (ThemeMode) -> Unit = {}
 ) {
+    var query by remember { mutableStateOf("") }
+    val q = query.trim()
+    fun show(vararg keywords: String) = q.isEmpty() || keywords.any { it.contains(q, ignoreCase = true) }
+
     Scaffold(
         containerColor = GrabbitColors.Bg,
         topBar = {
@@ -91,7 +107,46 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            SettingCard(title = "Connections per HTTP file: ${settings.segments}") {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                placeholder = { Text("Search settings") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear search")
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            val appearanceShown = show("appearance", "theme", "dark", "light", "auto", "system", "color")
+            val downloadsShown = show("connections", "segments", "http", "concurrent", "parallel",
+                "quality", "resolution", "playlist", "wifi", "wi-fi", "network", "metered",
+                "categorize", "subfolders", "clipboard", "link", "organization", "downloads", "list", "size", "audio")
+            val systemShown = show("background", "battery", "updates", "release", "version",
+                "yt-dlp", "engine", "grabbit")
+
+            if (appearanceShown) GroupHeader("Appearance")
+            SettingCard(title = "Theme", visible = appearanceShown) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ThemeMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = settings.themeMode == mode,
+                            onClick = { onThemeModeChange(mode) },
+                            label = {
+                                Text(mode.name.lowercase().replaceFirstChar { it.uppercase() })
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (downloadsShown) GroupHeader("Downloads")
+            SettingCard(title = "Connections per HTTP file: ${settings.segments}", visible = show("connections", "segments", "http")) {
                 Slider(
                     value = settings.segments.toFloat(),
                     onValueChange = { onSegmentsChange(it.roundToInt()) },
@@ -100,7 +155,7 @@ fun SettingsScreen(
                 )
             }
 
-            SettingCard(title = "Max concurrent downloads: ${settings.maxConcurrent}") {
+            SettingCard(title = "Max concurrent downloads: ${settings.maxConcurrent}", visible = show("concurrent", "parallel", "downloads")) {
                 Slider(
                     value = settings.maxConcurrent.toFloat(),
                     onValueChange = { onMaxConcurrentChange(it.roundToInt()) },
@@ -109,14 +164,14 @@ fun SettingsScreen(
                 )
             }
 
-            SettingCard(title = "Default Quality") {
+            SettingCard(title = "Default Quality", visible = show("quality", "resolution", "audio")) {
                 QualitySelector(
                     quality = settings.maxHeight ?: Quality.BEST,
                     onSelect = { onMaxHeightChange(it.takeIf { chosen -> chosen != Quality.BEST }) }
                 )
             }
 
-            SettingCard(title = "Network") {
+            SettingCard(title = "Network", visible = show("network", "wifi", "wi-fi", "metered")) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
@@ -133,7 +188,7 @@ fun SettingsScreen(
                 }
             }
 
-            SettingCard(title = "Playlist List Size") {
+            SettingCard(title = "Playlist List Size", visible = show("playlist", "list", "size")) {
                 var expanded by remember { mutableStateOf(false) }
                 Box {
                     OutlinedButton(onClick = { expanded = true }) {
@@ -153,7 +208,7 @@ fun SettingsScreen(
                 }
             }
 
-            SettingCard(title = "Organization & Link Capture") {
+            SettingCard(title = "Organization & Link Capture", visible = show("categorize", "subfolders", "clipboard", "link", "organization")) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
@@ -187,7 +242,8 @@ fun SettingsScreen(
                 }
             }
 
-            SettingCard(title = "Background & Battery") {
+            if (systemShown) GroupHeader("System")
+            SettingCard(title = "Background & Battery", visible = show("background", "battery")) {
                 val context = LocalContext.current
                 val lifecycleOwner = LocalLifecycleOwner.current
                 val powerManager = remember { context.getSystemService(PowerManager::class.java) }
@@ -241,7 +297,7 @@ fun SettingsScreen(
                 }
             }
 
-            SettingCard(title = "Grabbit ${BuildConfig.VERSION_NAME}") {
+            SettingCard(title = "Grabbit ${BuildConfig.VERSION_NAME}", visible = show("updates", "release", "version", "grabbit")) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
@@ -273,7 +329,10 @@ fun SettingsScreen(
                 }
             }
 
-            SettingCard(title = "yt-dlp Engine") {
+            if (!appearanceShown && !downloadsShown && !systemShown) {
+                Text("No settings match \"$q\"", color = GrabbitColors.Muted)
+            }
+            SettingCard(title = "yt-dlp Engine", visible = show("yt-dlp", "engine", "update")) {
                 Button(
                     onClick = onUpdateYtDlp,
                     colors = ButtonDefaults.buttonColors(
@@ -297,8 +356,22 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingCard(title: String, content: @Composable () -> Unit) {
+private fun GroupHeader(text: String) {
+    Text(
+        text.uppercase(),
+        style = MaterialTheme.typography.labelMedium,
+        fontWeight = FontWeight.Bold,
+        color = GrabbitColors.AccentInk,
+        letterSpacing = 1.sp,
+        modifier = Modifier.padding(top = 8.dp, start = 2.dp)
+    )
+}
+
+@Composable
+private fun SettingCard(title: String, visible: Boolean = true, content: @Composable () -> Unit) {
+    if (!visible) return
     Card(
+        shape = RoundedCornerShape(10.dp),
         colors = CardDefaults.cardColors(containerColor = GrabbitColors.Surface),
         border = BorderStroke(1.dp, GrabbitColors.Border),
         modifier = Modifier.fillMaxWidth()
