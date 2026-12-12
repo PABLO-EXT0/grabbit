@@ -1,6 +1,7 @@
 """Speed profiles, schedule, site rules, clipboard helper, history search and settings."""
 
 import asyncio
+import os
 import sqlite3
 import time
 from datetime import datetime
@@ -216,11 +217,11 @@ def test_rules_applied_on_add(rules_manager, tmp_path):
     job = rules_manager.get(rules_manager.add("https://cdn.example.com/a.bin"))
     assert job.segments == 3
     assert job.speed_profile == "Work"
-    assert job.dest == str(tmp_path / "ex") + "/"
+    assert job.dest == os.path.join(str(tmp_path / "ex"), "")
     job = rules_manager.get(rules_manager.add("https://example.com/a.bin"))
     assert job.segments == 3
     video = rules_manager.get(rules_manager.add("https://other.org/clip.mp4"))
-    assert video.dest == str(tmp_path / "vid") + "/"
+    assert video.dest == os.path.join(str(tmp_path / "vid"), "")
     assert video.segments == 8 and video.speed_profile is None
     plain = rules_manager.get(rules_manager.add("https://other.org/a.zip"))
     assert "ex" not in plain.dest and "vid" not in plain.dest
