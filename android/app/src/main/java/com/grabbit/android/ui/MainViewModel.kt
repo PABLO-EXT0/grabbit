@@ -68,6 +68,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val heldForWifi: StateFlow<Boolean> = app.downloadManager.heldForWifi
 
+    fun updateThemeMode(mode: com.grabbit.android.data.prefs.ThemeMode) = viewModelScope.launch {
+        settingsRepo.setThemeMode(mode)
+    }
+
     fun updateWifiOnly(enabled: Boolean) = viewModelScope.launch {
         settingsRepo.setWifiOnly(enabled)
         downloadManager.pumpQueue()

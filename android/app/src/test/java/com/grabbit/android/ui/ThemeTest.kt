@@ -1,0 +1,26 @@
+package com.grabbit.android.ui
+
+import androidx.compose.ui.graphics.Color
+import com.grabbit.android.data.prefs.GrabbitSettings
+import com.grabbit.android.data.prefs.ThemeMode
+import com.grabbit.android.ui.theme.DarkPalette
+import com.grabbit.android.ui.theme.LightPalette
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ThemeTest {
+    @Test
+    fun themeDefaultsToAuto() {
+        assertEquals(ThemeMode.AUTO, GrabbitSettings().themeMode)
+    }
+
+    @Test
+    fun palettesMatchTokens() {
+        assertEquals(Color(0xFF111214), DarkPalette.bg)
+        assertEquals(Color(0xFFFFC847), DarkPalette.accent)
+        assertEquals(Color(0xFFFAF8F3), LightPalette.bg)
+        assertEquals(Color(0xFF8A5F00), LightPalette.accentInk)
+        assertTrue(DarkPalette.dark && !LightPalette.dark)
+    }
+}
