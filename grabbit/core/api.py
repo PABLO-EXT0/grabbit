@@ -6,6 +6,8 @@ import asyncio
 import os
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -14,10 +16,14 @@ from .categories import category
 from .db import Database, Job
 from .osutil import data_dir, find_tool
 from .probe import filename_from
-from .queue import Event, JobQueue
+from .queue import Event, JobQueue, QueueEvent
+from .rules import SiteRule, find_rule
+from .schedule import is_active
+from .settings import KEY as SETTINGS_KEY
+from .settings import Settings
 from .streams.ytdlp import BROWSERS, usable
 
-__all__ = ["Event", "Job", "Manager", "link_kind"]
+__all__ = ["Event", "HistoryPage", "Job", "Manager", "QueueEvent", "Settings", "link_kind"]
 
 DEFAULT_SEGMENTS = 8
 MAX_SEGMENTS = 32
@@ -33,6 +39,14 @@ ENGINE_HEADERS = {
 }
 # Other extensions `link_kind` takes for files, besides those that have a category.
 PROGRAMS = {".apk", ".appimage", ".bin", ".deb", ".dmg", ".exe", ".img", ".msi", ".rpm", ".torrent"}
+
+
+@dataclass(frozen=True)
+class HistoryPage:
+    items: list[Job]
+    total: int  # all matches, before paging
+    offset: int
+    limit: int
 
 
 class Manager:
@@ -64,6 +78,7 @@ class Manager:
             timeout=timeout,
             site_gap=site_gap,
         )
+        self._queue.refresh_settings()
 
     async def __aenter__(self):
         self.start()
@@ -85,16 +100,21 @@ class Manager:
         self,
         url: str,
         headers: Mapping[str, str] | None = None,
-        dest: Path | str = ".",
+        dest: Path | str | None = None,
         *,
-        segments: int = DEFAULT_SEGMENTS,
+        segments: int | None = None,
         kind: str | None = None,
         max_height: int | None = None,
         page_url: str | None = None,
         categorize: bool = False,
         title: str | None = None,
+        apply_rules: bool = True,
     ) -> int:
         """Queue a download into `dest` (a directory or a file name) and return its id.
+
+        A site/category rule (see `Settings.site_rules`) fills in what the caller left out:
+        `dest` (default: the current folder), `segments` (default 8) and a speed profile.
+        Values the caller passes always win; `apply_rules=False` ignores the rules.
 
         `kind` is "file", "stream" (an HLS or DASH manifest, saved as mp4), "ytdlp" (a web
         page) or "link" (find out whether it is a page or a file); by default it follows the
@@ -120,6 +140,17 @@ class Manager:
             kind = "ytdlp"  # it takes the audio out of anything, manifests and videos too
         if kind == "ytdlp":
             page_url = url if max_height == 0 else page_url or url
+        rule = (
+            find_rule(self.settings.site_rules, url, filename_from(None, url))
+            if apply_rules
+            else None
+        )
+        if dest is None:
+            dest = rule.folder if rule and rule.folder else "."
+            if rule and rule.folder:
+                dest = os.path.join(os.path.expanduser(rule.folder), "")
+        if segments is None:
+            segments = rule.max_segments if rule and rule.max_segments else DEFAULT_SEGMENTS
         if not 1 <= segments <= MAX_SEGMENTS:
             raise ValueError(f"segments must be between 1 and {MAX_SEGMENTS}")
         kept = {}
@@ -133,7 +164,16 @@ class Manager:
         folder = str(dest).endswith((os.sep, os.altsep or os.sep))  # Windows also takes "/"
         target = os.path.abspath(dest) + (os.sep if folder else "")
         job_id = self._db.add(
-            url, kept, target, segments, kind, max_height, page_url, categorize, title
+            url,
+            kept,
+            target,
+            segments,
+            kind,
+            max_height,
+            page_url,
+            categorize,
+            title,
+            rule.profile if rule else None,
         )
         self._queue.emit(job_id)
         return job_id
@@ -217,6 +257,83 @@ class Manager:
         if value < 1:
             raise ValueError("max_jobs must be at least 1")
         self._db.set_setting("max_jobs", str(value))
+
+    # --- settings, speed profiles, schedule
+
+    @property
+    def settings(self) -> Settings:
+        """The current settings (a copy: change it and pass it to `save_settings`)."""
+        raw = self._db.setting(SETTINGS_KEY, "")
+        return Settings.from_json(raw) if raw else Settings()
+
+    def save_settings(self, settings: Settings) -> None:
+        """Validate and store the settings; the queue applies them within a moment.
+
+        Speed limits, the schedule and rules take effect without a restart, also in other
+        processes sharing the database. Raises ValueError for invalid settings.
+        """
+        settings.validate()
+        self._db.set_setting(SETTINGS_KEY, settings.to_json())
+        self._queue.refresh_settings()
+
+    def set_active_profile(self, name: str) -> None:
+        """Switch the global speed cap to the named profile, also while downloading."""
+        settings = self.settings
+        settings.active_profile = name
+        self.save_settings(settings)
+
+    def schedule_active(self, now: datetime | None = None) -> bool:
+        """Whether the schedule lets the queue run at `now` (default: right now)."""
+        return is_active(self.settings.schedule, now or datetime.now())
+
+    def rule_for(self, url: str) -> SiteRule | None:
+        """The site/category rule `add` would apply to this address."""
+        return find_rule(self.settings.site_rules, url, filename_from(None, url))
+
+    def subscribe_queue_events(self, maxsize: int = 100) -> asyncio.Queue[QueueEvent]:
+        """Events about the queue: "finished" (carrying the on-finish action for the GUI to
+        perform), "schedule_on" and "schedule_off"."""
+        queue = asyncio.Queue(maxsize)
+        self._queue.queue_subscribers.add(queue)
+        return queue
+
+    def unsubscribe_queue_events(self, queue: asyncio.Queue) -> None:
+        self._queue.queue_subscribers.discard(queue)
+
+    # --- history
+
+    def search_history(
+        self,
+        text: str = "",
+        *,
+        site: str = "",
+        category: str = "",
+        status: str = "",
+        since: str | None = None,
+        until: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> HistoryPage:
+        """Finished (done or failed) jobs, newest first. `status` narrows to one of them.
+
+        `text` matches the address, file path, title or error; `site` a host and its
+        subdomains; `category` Video, Audio, Archives, Documents or Other; `since`/`until`
+        are ISO dates or timestamps on the time the job was added (a bare `until` date
+        includes that day).
+        """
+        if status and status not in ("done", "failed"):
+            raise ValueError("status must be done or failed")
+        items, total = self._db.search(
+            text=text,
+            site=site,
+            category=category,
+            statuses=(status,) if status else ("done", "failed"),
+            since=since,
+            until=until,
+            limit=limit,
+            offset=offset,
+        )
+        return HistoryPage(items, total, offset, limit)
 
     @property
     def cookies_from_browser(self) -> str:
