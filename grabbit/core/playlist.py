@@ -16,7 +16,8 @@ from . import pagelinks
 from .api import _web_url
 from .osutil import find_tool, kill_group, own_session
 from .probe import filename_from, safe_name
-from .streams.base import DRM_MESSAGE, best
+from .streams.base import DRM_MESSAGE, StreamError, best
+from .streams.facebook import LOGIN_REQUIRED, is_login_error, resolve
 from .streams.ytdlp import SIGN_IN, cookie_options
 
 LIMIT = 200  # listed unless the user asks for more
@@ -166,6 +167,10 @@ async def _read_links(url: str, limit: int, otherwise: str) -> Playlist:
 
 async def _ask_ytdlp(url: str, limit: int, browser: str = "") -> dict:
     options = ["--ignore-config", "--no-allow-unplayable-formats", "--flat-playlist", "-J"]
+    try:
+        url = await resolve(url)  # Facebook share links redirect to the real page
+    except StreamError as error:
+        raise PlaylistError(str(error)) from error
     async with cookie_options(browser) as cookies:
         process = await asyncio.create_subprocess_exec(
             *_command(),
@@ -216,6 +221,8 @@ def _explain(errors: str, code: int) -> str:
         return "The site is limiting requests. Wait a while and try again."
     if "not a bot" in low:
         return SIGN_IN
+    if is_login_error(reason):
+        return LOGIN_REQUIRED
     if re.search(LOGIN, low):
         return "This page needs a login or is private, which Grabbit doesn't support."
     return f"yt-dlp: {reason[:300]}"

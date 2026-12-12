@@ -231,6 +231,7 @@ async def test_ytdlp_is_run_without_cookies_and_its_output_read(fake):
         ("ERROR: [x] Private video. Sign in if you have access", "needs a login"),
         ("ERROR: [x] This video is only available for registered users", "needs a login"),
         ("ERROR: [x] This video is DRM protected", DRM_MESSAGE),
+        ("ERROR: [facebook] 1: No video found. Check if this post is accessible", "logged in"),
         ("ERROR: something odd", "something odd"),
         ("ERROR: [x] HTTP Error 429: Too Many Requests", "limiting requests"),
     ],
@@ -332,3 +333,15 @@ async def test_cancelling_kills_ytdlp(fake):
         await task
     await asyncio.sleep(2.5)
     assert not (folder / "survived").exists()
+
+
+async def test_a_facebook_login_redirect_is_explained(fake, monkeypatch):
+    from grabbit.core.streams import StreamError
+
+    async def refused(url, headers=None, client=None):
+        raise StreamError("Facebook needs you to be logged in: enable browser cookies")
+
+    monkeypatch.setattr(playlist, "resolve", refused)
+    fake("print('{}')\n")
+    with pytest.raises(PlaylistError, match="logged in"):
+        await playlist.list_playlist("https://www.facebook.com/share/v/1")

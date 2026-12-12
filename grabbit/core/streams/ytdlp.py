@@ -19,6 +19,7 @@ from ..osutil import find_tool, kill_group, own_session, replace
 from ..probe import FetchError, probe, safe_name
 from ..segmenter import download, part_path, parts_dir, reserve, retrying, unique_path
 from .base import DRM_MESSAGE, StreamError, output_name
+from .facebook import LOGIN_REQUIRED, is_login_error, resolve
 from .firefox import cookie_options
 from .mux import tools
 
@@ -44,6 +45,8 @@ def explain(reason: str) -> str:
     low = reason.lower()
     if "not a bot" in low:
         return SIGN_IN
+    if is_login_error(reason):
+        return LOGIN_REQUIRED
     return f"yt-dlp: {reason[:300]}"
 
 
@@ -114,12 +117,13 @@ async def download_ytdlp(
     for name, value in job.headers.items():
         if option := {"user-agent": "--user-agent", "referer": "--referer"}.get(name.lower()):
             options += [option, value]
+    page_url = await resolve(job.page_url, job.headers)  # Facebook share links redirect
     for attempt in range(1, GONE_TRIES + 1):
         work.mkdir(exist_ok=True)  # yt-dlp resumes from what is already in it
         (work / "title.txt").unlink(missing_ok=True)
         # A new copy of the cookies for each run, so that a retry sees the newest.
         async with cookie_options(db.setting("cookies_from_browser", "")) as cookies:
-            command = [program, *options, *cookies, "--", job.page_url]
+            command = [program, *options, *cookies, "--", page_url]
             code, errors = await _run(command, work, db, job.id, interval, report)
         if not code:
             break
