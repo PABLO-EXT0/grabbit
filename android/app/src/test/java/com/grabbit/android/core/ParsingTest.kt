@@ -49,6 +49,19 @@ class ParsingTest {
         assertEquals(listOf("localhost" to "FALSE"), BrowserSession.cookieDomains("localhost"))
     }
 
+    @Test fun cookieDomainsNeverWidenToPublicSuffix() {
+        assertEquals(
+            listOf("www.facebook.com" to "FALSE", ".facebook.com" to "TRUE"),
+            BrowserSession.cookieDomains("www.facebook.com"),
+        )
+        assertEquals(listOf("m.co.uk" to "FALSE"), BrowserSession.cookieDomains("m.co.uk"))
+        assertEquals(listOf("www.co.uk" to "FALSE"), BrowserSession.cookieDomains("www.co.uk"))
+        assertEquals(
+            listOf("www.a.test" to "FALSE", ".a.test" to "TRUE"),
+            BrowserSession.cookieDomains("www.a.test"),
+        )
+    }
+
     @Test fun historyAndBookmarks() {
         val a = Page("https://a.test/", "A")
         val b = Page("https://b.test/", "B")
