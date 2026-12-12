@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -334,6 +335,20 @@ fun BrowserSnifferScreen(
                     }
                 }
             )
+            if (loadProgress >= 100 && (pageUrl.startsWith("http://") || pageUrl.startsWith("https://"))) {
+                ExtendedFloatingActionButton(
+                    onClick = {
+                        onDownloadCurrentPage(pageUrl, pageTitle)
+                        Toast.makeText(context, "Download queued", Toast.LENGTH_SHORT).show()
+                    },
+                    containerColor = GrabbitColors.Accent,
+                    contentColor = GrabbitColors.AccentText,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 88.dp)
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null)
+                    Text("  Download")
+                }
+            }
             FloatingActionButton(
                 onClick = { showSniffedSheet = true },
                 containerColor = GrabbitColors.Accent,

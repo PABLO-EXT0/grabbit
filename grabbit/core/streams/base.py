@@ -1,5 +1,6 @@
 """What the HLS and DASH parsers share."""
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -52,5 +53,16 @@ def best[T](
     return min(items, key=lambda item: (height(item), bandwidth(item)))
 
 
-def output_name(url: str) -> str:
+def title_name(text: str, limit: int = 100) -> str:
+    """A page title as a safe, short file name stem. May be empty."""
+    text = text.encode(errors="replace").decode()  # lone surrogates can't be stored
+    text = re.sub(r"[/\\\x00-\x1f\x7f-\x9f]", "_", text)
+    text = re.sub(r"\s+", " ", text)[:limit]
+    return safe_name(text).rstrip(" .")
+
+
+def output_name(url: str, title: str | None = None) -> str:
+    """The first name for a download of `url`; `title` stands in when the URL path has none."""
+    if title and not safe_name(httpx.URL(url).path) and (stem := title_name(title)):
+        return safe_name(stem + ".mp4")
     return safe_name(PurePosixPath(filename_from(None, url)).stem + ".mp4")

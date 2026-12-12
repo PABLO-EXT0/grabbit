@@ -4,6 +4,7 @@ import android.content.Context
 import android.webkit.CookieManager
 import com.grabbit.android.core.BrowserSession
 import com.grabbit.android.core.Categories
+import com.grabbit.android.core.FacebookResolver
 import com.grabbit.android.core.Quality
 import com.grabbit.android.core.StorageHelper
 import com.grabbit.android.data.model.DownloadJob
@@ -13,8 +14,10 @@ import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import okhttp3.OkHttpClient
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 object YtDlpEngine {
 
@@ -31,6 +34,14 @@ object YtDlpEngine {
         onProgress: (progress: Float, etaSeconds: Long, line: String) -> Unit
     ): Pair<String, Long> {
         StorageHelper.requireDownloadsAccess(context)
+        return downloadResolved(context, resolveShareLink(job), onProgress)
+    }
+
+    private fun downloadResolved(
+        context: Context,
+        job: DownloadJob,
+        onProgress: (progress: Float, etaSeconds: Long, line: String) -> Unit
+    ): Pair<String, Long> {
         val workDir = workDir(context, job.id)
         if (!workDir.exists()) workDir.mkdirs()
 
@@ -107,6 +118,21 @@ object YtDlpEngine {
         request.addOption("--js-runtimes", "quickjs:$nativeLibDir/libqjs.so")
     }
 
+    /** A Facebook share link becomes the page it leads to; a sign-in wall says so. Other links are untouched. */
+    private fun resolveShareLink(job: DownloadJob): DownloadJob {
+        if (!FacebookResolver.isShareLink(job.url)) return job
+        val cookie = if (BrowserSession.HEADER in parseHeaders(job.headersJson)) {
+            runCatching { CookieManager.getInstance().getCookie(job.url) }.getOrNull()
+        } else null
+        val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build()
+        val target = try {
+            FacebookResolver.resolve(job.url, cookie, client)
+        } catch (e: FacebookResolver.LoginRequiredException) {
+            throw IllegalStateException(FacebookResolver.LOGIN_REQUIRED)
+        }
+        return if (target == job.url) job else job.copy(url = target)
+    }
+
     /** The cookies the in-app browser holds for this link now, if the download was started there. */
     private fun browserCookies(job: DownloadJob): String? {
         if (BrowserSession.HEADER !in parseHeaders(job.headersJson)) return null
@@ -174,6 +200,7 @@ object YtDlpEngine {
         return when {
             "DRM" in line -> "Protected content (DRM): this video cannot be downloaded."
             "not a bot" in line -> SIGN_IN
+            FacebookResolver.isLoginError(line) -> FacebookResolver.LOGIN_REQUIRED
             else -> line
         }
     }
