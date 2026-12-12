@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -374,7 +375,8 @@ fun BrowserSnifferScreen(
                     modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 88.dp)
                 ) {
                     Icon(Icons.Default.Download, contentDescription = null)
-                    Text("  Download")
+                    Spacer(Modifier.width(8.dp))
+                    Text("Download", fontWeight = FontWeight.SemiBold)
                 }
             }
             FloatingActionButton(
