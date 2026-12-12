@@ -12,6 +12,7 @@ import shutil
 import sqlite3
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 
@@ -21,7 +22,10 @@ from .db import Database, Job
 from .errors import describe
 from .osutil import replace, try_lock
 from .probe import FetchError, safe_name
+from .ratelimit import TokenBucket
+from .schedule import is_active
 from .segmenter import download, part_path, parts_dir, unique_path
+from .settings import KEY, Settings
 from .streams.base import StreamError
 from .streams.download import download_stream
 from .streams.ytdlp import download_link, download_ytdlp, usable
@@ -47,6 +51,18 @@ class Event:
     kind: str = "file"  # for streams, downloaded and size count segments
 
 
+@dataclass(frozen=True)
+class QueueEvent:
+    """Something about the queue as a whole, for `subscribe_queue_events`.
+
+    `kind` is "finished" (everything this process ran is done; `action` is the user's
+    on-finish choice, which the GUI carries out), "schedule_off" or "schedule_on".
+    """
+
+    kind: str
+    action: str = "none"
+
+
 class JobQueue:
     def __init__(
         self,
@@ -68,6 +84,14 @@ class JobQueue:
         )
         self.site_gap = site_gap
         self.held = False
+        self.now = datetime.now  # replaceable in tests
+        self.settings = Settings()
+        self._raw: str | None = None
+        self.bucket = TokenBucket()  # the active profile's cap, for every job
+        self.profile_buckets: dict[str, TokenBucket] = {}  # caps a site rule gave some jobs
+        self._on_schedule = True
+        self._ran = False
+        self.queue_subscribers: set[asyncio.Queue] = set()
         self._site_started = float("-inf")
         self.tasks: dict[int, asyncio.Task] = {}
         self.subscribers: set[asyncio.Queue] = set()
@@ -77,6 +101,45 @@ class JobQueue:
     @property
     def max_jobs(self) -> int:
         return int(self.db.setting("max_jobs", str(DEFAULT_MAX_JOBS)))
+
+    # --- settings, schedule
+
+    def refresh_settings(self) -> None:
+        """Pick up settings saved by this or another process and apply the speed caps."""
+        raw = self.db.setting(KEY, "")
+        if raw == self._raw:
+            return
+        self._raw = raw
+        self.settings = Settings.from_json(raw) if raw else Settings()
+        self.bucket.set_rate(self.settings.profile().limit)
+        for profile in self.settings.profiles:
+            bucket = self.profile_buckets.setdefault(profile.name, TokenBucket())
+            bucket.set_rate(profile.limit)
+
+    def limiters(self, job: Job) -> tuple[TokenBucket, ...]:
+        extra = self.profile_buckets.get(job.speed_profile or "")
+        return (self.bucket, extra) if extra else (self.bucket,)
+
+    @property
+    def blocked(self) -> bool:
+        """Nothing may start: held by the user, or outside the schedule."""
+        return self.held or not self._on_schedule
+
+    def _check_schedule(self) -> None:
+        active = is_active(self.settings.schedule, self.now())
+        if active != self._on_schedule:
+            self._on_schedule = active
+            self._publish_queue(QueueEvent("schedule_on" if active else "schedule_off"))
+
+    def _check_finished(self) -> None:
+        if (
+            self._ran
+            and not self.tasks
+            and not self.db.list("queued")
+            and not self.db.list("paused")
+        ):
+            self._ran = False
+            self._publish_queue(QueueEvent("finished", self.settings.on_queue_finish))
 
     # --- lifecycle
 
@@ -270,8 +333,10 @@ class JobQueue:
                 await asyncio.wait_for(self._wake.wait(), POLL)
 
     def _tick(self) -> None:
+        self.refresh_settings()
+        self._check_schedule()
         for job_id, task in self.tasks.items():
-            if (self.held or self.db.get(job_id).status != "running") and not task.cancelling():
+            if (self.blocked or self.db.get(job_id).status != "running") and not task.cancelling():
                 task.cancel()
         self.recover()
         while claimed := self._claim():
@@ -281,9 +346,11 @@ class JobQueue:
             # A callback, not `finally`: it also runs for a task cancelled before it started.
             task.add_done_callback(partial(self._finished, job.id, lock))
             self.emit(job.id)
+        if not self.blocked:
+            self._check_finished()
 
     def _claim(self):
-        if self.held:
+        if self.blocked:
             return None
         now = asyncio.get_running_loop().time()
         with self.db.transaction():
@@ -315,6 +382,7 @@ class JobQueue:
                     "link": download_link,
                 }
                 engine = engines[job.kind]
+                extra = {"limiters": self.limiters(job)} if job.kind == "file" else {}
                 await engine(
                     self.db,
                     job,
@@ -323,6 +391,7 @@ class JobQueue:
                     backoff=self.backoff,
                     interval=self.interval,
                     report=partial(self._progress, job.id, job.kind),
+                    **extra,
                 )
             self._complete(job.id)
         except Exception as error:  # whatever went wrong, the job must not stay 'running'
@@ -347,6 +416,7 @@ class JobQueue:
             replace(part_path(job.path), path)
             self.db.update(job_id, status="done", path=path)
         log.info("job %s done: %s", job_id, path)
+        self._ran = True
         _remove_parts(job)
 
     def _finished(self, job_id: int, lock, task: asyncio.Task) -> None:
@@ -390,6 +460,12 @@ class JobQueue:
         if eta is None and kind != "stream" and size is not None and speed > 0:
             eta = (size - done) / speed
         self._publish(Event(job_id, "running", done, size, speed, eta, kind=kind))
+
+    def _publish_queue(self, event: QueueEvent) -> None:
+        for queue in self.queue_subscribers:
+            if queue.full():
+                queue.get_nowait()
+            queue.put_nowait(event)
 
     def _publish(self, event: Event) -> None:
         for queue in self.subscribers:

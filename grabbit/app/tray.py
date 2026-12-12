@@ -16,6 +16,10 @@ class Tray(QObject):
         self.menu = QMenu(window)
         self.menu.addAction("Show Grabbit").triggered.connect(self._show)
         self.menu.addSeparator()
+        self.menu.addAction("Add links from clipboard").triggered.connect(self._clipboard)
+        if hasattr(window, "profile_menu"):
+            self.menu.addMenu(window.profile_menu(self.menu))
+        self.menu.addSeparator()
         self.menu.addAction("Quit").triggered.connect(window.quit)
         self.icon = QSystemTrayIcon(QIcon(str(ICON)), self)
         self.icon.setToolTip("Grabbit")
@@ -34,3 +38,7 @@ class Tray(QObject):
 
     def _show(self) -> None:
         self.show()
+
+    def _clipboard(self) -> None:
+        self.show()
+        self.window.add_from_clipboard()

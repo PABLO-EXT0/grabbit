@@ -7,7 +7,11 @@ import os
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import date, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
+
+from .categories import category
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -43,6 +47,7 @@ ADDED_COLUMNS = {
     "page_url": "TEXT",  # the web page the media was found on, for the yt-dlp fallback
     "categorize": "INTEGER NOT NULL DEFAULT 0",  # sort into a subfolder by file type
     "title": "TEXT",  # the page's title: a fallback name for a yt-dlp page download
+    "speed_profile": "TEXT",  # a profile's name, from a site rule: an extra cap for this job
 }
 
 
@@ -66,6 +71,7 @@ class Job:
     page_url: str | None
     categorize: int
     title: str | None = None
+    speed_profile: str | None = None
 
 
 @dataclass
@@ -90,6 +96,8 @@ class Database:
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.execute("PRAGMA secure_delete=ON")  # a removed job's cookies are overwritten
         self._db.executescript(SCHEMA)
+        self._db.create_function("host_of", 1, _host_of, deterministic=True)
+        self._db.create_function("category_of", 1, _category_of, deterministic=True)
         with self.transaction():
             have = {row["name"] for row in self._db.execute("PRAGMA table_info(jobs)")}
             for name, definition in ADDED_COLUMNS.items():
@@ -118,10 +126,11 @@ class Database:
         page_url: str | None = None,
         categorize: bool = False,
         title: str | None = None,
+        speed_profile: str | None = None,
     ) -> int:
         return self._db.execute(
             "INSERT INTO jobs (url, headers, dest, segments, kind, max_height, page_url,"
-            " categorize, title) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " categorize, title, speed_profile) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 url,
                 json.dumps(headers),
@@ -132,6 +141,7 @@ class Database:
                 page_url,
                 categorize,
                 title,
+                speed_profile,
             ),
         ).lastrowid
 
@@ -146,6 +156,57 @@ class Database:
             "SELECT * FROM jobs WHERE ?1 IS NULL OR status = ?1 ORDER BY id", (status,)
         )
         return [_job(row) for row in rows]
+
+    def search(
+        self,
+        *,
+        text: str = "",
+        site: str = "",
+        category: str = "",
+        statuses: tuple[str, ...] = ("done", "failed"),
+        since: str | None = None,
+        until: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[list[Job], int]:
+        """Jobs matching all given filters, newest first, and the total before paging.
+
+        `text` is searched in the address, file name, title and error (case-insensitive);
+        `site` is a host, matching its subdomains too; `since`/`until` bound `created_at`
+        (ISO dates or timestamps, `until` inclusive for a bare date).
+        """
+        marks = ",".join("?" * len(statuses))
+        where, args = [f"status IN ({marks})"], list(statuses)
+        if text:
+            where.append(
+                "("
+                + " OR ".join(
+                    f"lower(coalesce({c}, '')) LIKE ? ESCAPE '\\'"
+                    for c in ("url", "path", "title", "error")
+                )
+                + ")"
+            )
+            args += ["%" + _escape(text.lower()) + "%"] * 4
+        if site:
+            site = site.lower().strip().removeprefix("www.")
+            where.append("(host_of(url) = ? OR host_of(url) LIKE ? ESCAPE '\\')")
+            args += [site, "%." + _escape(site)]
+        if category:
+            where.append("category_of(coalesce(path, url)) = ?")
+            args.append(category.lower())
+        if since:
+            where.append("created_at >= ?")
+            args.append(_iso(since))
+        if until:
+            where.append("created_at < ?" if len(until) == 10 else "created_at <= ?")
+            args.append(_iso(until, end=True))
+        clause = " AND ".join(where)
+        total = self._db.execute(f"SELECT count(*) FROM jobs WHERE {clause}", args).fetchone()[0]
+        rows = self._db.execute(
+            f"SELECT * FROM jobs WHERE {clause} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+            [*args, max(0, limit), max(0, offset)],
+        )
+        return [_job(row) for row in rows], total
 
     def update(self, job_id: int, *, only_if: str | None = None, **fields) -> None:
         """Set columns; with `only_if`, only while the job still has that status."""
@@ -206,3 +267,27 @@ def _job(row: sqlite3.Row) -> Job:
     fields["headers"] = json.loads(fields["headers"])
     fields["path"] = Path(fields["path"]) if fields["path"] else None
     return Job(**fields)
+
+
+def _host_of(url: str | None) -> str:
+    try:
+        host = urlsplit(url or "").hostname or ""
+    except ValueError:
+        return ""
+    return host.lower().removeprefix("www.")
+
+
+def _category_of(name: str | None) -> str:
+    return category(urlsplit(name or "").path if "://" in (name or "") else name or "").lower()
+
+
+def _iso(value: str, end: bool = False) -> str:
+    """A bare date becomes a timestamp; for `end`, the start of the following day."""
+    if len(value) == 10:
+        day = date.fromisoformat(value) + timedelta(days=1 if end else 0)
+        return day.isoformat() + "T00:00:00Z"
+    return value
+
+
+def _escape(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")

@@ -39,6 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -47,6 +48,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
@@ -127,7 +129,8 @@ fun JobCard(
     }
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = if (selected) GrabbitColors.Hover else GrabbitColors.Surface),
+        shape = RoundedCornerShape(6.dp),
+        colors = CardDefaults.cardColors(containerColor = if (selected) GrabbitColors.AccentSoft else GrabbitColors.Surface),
         border = BorderStroke(1.dp, if (selected) GrabbitColors.Accent else GrabbitColors.Border),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -141,7 +144,7 @@ fun JobCard(
                     onLongClick = onToggleSelected,
                     onLongClickLabel = "Select"
                 )
-                .padding(start = 8.dp, top = 6.dp, bottom = 6.dp)
+                .padding(start = 8.dp, top = 4.dp, bottom = 4.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -154,16 +157,23 @@ fun JobCard(
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
                         color = GrabbitColors.Text,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = jobSummary(job),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = statusColor,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        StatusChip(job.status, statusColor)
+                        Text(
+                            text = jobSummary(job),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GrabbitColors.Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                     if (job.status == JobStatus.FAILED && !job.error.isNullOrBlank()) {
                         Text(
                             text = job.error,
@@ -200,13 +210,27 @@ fun JobCard(
                     progress = { (job.progressPercent / 100f).coerceIn(0f, 1f) },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 6.dp, end = 8.dp)
-                        .height(4.dp),
-                    color = statusColor,
-                    trackColor = GrabbitColors.Bg
+                        .padding(top = 4.dp, end = 8.dp)
+                        .height(6.dp),
+                    color = if (job.status == JobStatus.RUNNING) GrabbitColors.Accent else statusColor,
+                    trackColor = GrabbitColors.Elevated
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun StatusChip(status: JobStatus, color: Color) {
+    Surface(color = color.copy(alpha = 0.16f), shape = RoundedCornerShape(4.dp)) {
+        Text(
+            text = status.name.lowercase().replaceFirstChar { it.uppercase() },
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = color,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+        )
     }
 }
 

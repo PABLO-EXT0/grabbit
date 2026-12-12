@@ -8,7 +8,7 @@ from contextlib import suppress
 from html import escape
 
 import qasync
-from PySide6.QtGui import QColor, QIcon, QPalette
+from PySide6.QtGui import QIcon
 from PySide6.QtNetwork import QNetworkInformation
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
@@ -19,40 +19,18 @@ from grabbit.core.logs import setup_logging
 from grabbit.core.osutil import data_dir, notify
 from grabbit.host.host import request
 
-from . import ipc_server
+from . import ipc_server, theme
 from .service import AppService, Settings
-from .theme import STYLESHEET
 from .tray import ICON, Tray
 from .updates import Updater
-from .window import MainWindow
+from .window import MainWindow, apply_palette
 
 log = logging.getLogger("grabbit.app")
 
 
 def dark_theme(app: QApplication) -> None:
-    app.setStyle("Fusion")
-    palette = QPalette()
-    Role = QPalette.ColorRole
-    for role, color in {
-        Role.Window: "#131210",
-        Role.WindowText: "#f1ebdf",
-        Role.Base: "#0e0d0b",
-        Role.AlternateBase: "#131210",
-        Role.Text: "#f1ebdf",
-        Role.PlaceholderText: "#aaa398",
-        Role.Button: "#1c1b18",
-        Role.ButtonText: "#f1ebdf",
-        Role.ToolTipBase: "#1c1b18",
-        Role.ToolTipText: "#f1ebdf",
-        Role.Highlight: "#cda866",
-        Role.HighlightedText: "#1c1506",
-        Role.Link: "#cda866",
-    }.items():
-        palette.setColor(role, QColor(color))
-    for role in (Role.WindowText, Role.Text, Role.ButtonText):
-        palette.setColor(QPalette.ColorGroup.Disabled, role, QColor("#6f6a61"))
-    app.setPalette(palette)
-    app.setStyleSheet(STYLESHEET)
+    """The first look, before the settings are read; the window follows the saved theme."""
+    apply_palette(app, theme.DARK)
 
 
 async def run(

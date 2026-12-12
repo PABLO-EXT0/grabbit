@@ -16,6 +16,7 @@ from .categories import category
 from .db import Database, Job, Segment
 from .osutil import BINARY, pwrite_all, sync_data
 from .probe import FetchError, Info, check_status, fetch, probe
+from .ratelimit import TokenBucket, acquire_all
 
 MIN_SEGMENT = 64 * 1024
 SPEED_WINDOW = 3.0  # seconds of history behind the reported speed
@@ -81,8 +82,11 @@ async def download(
     backoff: float,
     interval: float,
     report: Report,
+    limiters: tuple[TokenBucket, ...] = (),
 ) -> None:
-    """Fill the job's .part file completely. Progress is persisted, so this can be re-run."""
+    """Fill the job's .part file completely. Progress is persisted, so this can be re-run.
+
+    Every bucket in `limiters` caps the speed of all transfers that share it."""
     trust_ranges = True
     for restart in range(3):
         info = await retrying(
@@ -110,7 +114,7 @@ async def download(
         db.update(job.id, size=job.size, etag=job.etag, last_modified=job.last_modified)
         db.save_segments(job.id, segments)
 
-        transfer = _Transfer(db, job.id, client, info, part, segments)
+        transfer = _Transfer(db, job.id, client, info, part, segments, limiters)
         try:
             await transfer.run(ranged, retries, backoff, interval, report)
         except SourceChanged:
@@ -145,9 +149,11 @@ def reserve(db: Database, job: Job, filename: str, suffix: str | None = None) ->
 
 
 class _Transfer:
-    def __init__(self, db, job_id, client, info: Info, part: Path, segments: list[Segment]):
+    def __init__(
+        self, db, job_id, client, info: Info, part: Path, segments: list[Segment], limiters=()
+    ):
         self.db, self.job_id, self.client, self.info = db, job_id, client, info
-        self.part, self.segments = part, segments
+        self.part, self.segments, self.limiters = part, segments, limiters
 
     async def run(self, ranged, retries, backoff, interval, report: Report) -> None:
         self.fd = os.open(self.part, os.O_WRONLY | BINARY)
@@ -218,6 +224,7 @@ class _Transfer:
                 chunk = chunk[: segment.stop - segment.start - segment.done]
                 pwrite_all(self.fd, chunk, segment.start + segment.done)
                 segment.done += len(chunk)
+                await acquire_all(self.limiters, len(chunk))
         if not segment.complete:
             raise httpx.RemoteProtocolError("connection closed early")
 
@@ -232,6 +239,7 @@ class _Transfer:
             async for chunk in r.aiter_bytes():
                 pwrite_all(self.fd, chunk, segment.done)
                 segment.done += len(chunk)
+                await acquire_all(self.limiters, len(chunk))
         if self.info.size is not None:
             if segment.done < self.info.size:
                 raise httpx.RemoteProtocolError("connection closed early")

@@ -1,5 +1,7 @@
 """The "Add URL" and settings dialogs."""
 
+import asyncio
+import logging
 import sqlite3
 
 from PySide6.QtCore import Qt
@@ -17,14 +19,19 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
+    QWidget,
 )
 
 from grabbit import __version__
+from grabbit.core import playlist
 from grabbit.core.api import MAX_SEGMENTS, link_kind
+from grabbit.core.settings import THEMES
 from grabbit.core.streams.ytdlp import BROWSERS
 
 from .joblist import extract_links
 from .service import AppService
+
+log = logging.getLogger(__name__)
 
 # Best is -1 in the combo box: Qt cannot look an item up by None.
 QUALITIES = (
@@ -57,22 +64,16 @@ def _spin(value: int, maximum: int) -> QSpinBox:
     return spin
 
 
-class _Form(QDialog):
-    def __init__(self, title: str, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle(title)
-        self.setMinimumWidth(480)
-        self.form = QFormLayout(self)
-        Button = QDialogButtonBox.StandardButton
-        self.buttons = QDialogButtonBox(Button.Ok | Button.Cancel)
-        self.buttons.accepted.connect(self.accept)
-        self.buttons.rejected.connect(self.reject)
+class _Folders:
+    """A folder row with a Browse button, for anything that has a `form` layout."""
+
+    form: QFormLayout
 
     def folder_row(self, label: str, folder: str) -> QLineEdit:
         edit = QLineEdit(folder)
         browse = QPushButton("Browse…")
         browse.setAutoDefault(False)
-        self._folder = edit  # one folder row per dialog
+        self._folder = edit  # one folder row per form
         browse.clicked.connect(self._browse)  # no lambda: see MainWindow
         row = QHBoxLayout()
         row.addWidget(edit)
@@ -89,6 +90,18 @@ class _Form(QDialog):
         chooser.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         chooser.fileSelected.connect(self._folder.setText)
         chooser.open()
+
+
+class _Form(_Folders, QDialog):
+    def __init__(self, title: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setMinimumWidth(480)
+        self.form = QFormLayout(self)
+        Button = QDialogButtonBox.StandardButton
+        self.buttons = QDialogButtonBox(Button.Ok | Button.Cancel)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
 
 
 class AddDialog(_Form):
@@ -113,7 +126,20 @@ class AddDialog(_Form):
         self.error = QLabel()
         self.error.setTextFormat(Qt.TextFormat.PlainText)
         self.error.setWordWrap(True)
-        self.form.addRow("&Quality", self.quality)
+        self.preview = QPushButton("Check formats")
+        self.preview.setAutoDefault(False)
+        self.preview.setToolTip("Ask the page which video qualities it offers")
+        self.preview.clicked.connect(self._check_formats)
+        self.info = QLabel()
+        self.info.setObjectName("meta")
+        self.info.setWordWrap(True)
+        self.info.setTextFormat(Qt.TextFormat.PlainText)
+        self.task: asyncio.Task | None = None
+        quality_row = QHBoxLayout()
+        quality_row.addWidget(self.quality, 1)
+        quality_row.addWidget(self.preview)
+        self.form.addRow("&Quality", quality_row)
+        self.form.addRow(self.info)
         self.form.addRow("File &name", self.filename)
         self.form.addRow("&Connections", self.segments)
         self.form.addRow(self.error)
@@ -134,6 +160,61 @@ class AddDialog(_Form):
 
     def accept(self) -> None:
         self._submit(check_duplicates=True)
+
+    def done(self, result: int) -> None:
+        if self.task:
+            self.task.cancel()
+        super().done(result)
+
+    def _check_formats(self) -> None:
+        """List what the page offers (title, length, qualities) and show only those heights."""
+        links = self._links()
+        if len(links) != 1 or not links[0].startswith(("http://", "https://")):
+            self.info.setText("Paste one link to check its formats.")
+            return
+        if self.task:
+            self.task.cancel()
+        self.info.setText("Checking…")
+        self.preview.setEnabled(False)
+        self.task = asyncio.ensure_future(self._list(links[0]))
+
+    async def _list(self, url: str) -> None:
+        try:
+            found = await playlist.list_playlist(
+                url, 1, browser=self.service.manager.cookies_from_browser
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # whatever went wrong, the user has to hear about it
+            if not isinstance(error, playlist.PlaylistError):
+                log.exception("checking formats failed")
+            self.info.setText(str(error))
+        else:
+            self.show_formats(found)
+        finally:
+            self.preview.setEnabled(True)
+
+    def show_formats(self, found: "playlist.Playlist") -> None:
+        """Fill in the details of the first video; the quality list keeps heights on offer."""
+        if not found.entries:
+            self.info.setText("No video found on that page.")
+            return
+        entry = found.entries[0]
+        heights = sorted({v[0] for v in entry.variants if v[0]}, reverse=True)
+        parts = [entry.title]
+        if entry.duration:
+            minutes, seconds = divmod(int(entry.duration), 60)
+            parts.append(f"{minutes}:{seconds:02}")
+        if heights:
+            parts.append("offers " + ", ".join(f"{h}p" for h in heights))
+            keep = {-1, 0, *heights}
+            for index in reversed(range(self.quality.count())):
+                if self.quality.itemData(index) not in keep:
+                    self.quality.removeItem(index)
+            for height in heights:
+                if self.quality.findData(height) < 0:
+                    self.quality.addItem(f"{height}p", height)
+        self.info.setText(" · ".join(parts))  # no thumbnail: the core does not return one
 
     def _submit(self, check_duplicates: bool = False, skip: tuple[str, ...] = ()) -> None:
         headers = {}
@@ -213,10 +294,13 @@ class AddDialog(_Form):
         self._submit()
 
 
-class SettingsDialog(_Form):
+class GeneralForm(_Folders, QWidget):
+    """The general settings; shown in the Settings page and in the Ctrl+, dialog."""
+
     def __init__(self, service: AppService, parent=None):
-        super().__init__("Settings", parent)
+        super().__init__(parent)
         self.service = service
+        self.form = QFormLayout(self)
         self.folder = self.folder_row("Default &folder", str(service.settings.folder))
         self.segments = _spin(service.settings.segments, MAX_SEGMENTS)
         self.max_jobs = _spin(service.manager.max_jobs, 99)
@@ -227,6 +311,15 @@ class SettingsDialog(_Form):
         self.form.addRow("Subfolders", self.categorize)
         self.quality = quality_box(service.settings.quality)
         self.form.addRow("Default &quality", self.quality)
+        self.theme = QComboBox()
+        for mode in THEMES:
+            self.theme.addItem(mode.capitalize(), mode)
+        self.theme.setCurrentIndex(max(0, self.theme.findData(service.manager.settings.theme)))
+        self.theme.setAccessibleName("Theme")
+        self.form.addRow("&Theme", self.theme)
+        self.clipboard = QCheckBox("&Offer links I copy (clipboard watch)")
+        self.clipboard.setChecked(service.settings.clipboard_watch)
+        self.form.addRow("Clipboard", self.clipboard)
         self.pause_metered = QCheckBox("Wait while the connection is &metered")
         self.pause_metered.setToolTip("For example a phone's hotspot, if the system marks it so.")
         self.pause_metered.setChecked(service.settings.pause_metered)
@@ -250,17 +343,40 @@ class SettingsDialog(_Form):
         self.form.addRow("Updates", self.auto_update)
         self.version = QLabel(f"Grabbit {__version__}")
         self.form.addRow("Version", self.version)
+
+    def apply(self) -> None:
+        settings = self.service.settings
+        if folder := self.folder.text().strip():
+            settings.folder = folder
+        settings.segments = self.segments.value()
+        settings.categorize = self.categorize.isChecked()
+        settings.auto_update = self.auto_update.isChecked()
+        settings.quality = chosen_height(self.quality)
+        settings.pause_metered = self.pause_metered.isChecked()
+        settings.clipboard_watch = self.clipboard.isChecked()
+        settings.store.sync()
+        manager = self.service.manager
+        manager.max_jobs = self.max_jobs.value()
+        manager.cookies_from_browser = self.sign_in.currentData()
+        core = manager.settings
+        if core.theme != self.theme.currentData():
+            core.theme = self.theme.currentData()
+            manager.save_settings(core)
+
+
+class SettingsDialog(_Form):
+    def __init__(self, service: AppService, parent=None):
+        super().__init__("Settings", parent)
+        self.service = service
+        self.general = GeneralForm(service)
+        self.form.addRow(self.general)
+        for name in (
+            "folder segments max_jobs categorize quality theme clipboard pause_metered"
+            " sign_in auto_update version"
+        ).split():
+            setattr(self, name, getattr(self.general, name))
         self.form.addRow(self.buttons)
 
     def accept(self) -> None:
-        if folder := self.folder.text().strip():
-            self.service.settings.folder = folder
-        self.service.settings.segments = self.segments.value()
-        self.service.settings.categorize = self.categorize.isChecked()
-        self.service.settings.auto_update = self.auto_update.isChecked()
-        self.service.settings.quality = chosen_height(self.quality)
-        self.service.settings.pause_metered = self.pause_metered.isChecked()
-        self.service.settings.store.sync()
-        self.service.manager.max_jobs = self.max_jobs.value()
-        self.service.manager.cookies_from_browser = self.sign_in.currentData()
+        self.general.apply()
         super().accept()

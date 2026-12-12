@@ -11,8 +11,8 @@ from datetime import date
 from functools import partial
 from html import escape
 
-from PySide6.QtCore import QRect, Qt, QUrl, Signal
-from PySide6.QtGui import QAction, QColor, QDesktopServices, QKeySequence, QPainter
+from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -29,8 +29,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
-    QStyle,
-    QStyleOptionProgressBar,
+    QSizePolicy,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QToolButton,
@@ -40,16 +40,20 @@ from PySide6.QtWidgets import (
 
 from grabbit.core.__main__ import human, percent, printable, size_text
 from grabbit.core.api import Event, Job
+from grabbit.core.clipboard import downloadable_urls, extract_urls
 
-from . import joblist
+from . import joblist, power, theme
+from .batch import BatchDialog
+from .commands import CommandPalette
 from .dialogs import AddDialog, SettingsDialog
+from .pages import HistoryPage, SchedulerPage, SettingsPage
 from .playlist_dialog import PlaylistDialog, duration_text
 from .service import FINISHED, AppService
-from .theme import MUTED, STATUS_COLORS, WARNING
+from .widgets import SpeedGraph
 
 NAME, SIZE, PROGRESS, SPEED, ETA, STATUS, ADDED = range(7)
 HEADINGS = ("Name", "Size", "Progress", "Speed", "ETA", "Status", "Added")
-WIDTHS = (280, 90, 150, 90, 70, 160, 100)
+WIDTHS = (280, 90, 230, 90, 70, 160, 100)
 SORT_COLUMNS = {NAME: "name", SIZE: "size", ADDED: "added"}
 CHIPS = (("all", "All"), ("active", "Active"), ("done", "Done"), ("failed", "Failed"))
 RANK = Qt.ItemDataRole.UserRole + 1  # a row's place in the chosen order
@@ -65,37 +69,23 @@ log = logging.getLogger(__name__)
 
 
 class _Bar(QProgressBar):
-    """Stylesheets colour a bar's text one way: draw it dark over the fill, cream over the rest."""
-
-    def paintEvent(self, event) -> None:
-        super().paintEvent(event)  # its own text is transparent: see theme.py
-        span = self.maximum() - self.minimum()
-        if not self.isTextVisible() or span <= 0:
-            return
-        option = QStyleOptionProgressBar()
-        self.initStyleOption(option)
-        groove = self.style().subElementRect(QStyle.SubElement.SE_ProgressBarGroove, option, self)
-        edge = groove.left() + round(groove.width() * (self.value() - self.minimum()) / span)
-        painter = QPainter(self)
-        for left, right, ink in (
-            (groove.left(), edge, "#1c1506"),
-            (edge, groove.right() + 1, "#f1ebdf"),
-        ):
-            painter.setClipRect(QRect(left, groove.top(), right - left, groove.height()))
-            painter.setPen(QColor(ink))
-            painter.drawText(groove, Qt.AlignmentFlag.AlignCenter, self.text())
+    """A thin gold bar; its text (read by `text()`) is shown by the label beside it."""
 
 
 class _Cell(QWidget):
-    """Holds a bar so it sits in the middle of its row instead of at the top."""
+    """Holds a bar so it sits in the middle of its row, with its percentage at the right."""
 
     def __init__(self) -> None:
         super().__init__()
         self.bar = _Bar()
-        self.bar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.bar.setTextVisible(False)
+        self.label = QLabel()
+        self.label.setObjectName("pct")
+        self.label.setMinimumWidth(78)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.bar, alignment=Qt.AlignmentFlag.AlignVCenter)
+        layout.setContentsMargins(8, 0, 8, 0)
+        layout.addWidget(self.bar, 1, alignment=Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.label)
 
 
 class _NameItem(QTableWidgetItem):
@@ -103,6 +93,39 @@ class _NameItem(QTableWidgetItem):
 
     def __lt__(self, other) -> bool:
         return self.data(RANK) < other.data(RANK)
+
+
+def apply_palette(app: QApplication, palette: theme.Palette) -> None:
+    """Style the whole application from a palette."""
+    from PySide6.QtGui import QPalette
+
+    theme.use(palette)
+    app.setStyle("Fusion")
+    qt = QPalette()
+    Role = QPalette.ColorRole
+    for role, color in {
+        Role.Window: palette.surface,
+        Role.WindowText: palette.text,
+        Role.Base: palette.bg,
+        Role.AlternateBase: palette.surface,
+        Role.Text: palette.text,
+        Role.PlaceholderText: palette.muted,
+        Role.Button: palette.elevated,
+        Role.ButtonText: palette.text,
+        Role.ToolTipBase: palette.surface,
+        Role.ToolTipText: palette.text,
+        Role.Highlight: palette.accent,
+        Role.HighlightedText: palette.on_accent,
+        Role.Link: palette.accent_ink,
+    }.items():
+        qt.setColor(role, QColor(color))
+    for role in (Role.WindowText, Role.Text, Role.ButtonText):
+        qt.setColor(QPalette.ColorGroup.Disabled, role, QColor(palette.muted))
+    app.setPalette(qt)
+    app.setStyleSheet(theme.stylesheet(palette))
+
+
+CLIP_REOFFER = 60.0  # seconds before a dismissed copied link may be offered again
 
 
 class MainWindow(QMainWindow):
@@ -128,7 +151,7 @@ class MainWindow(QMainWindow):
         self.notify.connect(self._forget_notice)  # first, so it runs before the notice shows
         self.listings: set[asyncio.Task] = set()  # playlists being listed
         self.setWindowTitle("Grabbit")
-        self.resize(960, 480)
+        self.resize(1100, 600)
 
         self.table = QTableWidget(0, len(HEADINGS))
         self.table.setHorizontalHeaderLabels(HEADINGS)
@@ -137,19 +160,42 @@ class MainWindow(QMainWindow):
         self.table.setShowGrid(False)
         self.table.setTabKeyNavigation(False)
         self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(theme.ROW_HEIGHT)
         header = self.table.horizontalHeader()
         for column, width in enumerate(WIDTHS):
             self.table.setColumnWidth(column, width)
         header.setSortIndicatorShown(True)
         header.sectionClicked.connect(self._sort_by)
         self.table.itemSelectionChanged.connect(self._update_actions)
-        central = QWidget()
-        layout = QVBoxLayout(central)
+        downloads = QWidget()
+        layout = QVBoxLayout(downloads)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
+        layout.addWidget(self._header())
         layout.addLayout(self._filter_row())
         layout.addWidget(self.table)
+        self.pages = QStackedWidget()
+        self.scheduler = SchedulerPage(service)
+        self.history = HistoryPage(service)
+        self.settings_page = SettingsPage(service)
+        for page in (downloads, self.scheduler, self.history, self.settings_page):
+            # Ignored: a tall page must not keep the window from being made short.
+            page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+            self.pages.addWidget(page)
+        central = QWidget()
+        outer = QHBoxLayout(central)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(self._sidebar())
+        outer.addWidget(self.pages, 1)
         self.setCentralWidget(central)
+        self.setAcceptDrops(True)
+        self._pending_links: list[str] = []  # copied links waiting for a click on the notice
+        self._clip_seen: dict[str, float] = {}  # link -> when it was last offered
+        self._own_copy: str | None = None
+        self._last_sample = 0.0
+        self._applied_theme = ""
+        self.palette_dialog: CommandPalette | None = None
         self.summary = QLabel()
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
         self.active_first = QCheckBox("Active &first")
@@ -174,12 +220,22 @@ class MainWindow(QMainWindow):
             return created
 
         self.add_action = action("+ Add", "Ctrl+N", self._add)
+        self.batch_action = action("Paste links", "Ctrl+Shift+N", self._add_many)
         self.playlist_action = action("Playlist", "Ctrl+L", self._add_playlist)
         toolbar.addSeparator()
         self.pause_action = action("Pause", "Ctrl+P", self._pause)
         self.resume_action = action("Resume", "Ctrl+R", self._resume)
-        self.cancel_action = action("Cancel", "Ctrl+K", self._cancel)
+        self.cancel_action = action(
+            "Cancel", "Ctrl+Shift+K", self._cancel
+        )  # Ctrl+K opens the palette
         self.remove_action = action("Remove", "Del", self._remove)
+        toolbar.addSeparator()
+        self.profile_box = QComboBox()
+        self.profile_box.setAccessibleName("Speed profile")
+        self.profile_box.setToolTip("Speed limit")
+        self.profile_box.activated.connect(self._profile_chosen)
+        toolbar.addWidget(self.profile_box)
+        self.palette_action = action("Commands", "Ctrl+K", self.open_palette)
         toolbar.addSeparator()
         self.more = more = QMenu(self)
         self.file_action = action("Open file", "Ctrl+Shift+O", self._open_file, more)
@@ -193,6 +249,11 @@ class MainWindow(QMainWindow):
         self.pause_all_action = action("Pause all", "", self._pause_all, more)
         self.resume_all_action = action("Resume all", "", self._resume_all, more)
         self.clear_action = action("Clear completed…", "", self._clear_completed, more)
+        self.watch_action = action("Watch clipboard", "", self._watch_toggled, more)
+        self.watch_action.setCheckable(True)
+        self.watch_action.setChecked(service.settings.clipboard_watch)
+        self.sidebar_watch.setChecked(service.settings.clipboard_watch)
+        QApplication.clipboard().dataChanged.connect(self._clipboard_changed)
         more_button = QToolButton()
         more_button.setText("More")
         more_button.setMenu(more)
@@ -217,6 +278,70 @@ class MainWindow(QMainWindow):
         header.setSectionResizeMode(STATUS, QHeaderView.ResizeMode.Stretch)
         self._show_sort()
         self._update_actions()
+        self._apply_theme()
+        self._fill_profiles()
+
+    def _header(self) -> QWidget:
+        """The live speed (big), a few counts, and the sparkline."""
+        header = QWidget()
+        header.setObjectName("header")
+        row = QHBoxLayout(header)
+        row.setContentsMargins(16, 10, 16, 10)
+        text = QVBoxLayout()
+        text.setSpacing(0)
+        caption = QLabel("DOWNLOAD SPEED")
+        caption.setObjectName("micro")
+        self.kpi = QLabel("0 B/s")
+        self.kpi.setObjectName("kpi")
+        self.kpi_meta = QLabel("Idle")
+        self.kpi_meta.setObjectName("meta")
+        for widget in (caption, self.kpi, self.kpi_meta):
+            text.addWidget(widget)
+        self.graph = SpeedGraph()
+        row.addLayout(text)
+        row.addWidget(self.graph, 1)
+        return header
+
+    def _sidebar(self) -> QWidget:
+        side = QWidget()
+        side.setObjectName("sidebar")
+        side.setFixedWidth(theme.SIDEBAR_WIDTH)
+        layout = QVBoxLayout(side)
+        layout.setContentsMargins(0, 12, 0, 12)
+        layout.setSpacing(2)
+        brand = QLabel("Grabbit")
+        brand.setObjectName("title")
+        brand.setContentsMargins(16, 0, 0, 8)
+        layout.addWidget(brand)
+        self.nav = QButtonGroup(self)
+        self.nav_button: dict[str, QPushButton] = {}
+        for key, label in (
+            ("downloads", "Downloads"),
+            ("queue", "Queue"),
+            ("scheduler", "Scheduler"),
+            ("history", "History"),
+            ("settings", "Settings"),
+        ):
+            button = QPushButton(label)
+            button.setObjectName("nav")
+            button.setCheckable(True)
+            button.setAutoDefault(False)
+            button.setProperty("page", key)
+            self.nav.addButton(button)
+            self.nav_button[key] = button
+            layout.addWidget(button)
+        self.nav_button["downloads"].setChecked(True)
+        self.nav.buttonClicked.connect(self._navigated)
+        layout.addStretch()
+        self.sidebar_watch = QCheckBox("Watch clipboard")
+        self.sidebar_watch.setContentsMargins(16, 0, 0, 0)
+        self.sidebar_watch.toggled.connect(self._sidebar_watch_toggled)
+        self.schedule_label = QLabel("")
+        self.schedule_label.setObjectName("meta")
+        self.schedule_label.setContentsMargins(16, 0, 0, 0)
+        layout.addWidget(self.sidebar_watch)
+        layout.addWidget(self.schedule_label)
+        return side
 
     def _filter_row(self) -> QHBoxLayout:
         row = QHBoxLayout()
@@ -299,6 +424,7 @@ class MainWindow(QMainWindow):
     async def watch(self, interval: float = 0.5, files_every: float = FILE_POLL) -> None:
         """Keep the table current until cancelled."""
         events = self.service.manager.subscribe()
+        queue_events = self.service.manager.subscribe_queue_events()
         last_check = 0.0
         try:
             while True:
@@ -310,6 +436,8 @@ class MainWindow(QMainWindow):
                 except sqlite3.OperationalError:  # e.g. database busy; try again shortly
                     log.warning("refresh failed", exc_info=True)
                 # Polling as well: other processes change jobs without sending us events.
+                while not queue_events.empty():
+                    self.queue_event(queue_events.get_nowait())
                 try:
                     event = await asyncio.wait_for(events.get(), interval)
                     self.events[event.job_id] = event
@@ -320,6 +448,7 @@ class MainWindow(QMainWindow):
                     pass
         finally:
             self.service.manager.unsubscribe(events)
+            self.service.manager.unsubscribe_queue_events(queue_events)
 
     def apply_metered(self) -> None:
         """Hold the queue while the user wants to wait out a metered connection."""
@@ -332,6 +461,8 @@ class MainWindow(QMainWindow):
 
     def refresh(self) -> None:
         self.apply_metered()  # polled: covers the setting and the network changing
+        self._apply_theme()
+        self._fill_profiles()
         jobs = self.service.jobs()
         self.statuses = {job.id: job.status for job in jobs}
         self.missing &= self.statuses.keys()
@@ -435,12 +566,23 @@ class MainWindow(QMainWindow):
         if self.held:
             text = "Waiting: metered connection"
         self.summary.setText(text)
+        self.kpi.setText(f"{human(speed)}/s" if speed > 0 else "0 B/s")
+        queued = sum(job.status == "queued" for job in jobs)
+        self.kpi_meta.setText(
+            f"{len(running)} active, {queued} queued" if running or queued else "Idle"
+        )
+        if time.monotonic() - self._last_sample >= 0.9:  # one sample a second
+            self._last_sample = time.monotonic()
+            self.graph.push(speed if running else 0)
 
     def _forget_notice(self, *_) -> None:
         self.finished_notice = None
 
     def open_notified(self) -> None:
-        """The notification was clicked: open the file it announced."""
+        """The notification was clicked: offer the copied links, or open the file announced."""
+        if self._pending_links:
+            self.open_batch("\n".join(self._pending_links))
+            return
         if self.finished_notice in self.statuses:
             self._open_job(self.finished_notice)
 
@@ -493,12 +635,17 @@ class MainWindow(QMainWindow):
             item = self.table.item(row, column)
             item.setText(text)
             if column == STATUS:
-                color = WARNING if job.id in self.missing else STATUS_COLORS.get(job.status, MUTED)
+                color = (
+                    theme.current().warning
+                    if job.id in self.missing
+                    else theme.status_color(job.status)
+                )
                 item.setForeground(QColor(color))
             # Forced rich text with escaping: server text can't smuggle in markup.
             markup = escape(tooltip)
             item.setToolTip(f"<qt>{markup.replace(chr(10), '<br>')}</qt>" if tooltip else "")
-        bar = self.table.cellWidget(row, PROGRESS).bar
+        cell = self.table.cellWidget(row, PROGRESS)
+        bar = cell.bar
         ratio = percent(downloaded, job.size, job.status)
         # A 0..0 range is Qt's "busy" bar: running with an unknown size.
         bar.setRange(0, 0 if ratio is None and job.status == "running" else STEPS)
@@ -509,6 +656,222 @@ class MainWindow(QMainWindow):
             bar.setFormat(f"{downloaded}/{job.size} segments")
         else:
             bar.setFormat("%p%")
+        cell.label.setText(bar.text())
+
+    # --- theme, speed profiles, pages
+
+    def _apply_theme(self) -> None:
+        mode = self.service.manager.settings.theme
+        palette = theme.resolve(mode)
+        key = f"{mode}/{palette.name}"
+        if key == self._applied_theme:
+            return
+        self._applied_theme = key
+        apply_palette(QApplication.instance(), palette)
+        self._drawn.clear()  # row colours follow the palette
+        self.graph.update()
+
+    def _fill_profiles(self) -> None:
+        settings = self.service.manager.settings
+        names = [p.name for p in settings.profiles]
+        box = self.profile_box
+        if [box.itemData(i) for i in range(box.count())] != names:
+            box.clear()
+            for profile in settings.profiles:
+                limit = f" ({human(profile.limit)}/s)" if profile.limit else ""
+                box.addItem(f"Speed: {profile.name}{limit}", profile.name)
+        index = box.findData(settings.active_profile)
+        if index >= 0 and box.currentIndex() != index:
+            box.setCurrentIndex(index)
+        for action in getattr(self, "profile_actions", ()):
+            action.setChecked(action.data() == settings.active_profile)
+
+    def _profile_chosen(self, index: int) -> None:
+        self.set_profile(self.profile_box.itemData(index))
+
+    def set_profile(self, name: str) -> None:
+        try:
+            self.service.manager.set_active_profile(name)
+        except ValueError as error:
+            self.statusBar().showMessage(printable(f"Could not switch: {error}"), 10000)
+        self._fill_profiles()
+
+    def profile_menu(self, parent) -> QMenu:
+        """A submenu to pick the speed profile from (used by the tray)."""
+        menu = QMenu("Speed profile", parent)
+        group = QActionGroup(menu)
+        self.profile_actions = []
+        for profile in self.service.manager.settings.profiles:
+            item = menu.addAction(profile.name)
+            item.setCheckable(True)
+            item.setData(profile.name)
+            item.triggered.connect(self._profile_action)
+            group.addAction(item)
+            self.profile_actions.append(item)
+        self._fill_profiles()
+        return menu
+
+    def _profile_action(self) -> None:
+        if (item := self.sender()) is not None:
+            self.set_profile(item.data())
+
+    PAGES = {"downloads": 0, "queue": 0, "scheduler": 1, "history": 2, "settings": 3}
+
+    def _navigated(self, button) -> None:
+        self.show_page(button.property("page"))
+
+    def show_page(self, key: str) -> None:
+        """Switch the sidebar page; Queue is the list filtered to unfinished downloads."""
+        self.nav_button[key].setChecked(True)
+        self.pages.setCurrentIndex(self.PAGES[key])
+        if key in ("downloads", "queue"):
+            self.chip["active" if key == "queue" else "all"].setChecked(True)
+            self._filtered()
+        if key == "history":
+            self.history.reload()
+
+    # --- palette, batch add, drops, clipboard
+
+    def commands(self) -> list[tuple[str, object]]:
+        manager = self.service.manager
+        found = [
+            ("Add download", self._add),
+            ("Add many links", self._add_many),
+            ("Add links from clipboard", self.add_from_clipboard),
+            ("Pause all", self._pause_all),
+            ("Resume all", self._resume_all),
+            ("Open settings", partial(self.show_page, "settings")),
+            ("Open scheduler", partial(self.show_page, "scheduler")),
+            ("Open history", partial(self.show_page, "history")),
+            ("Search history", self._search_history),
+        ]
+        for profile in manager.settings.profiles:
+            found.append(
+                (f"Switch speed profile: {profile.name}", partial(self.set_profile, profile.name))
+            )
+        return found
+
+    def open_palette(self) -> CommandPalette:
+        self.palette_dialog = dialog = CommandPalette(self.commands(), self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.open()
+        return dialog
+
+    def _search_history(self) -> None:
+        self.show_page("history")
+        self.history.search.setFocus()
+
+    def _add_many(self) -> None:
+        self.open_batch()
+
+    def open_batch(self, text: str = "") -> BatchDialog:
+        self._pending_links = []
+        return self._present(BatchDialog(self.service, self, text))
+
+    def add_from_clipboard(self) -> None:
+        links = extract_urls(QApplication.clipboard().text())
+        self.open_batch("\n".join(links))
+
+    def dragEnterEvent(self, event) -> None:
+        if event.mimeData().hasUrls() or event.mimeData().hasText():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:
+        links = self.dropped_links(event.mimeData())
+        if links:
+            event.acceptProposedAction()
+            self.open_batch("\n".join(links))
+
+    @staticmethod
+    def dropped_links(mime) -> list[str]:
+        """The web addresses in dropped links or text; files from the disk are ignored."""
+        text = "\n".join(url.toString() for url in mime.urls() if url.scheme() in ("http", "https"))
+        if mime.hasText():
+            text += "\n" + mime.text()
+        return extract_urls(text)
+
+    def _watch_toggled(self, checked: bool) -> None:
+        self.service.settings.clipboard_watch = checked
+        self.sidebar_watch.setChecked(checked)
+
+    def _sidebar_watch_toggled(self, checked: bool) -> None:
+        self.service.settings.clipboard_watch = checked
+        if self.watch_action.isChecked() != checked:
+            self.watch_action.setChecked(checked)
+
+    def _clipboard_changed(self) -> None:
+        if not self.service.settings.clipboard_watch:
+            return
+        text = QApplication.clipboard().text()
+        if text == self._own_copy:  # copied from inside Grabbit (Copy link)
+            return
+        now = time.monotonic()
+        found = [
+            url
+            for url in downloadable_urls(text)
+            if now - self._clip_seen.get(url, -CLIP_REOFFER) >= CLIP_REOFFER
+        ]
+        if not found:
+            return
+        self._clip_seen.update(dict.fromkeys(found, now))
+        self.offer_links(found)
+
+    def offer_links(self, links: list[str]) -> None:
+        """Ask whether to download copied links: at once if the window is in use, else by notice."""
+        if self.isActiveWindow():
+            self.open_batch("\n".join(links))
+            return
+        self._pending_links = links
+        self.notify.emit(
+            "Download copied link?" if len(links) == 1 else f"Download {len(links)} copied links?",
+            "Click to add.",
+        )
+        self.finished_notice = None
+
+    # --- the queue ran dry, or the schedule opened or closed
+
+    def queue_event(self, event) -> None:
+        if event.kind == "schedule_on":
+            self.schedule_label.setText("Schedule: running")
+        elif event.kind == "schedule_off":
+            self.schedule_label.setText("Schedule: waiting")
+        elif event.kind == "finished":
+            self.perform_finish(event.action)
+
+    def perform_finish(self, action: str) -> None:
+        if action == "notify":
+            self.notify.emit("Queue finished", "All downloads are done.")
+        elif action == "open_folder":
+            folder = str(self.service.settings.folder)
+            self._open_path(folder, os.path.isdir(folder))
+        elif action == "shutdown":
+            self.confirm_shutdown()
+
+    def confirm_shutdown(self, seconds: int = 60) -> QMessageBox:
+        Button = QMessageBox.StandardButton
+        box = QMessageBox(
+            QMessageBox.Icon.Warning,
+            "Grabbit",
+            f"All downloads finished. Shutting down in {seconds} seconds.",
+            Button.Yes | Button.Cancel,
+            self,
+        )
+        box.button(Button.Yes).setText("Shut down now")
+        box.setDefaultButton(Button.Cancel)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        box.button(Button.Yes).clicked.connect(self._shut_down)
+        self._shutdown_timer = QTimer(box)
+        self._shutdown_timer.setSingleShot(True)
+        self._shutdown_timer.timeout.connect(self._shut_down)
+        self._shutdown_timer.start(seconds * 1000)
+        box.finished.connect(self._shutdown_timer.stop)
+        box.open()
+        self.shutdown_box = box
+        return box
+
+    def _shut_down(self) -> None:
+        if not power.shutdown():
+            self.statusBar().showMessage("Could not shut down the computer.", 10000)
 
     # --- actions
 
@@ -646,7 +1009,8 @@ class MainWindow(QMainWindow):
 
     def _copy_link(self) -> None:
         jobs = map(self.service.manager.get, self._selected())
-        QApplication.clipboard().setText("\n".join(job.page_url or job.url for job in jobs))
+        self._own_copy = "\n".join(job.page_url or job.url for job in jobs)
+        QApplication.clipboard().setText(self._own_copy)
 
     def _source(self, job_id: int) -> str:
         """The web page this download was found on, if it is one that may be opened."""
