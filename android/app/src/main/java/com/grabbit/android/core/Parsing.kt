@@ -78,8 +78,22 @@ object BrowserSession {
             ?.let { host.removePrefix(it) } ?: host
         return buildList {
             add(host to "FALSE")
-            if ('.' in parent) add(".$parent" to "TRUE")
+            if (parent != host && isSafeParent(parent)) add(".$parent" to "TRUE")
         }
+    }
+
+    private val multiPartSuffixes = setOf(
+        "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "co.jp", "co.in", "com.br", "co.nz", "co.za",
+        "com.cn", "com.mx",
+    )
+
+    /** A parent domain is only widened to when it has 2+ labels and is not a public suffix like co.uk. */
+    private fun isSafeParent(parent: String): Boolean {
+        val labels = parent.split('.')
+        if (labels.size < 2 || labels.any { it.isEmpty() }) return false
+        if (parent in multiPartSuffixes) return false
+        return !(labels.size == 2 && labels[1].length == 2 &&
+            labels[0] in setOf("co", "com", "org", "net", "gov", "ac", "edu"))
     }
 
     /** A cookie file in the Netscape format yt-dlp reads, limited to the link's own host. */
