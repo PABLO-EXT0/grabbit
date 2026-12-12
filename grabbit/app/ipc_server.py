@@ -24,6 +24,7 @@ from grabbit.core.api import _web_url
 from grabbit.core.osutil import BINARY, find_tool, replace, try_lock
 from grabbit.core.playlist import MEDIA_SUFFIXES
 from grabbit.core.probe import safe_name
+from grabbit.core.streams.base import title_name
 from grabbit.host import host
 from grabbit.host.host import socket_path
 
@@ -131,7 +132,9 @@ def _add(service: AppService, message: dict) -> int:
     if _text(message, "kind") == "page":
         if not find_tool("yt-dlp"):
             raise ValueError("No downloadable stream found on this page. Install yt-dlp to try it.")
-        return service.add_download(url, kind="ytdlp", page_url=url)
+        return service.add_download(
+            url, kind="ytdlp", page_url=url, title=title_name(_text(message, "title")) or None
+        )
     stream = _text(message, "kind") in ("hls", "dash")
     headers = message.get("headers") or {}
     if not isinstance(headers, dict) or not all(isinstance(v, str) for v in headers.values()):

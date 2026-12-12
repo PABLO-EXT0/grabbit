@@ -12,6 +12,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from .base import StreamError
+from .firefox import site_cookie
 
 HOPS = 8
 TIMEOUT = 10.0
@@ -22,6 +23,10 @@ USER_AGENT = (
 LOGIN_REQUIRED = (
     "Facebook needs you to be logged in: enable browser cookies in settings and retry."
     " Sign in to Facebook in that browser first (in Firefox, in a normal tab)."
+)
+LOGIN_VIA_PAGE = (
+    "Facebook needs you to be logged in, and Grabbit can't read that browser's sign-in."
+    " Open the video on facebook.com while signed in and use the Download button there."
 )
 HOSTS = re.compile(r"^((www|m|web)\.)?facebook\.com$")
 SHARE = re.compile(r"^/share/(v|r|p)/", re.IGNORECASE)
@@ -118,10 +123,24 @@ async def follow(
 
 
 async def resolve(
-    url: str, headers: dict | None = None, client=None, trusted: frozenset[str] = frozenset()
+    url: str,
+    headers: dict | None = None,
+    client=None,
+    trusted: frozenset[str] = frozenset(),
+    browser: str = "",
 ) -> str:
-    """`url` itself, or for a Facebook share link the page it leads to."""
+    """`url` itself, or for a Facebook share link the page it leads to.
+
+    Without a Cookie in `headers`, the sign-in of `browser` (the cookie setting) is used, if
+    Grabbit can read it: Firefox only. The cookies go to Facebook hosts over https only."""
     if not is_share_link(url):
         return url
     cookie = next((v for k, v in (headers or {}).items() if k.lower() == "cookie"), None)
-    return await follow(url, cookie, client, trusted)
+    if not cookie and browser:
+        cookie = await site_cookie(browser, "facebook.com")
+    try:
+        return await follow(url, cookie, client, trusted)
+    except StreamError:
+        if cookie or browser in ("", "firefox"):
+            raise
+        raise StreamError(LOGIN_VIA_PAGE) from None  # a Chrome-family browser: no cookies

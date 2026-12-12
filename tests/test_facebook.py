@@ -121,3 +121,90 @@ def test_facebook_login_errors_get_advice(reason):
 def test_other_errors_are_not_mistaken_for_facebook_login():
     assert explain("ERROR: [youtube] x: No video found").startswith("yt-dlp:")
     assert explain("ERROR: [facebook] 1: Video unavailable").startswith("yt-dlp:")
+
+
+# Cookies from the configured browser, for share links of page jobs.
+
+
+@pytest.fixture
+def local_share(monkeypatch):
+    monkeypatch.setattr(facebook, "is_share_link", lambda url: True)
+
+
+async def test_resolve_uses_the_firefox_sign_in(server, local_share, monkeypatch):
+    seen = []
+
+    async def site_cookie(browser, domain):
+        seen.append((browser, domain))
+        return "c_user=1; xs=2"
+
+    monkeypatch.setattr(facebook, "site_cookie", site_cookie)
+    server.redirects["share/v/1"] = "/watch/?v=1"
+    server.files["watch/"] = b"x"
+    server.requests.clear()
+    url = server.url("share/v/1")
+    assert await facebook.resolve(url, {}, trusted=LOCAL, browser="firefox") == server.url(
+        "watch/?v=1"
+    )
+    assert seen == [("firefox", "facebook.com")]
+    assert server.requests[0][2]["cookie"] == "c_user=1; xs=2"
+
+
+async def test_a_cookie_of_the_job_wins_over_the_browser(server, local_share, monkeypatch):
+    async def site_cookie(browser, domain):
+        raise AssertionError("the browser must not be read")
+
+    monkeypatch.setattr(facebook, "site_cookie", site_cookie)
+    server.requests.clear()
+    await facebook.resolve(server.url("x"), {"Cookie": "a=b"}, trusted=LOCAL, browser="firefox")
+    assert server.requests[0][2]["cookie"] == "a=b"
+
+
+async def test_chrome_family_gets_the_open_it_on_facebook_advice(server, local_share):
+    server.redirects["share/v/2"] = "/login/?next=1"
+    for browser in ("chrome", "brave"):
+        with pytest.raises(StreamError, match="Download button") as caught:
+            await facebook.resolve(server.url("share/v/2"), {}, trusted=LOCAL, browser=browser)
+        assert "cookie" not in str(caught.value).lower().replace("browser's sign-in", "")
+
+
+async def test_no_browser_setting_keeps_the_old_advice(server, local_share):
+    server.redirects["share/v/2"] = "/login/?next=1"
+    with pytest.raises(StreamError, match="enable browser cookies"):
+        await facebook.resolve(server.url("share/v/2"), {}, trusted=LOCAL)
+
+
+def _cookie_db(path, rows):
+    import sqlite3
+    from contextlib import closing
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute(
+            "CREATE TABLE moz_cookies (host TEXT, name TEXT, value TEXT, expiry INTEGER,"
+            " isSecure INTEGER, originAttributes TEXT NOT NULL DEFAULT '')"
+        )
+        db.executemany("INSERT INTO moz_cookies VALUES (?,?,?,?,1,?)", rows)
+        db.commit()
+
+
+async def test_firefox_cookies_of_facebook_only(tmp_path, monkeypatch):
+    from grabbit.core.streams import firefox
+
+    db = tmp_path / "p" / "cookies.sqlite"
+    _cookie_db(
+        db,
+        [
+            (".facebook.com", "c_user", "1", 4102444800, ""),
+            ("www.facebook.com", "xs", "2", 0, ""),
+            (".facebook.com", "old", "3", 5, ""),
+            (".facebook.com", "box", "4", 4102444800, "^userContextId=2"),
+            (".evilfacebook.com", "evil", "5", 4102444800, ""),
+            (".example.com", "other", "6", 4102444800, ""),
+        ],
+    )
+    monkeypatch.setattr(firefox, "profile_database", lambda: str(db))
+    assert await firefox.site_cookie("firefox", "facebook.com") == "c_user=1; xs=2"
+    assert await firefox.site_cookie("chrome", "facebook.com") is None
+    monkeypatch.setattr(firefox, "profile_database", lambda: None)
+    assert await firefox.site_cookie("firefox", "facebook.com") is None
