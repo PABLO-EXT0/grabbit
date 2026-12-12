@@ -52,6 +52,14 @@ function googlevideo(url, contentType) {
   return { url: url.href, kind, contentType: mime, size, itag, key };
 }
 
+const FACEBOOK_HOST = /(^|\.)(fbcdn\.net|facebook\.com|fb\.watch)$/;
+
+function isFacebookMedia(hostname, contentType, ext) {
+  if (!FACEBOOK_HOST.test(hostname)) return false;
+  const manifest = MANIFEST_TYPES[contentType] || ["hls", "dash"].includes(EXTENSIONS[ext]);
+  return !manifest && (/^(video|audio)\//.test(contentType) || ["mp4", "webm", "m4a"].includes(ext));
+}
+
 const isManifest = (item) => item.kind === "hls" || item.kind === "dash";
 const noFragment = (url) => url.split("#")[0];
 
@@ -70,7 +78,8 @@ function totalSize(details) {
 
 /**
  * Takes webRequest response details. Returns a media item {url, kind, contentType, size},
- * {url, segment: true} for a piece of a stream, or null.
+ * {url, segment: true} for a piece of a stream, {page: true} for media that only the page can
+ * give (Facebook), or null.
  */
 export function classify(details) {
   if (details.statusCode !== 200 && details.statusCode !== 206) return null;
@@ -88,6 +97,9 @@ export function classify(details) {
   if (/(^|\.)googlevideo\.com$/.test(parsed.hostname) && path === "/videoplayback") {
     return googlevideo(parsed, contentType);
   }
+
+  // Facebook plays separate video-only and audio-only chunks: none is a whole video. Offer the page.
+  if (isFacebookMedia(parsed.hostname, contentType, ext)) return { page: true };
 
   const manifest = MANIFEST_TYPES[contentType];
   if (!manifest && (SEGMENT_EXTENSIONS.has(ext) || SEGMENT_TYPES.has(contentType))) {

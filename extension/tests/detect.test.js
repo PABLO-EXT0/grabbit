@@ -108,6 +108,16 @@ test("groupSegment counts a segment on the closest manifest above it", () => {
   assert.equal(groupSegment(items, "https://cdn.test/v/1.ts"), items);
 });
 
+test("Facebook media chunks are not listed: the page is offered instead", () => {
+  const chunk = "https://video-x.xx.fbcdn.net/o1/v/t2/f2/m69/clip.mp4?bytestart=0&byteend=999";
+  assert.deepEqual(classify(response(chunk, { "content-type": "video/mp4", ...BIG })), { page: true });
+  assert.deepEqual(classify(response(chunk, { "content-type": "audio/mp4" })), { page: true });
+  assert.equal(classify(response("https://www.facebook.com/watch/?v=1", { "content-type": "text/html" })), null);
+  // a manifest is still read as usual, and other sites are unaffected
+  assert.equal(classify(response("https://x.fbcdn.net/a.m3u8", { "content-type": "application/vnd.apple.mpegurl" })).kind, "hls");
+  assert.equal(classify(response("https://a.test/clip.mp4", { "content-type": "video/mp4", ...BIG })).kind, "video");
+});
+
 test("pickItem prefers the video's own source, then manifests, then size", () => {
   const items = [
     { url: "a", kind: "video", size: 1 },

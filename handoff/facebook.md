@@ -1,0 +1,36 @@
+# Handoff: Facebook video support
+
+**Status:** DONE (desktop core and extension; Android is notes only)
+**Branch / last commit:** claude/project-thread-joyspk
+**Date:** 2026-12-12
+
+## Finished goal
+IDM-style manager with segmented downloads and a browser extension that detects playing media and sends it to the app. This change makes Facebook links work through the yt-dlp path.
+
+## What was done
+- `grabbit/core/streams/facebook.py`: recognises `facebook.com|www|m|web` `/share/v|r|p/` and `fb.watch`, follows the redirects by hand with httpx (GET, 8 hops, 10 s, browser UA), returns the real URL. A `/login/` or `/checkpoint` hop raises StreamError "Facebook needs you to be logged in: enable browser cookies in settings and retry." Network errors keep the original URL. A job Cookie header is sent to Facebook hosts only.
+- `ytdlp.py` (`download_ytdlp`) and `playlist.py` (`_ask_ytdlp`) resolve before running yt-dlp. `explain()` and `_explain()` map `[facebook]` login errors ("registered users", "log in to continue", "No video found. Check if this post is accessible") to the same advice.
+- Extension `detect.js`: video/audio chunks from fbcdn.net/facebook.com/fb.watch classify as `{page: true}`; `background.js` treats that like SABR and lists the page (kind "page", yt-dlp). No broken per-chunk or blob entries.
+- Tests: `tests/test_facebook.py` (local redirecting server), playlist mapping cases, `extension/tests/detect.test.js`.
+
+## How to verify
+```
+uv run pytest -q tests/test_facebook.py tests/test_playlist.py
+uv run ruff check
+node --test extension/tests/*.test.js
+```
+
+## Decisions
+- Cookies for the resolve step come only from the job's Cookie header (desktop yt-dlp uses `--cookies-from-browser`, whose cookies Grabbit cannot read for Chrome). Without them, a signed-out share link reports the login advice; the user must enable browser cookies, and yt-dlp still gets them for the resolved URL. Caveat: the resolve step itself is unauthenticated, so a share link that needs a login always reports the advice, even with browser cookies enabled. If that proves wrong in practice, the resolve step should read cookies from the chosen browser (Firefox copy exists in `streams/firefox.py`).
+- The real share link was never requested.
+
+## Known issues
+- Not run here: tests/test_desktop, gui, ipc, playlist_gui, update_gui (no libEGL in sandbox). 9 test_streams failures plus test_host need real yt-dlp or the GUI stack and fail on main too.
+
+## Android (not edited, cannot build here)
+- DownloadManager.kt `inferKind()` (~351-358): unknown URLs become YTDLP, so share and fb.watch links reach yt-dlp unresolved. Add the same resolve (redirect follow, max 8 hops, login hop gives the advice) before YtDlpEngine.download, and in PlaylistExtractor.
+- Use the WebView CookieManager jar (BrowserSession) for the resolve request, facebook hosts only.
+- Add the Facebook login mapping to `YtDlpEngine.errorMessage()` (Android wording: use the Browser tab).
+
+## Dependencies added
+- None.
