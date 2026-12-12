@@ -3,11 +3,29 @@
   const buttons = new Map(); // video element -> button host
   let timer;
   let hiddenSites = [];
+  // Design tokens (design/tokens.json, direction C); content scripts cannot import modules, so a copy lives here.
+  const TOKENS = {
+    dark: { bg: "#111214", surface: "#1b1d21", border: "#2f333a", text: "#f0f2f5", accent: "#ffc847", hover: "#ffd36b", onAccent: "#111214", success: "#86b885", danger: "#e87a6e" },
+    light: { bg: "#faf8f3", surface: "#ffffff", border: "#d6d1c4", text: "#1a1b1e", accent: "#ffc847", hover: "#ffd36b", onAccent: "#1a1405", success: "#2f6b3a", danger: "#b03a2e" },
+  };
+  let theme = "auto"; // auto | dark | light, set in the popup
+  const scheme = matchMedia("(prefers-color-scheme: light)");
+  const palette = () => TOKENS[theme === "auto" ? (scheme.matches ? "light" : "dark") : theme === "light" ? "light" : "dark"];
+  /** Custom properties for a shadow host: the UI inside reads var(--gb-*) so it follows the theme. */
+  const vars = () => Object.entries(palette()).map(([k, v]) => `--gb-${k}:${v};`).join("");
+  const themed = new Set(); // hosts to restyle when the theme changes
+  function applyVars() {
+    const p = palette();
+    for (const host of themed) for (const [k, v] of Object.entries(p)) host.style.setProperty(`--gb-${k}`, v);
+  }
+  scheme.addEventListener?.("change", applyVars);
   let pos = { top: 8, right: 8 }; // the same on every site
   const clamp = (v, max) => Math.min(Math.max(v, 0), Math.max(max, 0));
   const load = () =>
-    chrome.storage.local.get(["hiddenSites", "buttonPos"]).then((s) => {
+    chrome.storage.local.get(["hiddenSites", "buttonPos", "theme"]).then((s) => {
       hiddenSites = s.hiddenSites ?? [];
+      theme = ["dark", "light"].includes(s.theme) ? s.theme : "auto";
+      applyVars();
       pos = s.buttonPos ?? pos;
       place();
     }, () => {});
@@ -18,13 +36,14 @@
   function showToast(ok, text) {
     toast?.remove();
     const host = (toast = document.createElement("div"));
-    host.style.cssText = "position:fixed;z-index:2147483647;right:16px;bottom:16px;";
+    host.style.cssText = "position:fixed;z-index:2147483647;right:16px;bottom:16px;" + vars();
+    themed.add(host);
     const box = document.createElement("div");
     box.setAttribute("role", ok ? "status" : "alert");
     box.textContent = text;
     box.style.cssText =
-      "font:13px system-ui,sans-serif;color:#f1ebdf;background:#131210;border:2px solid;" +
-      `border-color:${ok ? "#86b885" : "#e0675b"};border-radius:6px;padding:10px 14px;` +
+      "font:13px system-ui,sans-serif;color:var(--gb-text);background:var(--gb-surface);border:1px solid var(--gb-border);" +
+      `border-left:4px solid ${ok ? "var(--gb-success)" : "var(--gb-danger)"};border-radius:6px;padding:10px 14px;` +
       "max-width:320px;overflow-wrap:anywhere;";
     // closed shadow root: the page cannot read the message
     host.attachShadow({ mode: "closed" }).append(box);
@@ -34,7 +53,8 @@
 
   function makeButton(video) {
     const host = document.createElement("div");
-    host.style.cssText = "position:fixed;z-index:2147483647;margin:0;padding:0;";
+    host.style.cssText = "position:fixed;z-index:2147483647;margin:0;padding:0;" + vars();
+    themed.add(host);
     // closed shadow root: page styles and scripts cannot reach the button
     const root = host.attachShadow({ mode: "closed" });
     const button = document.createElement("button");
@@ -42,8 +62,8 @@
     button.textContent = "Download";
     button.title = "Download with Grabbit";
     button.style.cssText =
-      "font:600 13px system-ui,sans-serif;color:#1c1506;background:#cda866;border:1px solid #1c1506;" +
-      "border-radius:6px;padding:6px 12px;cursor:pointer;";
+      "font:600 13px system-ui,sans-serif;color:var(--gb-onAccent);background:var(--gb-accent);border:1px solid var(--gb-onAccent);" +
+      "border-radius:4px;padding:6px 12px;cursor:pointer;";
     button.addEventListener("click", async (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -68,8 +88,8 @@
     hide.title = "Hide the download button on this site";
     hide.setAttribute("aria-label", hide.title);
     hide.style.cssText =
-      "font:600 13px system-ui,sans-serif;color:#1c1506;background:#cda866;border:1px solid #1c1506;" +
-      "border-radius:6px;padding:6px 8px;margin-left:4px;cursor:pointer;";
+      "font:600 13px system-ui,sans-serif;color:var(--gb-text);background:var(--gb-surface);border:1px solid var(--gb-border);" +
+      "border-radius:4px;padding:6px 8px;margin-left:4px;cursor:pointer;";
     hide.addEventListener("click", (event) => {
       event.stopPropagation();
       if (!event.isTrusted) return;
