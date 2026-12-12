@@ -10,6 +10,8 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.grabbit.android.core.NavDecision
+import com.grabbit.android.core.NavigationPolicy
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -269,6 +271,18 @@ fun BrowserSnifferScreen(
                                         }
                                     }
                                     webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean {
+                                            val target = request?.url?.toString() ?: return false
+                                            return when (val d = NavigationPolicy.decide(target)) {
+                                                NavDecision.Allow -> false
+                                                NavDecision.Block -> true
+                                                is NavDecision.Redirect -> {
+                                                    v?.loadUrl(d.url)
+                                                    true
+                                                }
+                                            }
+                                        }
+
                                         override fun shouldInterceptRequest(
                                             v: WebView?,
                                             req: WebResourceRequest?
@@ -299,16 +313,30 @@ fun BrowserSnifferScreen(
                         }
 
                         webViewClient = object : WebViewClient() {
+                            // Keep deep links (fb://, intent://, market://) from replacing the page with
+                            // an ERR_UNKNOWN_URL_SCHEME error; stay on the current http(s) page instead.
+                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                val target = request?.url?.toString() ?: return false
+                                return when (val d = NavigationPolicy.decide(target)) {
+                                    NavDecision.Allow -> false
+                                    NavDecision.Block -> true
+                                    is NavDecision.Redirect -> {
+                                        view?.loadUrl(d.url)
+                                        true
+                                    }
+                                }
+                            }
+
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                if (!url.isNullOrBlank() && url != "about:blank") {
-                                    onPageChanged(url, null)
+                                if (NavigationPolicy.isWebUrl(url)) {
+                                    onPageChanged(url!!, null)
                                     addressInput = url
                                 }
                             }
 
                             // Also fires for in-page navigation, which never "starts" a page.
                             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-                                if (url.isNullOrBlank() || url == "about:blank") return
+                                if (url == null || !NavigationPolicy.isWebUrl(url)) return
                                 onPageChanged(url, null)
                                 addressInput = url
                                 visit(url, "")
