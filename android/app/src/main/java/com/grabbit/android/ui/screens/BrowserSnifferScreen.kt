@@ -271,6 +271,18 @@ fun BrowserSnifferScreen(
                                         }
                                     }
                                     webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean {
+                                            val target = request?.url?.toString() ?: return false
+                                            return when (val d = NavigationPolicy.decide(target)) {
+                                                NavDecision.Allow -> false
+                                                NavDecision.Block -> true
+                                                is NavDecision.Redirect -> {
+                                                    v?.loadUrl(d.url)
+                                                    true
+                                                }
+                                            }
+                                        }
+
                                         override fun shouldInterceptRequest(
                                             v: WebView?,
                                             req: WebResourceRequest?

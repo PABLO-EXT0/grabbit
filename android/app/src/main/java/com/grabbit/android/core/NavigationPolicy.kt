@@ -30,6 +30,8 @@ object NavigationPolicy {
             scheme == "http" || scheme == "https" -> NavDecision.Allow
             // about:blank and similar internal pages are harmless; javascript: is never a navigation target.
             scheme == "about" -> NavDecision.Allow
+            // blob: and data: are in-page resources (e.g. player blobs), not app deep links.
+            scheme == "blob" || scheme == "data" -> NavDecision.Allow
             scheme == "intent" -> intentFallback(u)?.let { NavDecision.Redirect(it) } ?: NavDecision.Block
             else -> NavDecision.Block
         }

@@ -31,6 +31,11 @@ class NavigationPolicyTest {
         assertEquals(NavDecision.Allow, NavigationPolicy.decide("about:blank"))
     }
 
+    @Test fun blobAndDataAllowed() {
+        assertEquals(NavDecision.Allow, NavigationPolicy.decide("blob:https://example.com/1234-abcd"))
+        assertEquals(NavDecision.Allow, NavigationPolicy.decide("data:text/html;base64,PGh0bWw+"))
+    }
+
     @Test fun intentWithoutFallbackIsBlocked() {
         assertEquals(
             NavDecision.Block,
