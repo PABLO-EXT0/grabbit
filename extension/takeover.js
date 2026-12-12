@@ -1,6 +1,8 @@
 import { sendToApp } from "./bridge.js";
+import { DEFAULT_TAKEOVER_MB, mbToBytes } from "./prefs.js";
 
-export const MIN_BYTES = 10 * 1024 * 1024;
+/** The default threshold; the user can change it in the popup (storage key takeOverMb). */
+export const MIN_BYTES = mbToBytes(DEFAULT_TAKEOVER_MB);
 
 /** Firefox announces a download before it knows the size, so ask again for a few seconds. */
 async function withSize(download) {
@@ -29,8 +31,9 @@ export async function takeOver(download, posted) {
     return;
   }
   if (!(await chrome.storage.local.get("takeOver")).takeOver) return;
+  const minBytes = mbToBytes((await chrome.storage.local.get("takeOverMb")).takeOverMb);
   const current = await withSize(download);
-  if (current?.state !== "in_progress" || !(current.totalBytes >= MIN_BYTES)) return;
+  if (current?.state !== "in_progress" || !(current.totalBytes >= minBytes)) return;
   const storeId = download.cookieStoreId; // Firefox containers
   const filename = download.filename?.split(/[\\/]/).pop();
   const reply = await sendToApp({

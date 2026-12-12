@@ -1,5 +1,5 @@
 import { checkForUpdate, newer, reloadNow, safeUrl } from "./update.js";
-import { withHidden } from "./prefs.js";
+import { DEFAULT_TAKEOVER_MB, normalizeMb, normalizeTheme, withHidden } from "./prefs.js";
 import { fileName, formatSize, listed } from "./detect.js";
 
 const list = document.querySelector("#items");
@@ -14,8 +14,26 @@ gear.addEventListener("click", () => {
   gear.setAttribute("aria-expanded", String(!panel.hidden));
 });
 
+const settings = await chrome.storage.local.get(["takeOver", "takeOverError", "takeOverMb", "theme"]);
+const themeSelect = document.querySelector("#theme");
+const applyTheme = (value) => {
+  const theme = normalizeTheme(value);
+  // no attribute = follow prefers-color-scheme (see popup.css)
+  if (theme === "auto") document.documentElement?.removeAttribute?.("data-theme");
+  else document.documentElement?.setAttribute?.("data-theme", theme);
+  return theme;
+};
+themeSelect.value = applyTheme(settings.theme);
+themeSelect.addEventListener("change", () => chrome.storage.local.set({ theme: applyTheme(themeSelect.value) }));
+
+const mb = document.querySelector("#take-over-mb");
+mb.value = normalizeMb(settings.takeOverMb ?? DEFAULT_TAKEOVER_MB);
+mb.addEventListener("change", () => {
+  mb.value = normalizeMb(mb.value); // empty or invalid input falls back to the default
+  chrome.storage.local.set({ takeOverMb: Number(mb.value) });
+});
+
 const toggle = document.querySelector("#take-over");
-const settings = await chrome.storage.local.get(["takeOver", "takeOverError"]);
 toggle.checked = Boolean(settings.takeOver);
 document.querySelector("#take-over-error").textContent = settings.takeOverError ?? "";
 toggle.addEventListener("change", () => {
@@ -223,6 +241,7 @@ function row(variants) {
 function render(items = []) {
   const shown = listed(items);
   document.querySelector("#empty").hidden = shown.length > 0;
+  document.querySelector("#count").textContent = shown.length ? `${groups(shown).length} found` : "";
   list.replaceChildren(...groups(shown).map(row));
 }
 
