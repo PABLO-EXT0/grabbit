@@ -132,7 +132,12 @@ class JobQueue:
             self._publish_queue(QueueEvent("schedule_on" if active else "schedule_off"))
 
     def _check_finished(self) -> None:
-        if self._ran and not self.tasks and not self.db.list("queued"):
+        if (
+            self._ran
+            and not self.tasks
+            and not self.db.list("queued")
+            and not self.db.list("paused")
+        ):
             self._ran = False
             self._publish_queue(QueueEvent("finished", self.settings.on_queue_finish))
 
@@ -396,7 +401,6 @@ class JobQueue:
             folder = os.path.dirname(current.path or current.dest)
             message = describe(error, folder)
             self.db.update(job.id, only_if="running", status="failed", error=message)
-            self._ran = True
         # Whoever sees 'done' or 'failed' may act on the job at once, before `_finished` runs.
         if self.db.get(job.id).status in ("done", "failed"):
             lock.close()

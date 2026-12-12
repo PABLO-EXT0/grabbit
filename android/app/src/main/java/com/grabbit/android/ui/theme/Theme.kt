@@ -1,5 +1,6 @@
 package com.grabbit.android.ui.theme
 
+import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -7,8 +8,11 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import com.grabbit.android.data.prefs.ThemeMode
 
 /** Palette values from design/tokens.json (direction C, black/gold Pro Dashboard). */
@@ -113,6 +117,16 @@ fun GrabbitTheme(mode: ThemeMode = ThemeMode.AUTO, content: @Composable () -> Un
         ThemeMode.LIGHT -> false
     }
     val palette = if (dark) DarkPalette else LightPalette
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            // Dark icons on the light bars, light icons on the dark ones.
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !dark
+            controller.isAppearanceLightNavigationBars = !dark
+        }
+    }
     CompositionLocalProvider(LocalGrabbitPalette provides palette) {
         MaterialTheme(colorScheme = schemeFor(palette), content = content)
     }

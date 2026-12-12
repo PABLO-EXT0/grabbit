@@ -227,3 +227,27 @@ def test_tray_menu_switches_profile(qapp, service):
     assert [a.isChecked() for a in menu.actions()] == [False, False, True]
     tray.icon.hide()
     w.close()
+
+
+def test_clipboard_ignores_own_copies_and_reoffers_after_a_minute(qapp, service, monkeypatch):
+    from grabbit.app import window
+
+    w = MainWindow(service)
+    notices = []
+    w.notify.connect(lambda title, text: notices.append(title))
+    w.watch_action.trigger()
+    assert service.settings.clipboard_watch
+    link = "https://files.example/own.zip"
+    w._own_copy = link  # what Copy link leaves behind
+    QApplication.clipboard().setText(link)
+    w._clipboard_changed()
+    assert notices == []
+    w._own_copy = None
+    w._clipboard_changed()
+    w._clipboard_changed()
+    assert len(notices) == 1
+    clock = window.time.monotonic() + window.CLIP_REOFFER + 1
+    monkeypatch.setattr(window.time, "monotonic", lambda: clock)
+    w._clipboard_changed()
+    assert len(notices) == 2
+    w.close()

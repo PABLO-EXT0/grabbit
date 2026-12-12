@@ -404,3 +404,7 @@ async def test_no_finished_event_when_paused(tmp_path, file_server):
         await manager.pause(job_id)
         await asyncio.sleep(0.5)
         assert events.empty()
+
+
+def test_site_rule_may_name_the_unlimited_profile_without_a_profile_of_that_name():
+    Settings(profiles=[], site_rules=[SiteRule(profile="Unlimited")]).validate()
