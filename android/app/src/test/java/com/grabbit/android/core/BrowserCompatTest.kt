@@ -90,9 +90,10 @@ class BrowserUserAgentModeTest {
     }
 
     @Test fun modeCyclesThroughAll() {
+        assertEquals(UserAgentMode.CHROME_MOBILE, UserAgentMode.AUTO.next())
         assertEquals(UserAgentMode.WEBVIEW_DEFAULT, UserAgentMode.CHROME_MOBILE.next())
         assertEquals(UserAgentMode.DESKTOP_CHROME, UserAgentMode.WEBVIEW_DEFAULT.next())
-        assertEquals(UserAgentMode.CHROME_MOBILE, UserAgentMode.DESKTOP_CHROME.next())
+        assertEquals(UserAgentMode.AUTO, UserAgentMode.DESKTOP_CHROME.next())
     }
 }
 
@@ -122,5 +123,60 @@ class BrowserOptionsTest {
             BrowserOptions.requestSniffer = saved[1]
             BrowserOptions.autoplayNeedsTap = saved[2]
         }
+    }
+}
+
+class BrowserHostUaAndTapTest {
+    private val auto = UserAgentMode.AUTO
+
+    @Test fun autoUsesDesktopForFacebookHosts() {
+        listOf(
+            "https://www.facebook.com/watch/?v=1", "https://facebook.com/", "https://m.facebook.com/x",
+            "https://fb.watch/abc", "https://fb.com/x", "https://video.fbcdn.net/v.mp4"
+        ).forEach {
+            assertEquals(it, UserAgentMode.DESKTOP_CHROME, BrowserCompat.effectiveUserAgentMode(auto, it))
+        }
+    }
+
+    @Test fun autoUsesMobileElsewhere() {
+        listOf("https://example.com/", "https://notfacebook.com/", "https://facebook.com.evil.org/", "about:blank", null)
+            .forEach { assertEquals(it, UserAgentMode.CHROME_MOBILE, BrowserCompat.effectiveUserAgentMode(auto, it)) }
+    }
+
+    @Test fun explicitModesAreOverrides() {
+        UserAgentMode.entries.filter { it != auto }.forEach {
+            assertEquals(it, BrowserCompat.effectiveUserAgentMode(it, "https://www.facebook.com/"))
+            assertEquals(it, BrowserCompat.effectiveUserAgentMode(it, "https://example.com/"))
+        }
+    }
+
+    @Test fun facebookAlwaysUsesPageUrl() {
+        val page = "https://www.facebook.com/watch/?v=1"
+        val p1 = BrowserCompat.planVideoTap("https://video.fbcdn.net/v/a.mp4?x=1", page)
+        assertEquals(BrowserCompat.VideoTapPlan.Page(page, "facebook page download"), p1)
+        val p2 = BrowserCompat.planVideoTap("blob:https://www.facebook.com/abc", page)
+        assertEquals(BrowserCompat.VideoTapPlan.Page(page, "facebook page download"), p2)
+    }
+
+    @Test fun facebookPrefersPermalink() {
+        val plan = BrowserCompat.planVideoTap("", "https://www.facebook.com/", "https://www.facebook.com/reel/123")
+        assertEquals("https://www.facebook.com/reel/123", (plan as BrowserCompat.VideoTapPlan.Page).url)
+        val evil = BrowserCompat.planVideoTap("", "https://www.facebook.com/", "https://evil.org/x")
+        assertEquals("https://www.facebook.com/", (evil as BrowserCompat.VideoTapPlan.Page).url)
+    }
+
+    @Test fun nonFacebookDirectBlobAndEmpty() {
+        val page = "https://example.com/p"
+        assertEquals(
+            BrowserCompat.VideoTapPlan.Direct("https://example.com/v.mp4"),
+            BrowserCompat.planVideoTap("https://example.com/v.mp4", page)
+        )
+        assertTrue(BrowserCompat.planVideoTap("blob:https://example.com/x", page) is BrowserCompat.VideoTapPlan.Page)
+        assertTrue(BrowserCompat.planVideoTap("", page) is BrowserCompat.VideoTapPlan.Page)
+    }
+
+    @Test fun rejectsWithoutWebPage() {
+        assertTrue(BrowserCompat.planVideoTap("https://a.com/v.mp4", null) is BrowserCompat.VideoTapPlan.Reject)
+        assertTrue(BrowserCompat.planVideoTap("", "about:blank") is BrowserCompat.VideoTapPlan.Reject)
     }
 }

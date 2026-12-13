@@ -21,3 +21,11 @@
 ## Known issues
 - Unverified on device. Video button hidden for near-fullscreen videos by design.
 - No new dependencies.
+
+## Update: UA per host + Download tap fix (not compiled, no Android SDK)
+- Root cause of the silent tap: video_button.js called preventDefault() on touchstart/mousedown, which cancels the synthesized click on Android, so the click handler (and the bridge call) never ran. Also `isTrusted` gate and host pointer-events:none.
+- JS: capture-phase pointerdown/up, touchstart/end, mousedown/up, click on button and host; fires from touchend/pointerup/click (500ms dedupe), no isTrusted gate (the bridge is callable by any page script anyway), reports each step through GrabbitBridge.report. Passes a nearby video permalink. Button sits inside the video top-right (inset 8px), clamped to the viewport.
+- Bridge: BrowserSnifferScreen now uses a private VideoTapBridge (800ms throttle, logged) instead of core GrabbitBridge (left in place, unused). Decision via BrowserCompat.planVideoTap: Facebook/blob/non-file sources always enqueue the page URL (or a Facebook permalink); plain media files stay direct.
+- MainViewModel.downloadVideoFromPage takes the plan, catches enqueue errors, toasts the outcome ("Added to downloads" / reason) and logs it under tag `videobtn`.
+- UA: new UserAgentMode.AUTO (default, "Auto (desktop for Facebook)"); BrowserCompat.effectiveUserAgentMode. syncUserAgent runs before address-bar/first loads, in shouldOverrideUrlLoading (main frame GET) and onPageStarted (reload once); stateless compare, so no loops. Logged under tag `ua`. Menu cycle: Auto, Chrome mobile, WebView default, Desktop Chrome.
+- Tests: BrowserHostUaAndTapTest, updated mode-cycle test. No new dependencies.

@@ -11,8 +11,8 @@
     var host = document.createElement('div');
     // Reset page CSS, then size to the button only: a 0x0 host with absolute children paints oddly on some GPUs.
     host.style.cssText = 'all:initial;position:fixed;top:0;left:0;width:auto;height:auto;margin:0;padding:0;' +
-      'background:transparent;contain:layout paint;isolation:isolate;' +
-      'z-index:2147483647;pointer-events:none;display:none;';
+      'background:transparent;contain:layout paint;isolation:isolate;touch-action:manipulation;' +
+      'z-index:2147483647;pointer-events:auto;display:none;';
     var root = host.attachShadow({ mode: 'closed' });
     var btn = document.createElement('button');
     btn.type = 'button';
@@ -20,18 +20,49 @@
     btn.style.cssText = 'position:static;display:block;white-space:nowrap;pointer-events:auto;cursor:pointer;' +
       'border:0;border-radius:16px;padding:8px 14px;font:600 13px sans-serif;' +
       'background:#d4af37;color:#000;box-shadow:0 1px 4px rgba(0,0,0,.6);';
-    function tap(e) {
-      e.preventDefault();
-      e.stopPropagation();
+    // preventDefault on touchstart cancels the synthesized click on Android, so the old handler never fired.
+    // Fire from touchend/pointerup/click (whichever arrives first; deduped), and only stop propagation elsewhere.
+    var lastFire = 0;
+    function report(msg) {
+      try { window.GrabbitBridge.report(String(msg)); } catch (err) { /* old bridge */ }
     }
-    btn.addEventListener('touchstart', tap, { passive: false });
-    btn.addEventListener('mousedown', tap);
-    btn.addEventListener('click', function (e) {
-      tap(e);
-      if (!e.isTrusted) return;
+    function permalink() {
       try {
-        window.GrabbitBridge.downloadVideo(String(video.currentSrc || ''));
-      } catch (err) { /* bridge missing: nothing to do */ }
+        var n = video;
+        for (var i = 0; n && i < 25; i++, n = n.parentElement) {
+          if (n.tagName === 'A' && n.href) return n.href;
+          var a = n.querySelector && n.querySelector('a[href*="/videos/"],a[href*="/watch/"],a[href*="/reel/"],a[href*="/reels/"]');
+          if (a && a.href) return a.href;
+        }
+      } catch (err) { /* ignore */ }
+      return '';
+    }
+    function fire(e) {
+      var now = Date.now();
+      if (now - lastFire < 500) { report('dup ' + e.type); return; }
+      lastFire = now;
+      report('tap ' + e.type + ' trusted=' + e.isTrusted);
+      try {
+        window.GrabbitBridge.downloadVideoPage(String(video.currentSrc || video.src || ''), permalink());
+      } catch (err) {
+        report('bridge error ' + err);
+        try { window.GrabbitBridge.downloadVideo(String(video.currentSrc || '')); } catch (err2) { /* none */ }
+      }
+    }
+    function swallow(e) {
+      e.stopPropagation();
+      if (e.type === 'touchend' || e.type === 'click' || e.type === 'pointerup' || e.type === 'mouseup') {
+        if (e.cancelable) e.preventDefault();
+      }
+    }
+    ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'mousedown', 'mouseup', 'click'].forEach(function (type) {
+      var opts = { capture: true, passive: false };
+      [btn, host].forEach(function (t) {
+        t.addEventListener(type, function (e) {
+          swallow(e);
+          if (type === 'touchend' || type === 'click' || type === 'pointerup') fire(e);
+        }, opts);
+      });
     });
     root.appendChild(btn);
     document.documentElement.appendChild(host);
@@ -67,11 +98,15 @@
         return;
       }
       if (!entry.host.isConnected) document.documentElement.appendChild(entry.host);
-      var x = Math.max(0, Math.min(r.right, window.innerWidth) - 8);
-      var y = Math.max(0, r.top) + 8;
-      // Right-align the button to x: -100% is the host's own width.
-      entry.host.style.transform = 'translate(calc(' + x + 'px - 100%), ' + y + 'px)';
       entry.host.style.display = 'block';
+      var w = entry.host.offsetWidth || 90;
+      var h = entry.host.offsetHeight || 34;
+      // Inside the video's top-right corner, inset 8px, then clamped into the viewport.
+      var x = Math.min(r.right, window.innerWidth) - 8 - w;
+      var y = Math.max(r.top, 0) + 8;
+      x = Math.max(0, Math.min(x, window.innerWidth - w));
+      y = Math.max(0, Math.min(y, window.innerHeight - h));
+      entry.host.style.transform = 'translate(' + Math.round(x) + 'px,' + Math.round(y) + 'px)';
     });
   }
 
