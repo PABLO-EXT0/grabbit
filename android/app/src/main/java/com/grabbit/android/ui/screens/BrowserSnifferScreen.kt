@@ -130,7 +130,6 @@ private fun configureWebView(webView: WebView) {
         javaScriptCanOpenWindowsAutomatically = true
         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         userAgentString = BrowserCompat.userAgentFor(BrowserOptions.userAgentMode, defaultUa)
-        currentUa = userAgentString
         if (Build.VERSION.SDK_INT >= 33) {
             isAlgorithmicDarkeningAllowed = false
         } else if (Build.VERSION.SDK_INT >= 29) {
