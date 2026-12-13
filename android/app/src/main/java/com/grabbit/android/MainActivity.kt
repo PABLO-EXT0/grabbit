@@ -180,6 +180,9 @@ class MainActivity : ComponentActivity() {
                                     viewModel.downloadBrowserPage(url, title)
                                     currentTab = "downloads"
                                 },
+                                onDownloadVideo = { src, pageUrl, title, ua ->
+                                    viewModel.downloadVideoFromPage(src, pageUrl, title, ua)
+                                },
                                 onGetPlaylistFromPage = { url ->
                                     playlistFromBrowser = true
                                     playlistDialogUrl = url
