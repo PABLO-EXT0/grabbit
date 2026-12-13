@@ -22,6 +22,8 @@ sealed class NavDecision {
  */
 object NavigationPolicy {
     private const val FALLBACK_KEY = "S.browser_fallback_url="
+    private val FB_FULLSCREEN_VIDEO =
+        Regex("^fb://fullscreen_video/(\\d{1,30})(?:[/?#].*)?$", RegexOption.IGNORE_CASE)
 
     fun decide(url: String): NavDecision {
         val u = url.trim()
@@ -32,9 +34,16 @@ object NavigationPolicy {
             scheme == "about" -> NavDecision.Allow
             // blob: and data: are in-page resources (e.g. player blobs), not app deep links.
             scheme == "blob" || scheme == "data" -> NavDecision.Allow
+            scheme == "fb" -> facebookWatchUrl(u)?.let { NavDecision.Redirect(it) } ?: NavDecision.Block
             scheme == "intent" -> intentFallback(u)?.let { NavDecision.Redirect(it) } ?: NavDecision.Block
             else -> NavDecision.Block
         }
+    }
+
+    /** fb://fullscreen_video/<id>(?...) becomes the web watch page for that video; anything else is null. */
+    fun facebookWatchUrl(url: String): String? {
+        val id = FB_FULLSCREEN_VIDEO.matchEntire(url.trim())?.groupValues?.get(1) ?: return null
+        return "https://www.facebook.com/watch/?v=$id"
     }
 
     fun isWebUrl(url: String?): Boolean {
