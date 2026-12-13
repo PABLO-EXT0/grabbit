@@ -5,6 +5,14 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Build
 import android.os.Message
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.view.ContextThemeWrapper
+import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceError
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -14,6 +22,9 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.grabbit.android.core.BrowserCompat
+import com.grabbit.android.core.BrowserDiagnostics
+import com.grabbit.android.core.BrowserOptions
+import com.grabbit.android.core.UserAgentMode
 import com.grabbit.android.core.GrabbitBridge
 import com.grabbit.android.core.NavDecision
 import com.grabbit.android.core.NavigationPolicy
@@ -68,6 +79,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -101,6 +113,7 @@ private val SNIFF_EXTENSIONS = VideoBridge.MEDIA_EXTENSIONS
 @Suppress("DEPRECATION")
 private fun configureWebView(webView: WebView) {
     webView.setBackgroundColor(Color.WHITE)
+    val defaultUa = WebSettings.getDefaultUserAgent(webView.context)
     webView.settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true
@@ -109,7 +122,7 @@ private fun configureWebView(webView: WebView) {
         setSupportMultipleWindows(true)
         javaScriptCanOpenWindowsAutomatically = true
         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        userAgentString = BrowserCompat.chromeMobileUserAgent(WebSettings.getDefaultUserAgent(webView.context))
+        userAgentString = BrowserCompat.userAgentFor(BrowserOptions.userAgentMode, defaultUa)
         if (Build.VERSION.SDK_INT >= 33) {
             isAlgorithmicDarkeningAllowed = false
         } else if (Build.VERSION.SDK_INT >= 29) {
@@ -120,6 +133,67 @@ private fun configureWebView(webView: WebView) {
         setAcceptCookie(true)
         setAcceptThirdPartyCookies(webView, true)
     }
+}
+
+/** Process-wide buffer shown by "Copy diagnostics" / "Share diagnostics" in the browser menu. */
+private val diagnostics = BrowserDiagnostics()
+
+/**
+ * A WebView's prefers-color-scheme follows the theme of the context it is created with. The app theme
+ * is dark, which makes Facebook serve a dark (black) layout, so build WebViews with a light theme
+ * unless the "Page theme: Dark" switch is on.
+ */
+private fun newWebView(context: Context): WebView {
+    val theme = if (BrowserOptions.darkPageTheme) android.R.style.Theme_Material else android.R.style.Theme_Material_Light
+    // Lets chrome://inspect on a PC show this page's DOM and console.
+    WebView.setWebContentsDebuggingEnabled(true)
+    return WebView(ContextThemeWrapper(context, theme))
+}
+
+private fun mainThreadLog(view: WebView?, label: String) {
+    if (view == null) return
+    diagnostics.log(
+        "view",
+        "$label size=${view.width}x${view.height} visibility=${view.visibility} alpha=${view.alpha} " +
+            "attached=${view.isAttachedToWindow} url=${view.url}"
+    )
+}
+
+/** Logs the page summary now-ish and again after the page has had time to render. */
+private fun logPageSummary(view: WebView?, label: String) {
+    if (view == null) return
+    mainThreadLog(view, label)
+    view.evaluateJavascript(BrowserDiagnostics.SUMMARY_SCRIPT) { result ->
+        diagnostics.log("summary.$label", result.orEmpty())
+    }
+}
+
+private fun diagnosticsHeader(context: Context): String {
+    val version = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
+        .getOrNull().orEmpty()
+    val webViewVersion = runCatching { WebView.getCurrentWebViewPackage()?.versionName }.getOrNull().orEmpty()
+    return "Grabbit $version | Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) | " +
+        "${Build.MANUFACTURER} ${Build.MODEL} | WebView $webViewVersion | " +
+        "UA=${BrowserOptions.userAgentMode.label} theme=${if (BrowserOptions.darkPageTheme) "dark" else "light"} " +
+        "videoButtons=${BrowserOptions.videoButtons}"
+}
+
+private fun copyDiagnostics(context: Context) {
+    val text = diagnostics.dump(diagnosticsHeader(context))
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    clipboard.setPrimaryClip(ClipData.newPlainText("Grabbit diagnostics", text))
+    Toast.makeText(context, "Diagnostics copied (${diagnostics.size()} lines)", Toast.LENGTH_SHORT).show()
+}
+
+private fun shareDiagnostics(context: Context) {
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, "Grabbit diagnostics")
+        putExtra(Intent.EXTRA_TEXT, diagnostics.dump(diagnosticsHeader(context)))
+    }
+    val chooser = Intent.createChooser(send, "Share diagnostics").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    runCatching { context.startActivity(chooser) }
+        .onFailure { Toast.makeText(context, "Cannot share diagnostics", Toast.LENGTH_SHORT).show() }
 }
 
 /** Reads the per-video button script once; null if the asset is missing. */
@@ -135,9 +209,14 @@ private fun loadVideoButtonScript(context: android.content.Context): String? {
 }
 
 private fun injectVideoButtons(view: WebView?, script: String?) {
+    if (!BrowserOptions.videoButtons) return
     if (view == null || script == null || !NavigationPolicy.isWebUrl(view.url)) return
     // The script guards itself with a window flag, so repeated injection is harmless.
-    view.evaluateJavascript(script, null)
+    // The wrapper reports a synchronous throw instead of swallowing it.
+    val wrapped = "(function(){try{\n$script\n;return 'ok';}catch(e){return 'ERR '+e;}})()"
+    view.evaluateJavascript(wrapped) { result ->
+        if (result != null && result.contains("ERR")) diagnostics.scriptError("video_button.js", result)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -170,6 +249,11 @@ fun BrowserSnifferScreen(
     var showBookmarks by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+    var webViewGeneration by remember { mutableIntStateOf(0) }
+    var videoButtonsOn by remember { mutableStateOf(BrowserOptions.videoButtons) }
+    var uaMode by remember { mutableStateOf(BrowserOptions.userAgentMode) }
+    var darkTheme by remember { mutableStateOf(BrowserOptions.darkPageTheme) }
+    var rendererCrashes by remember { mutableIntStateOf(0) }
     val bookmarked = browser.bookmarks.any { it.url == currentUrl }
     val keyboard = LocalSoftwareKeyboardController.current
     val context = LocalContext.current
@@ -250,7 +334,27 @@ fun BrowserSnifferScreen(
                                 "Bookmarks" to { showBookmarks = true },
                                 "History" to { showHistory = true },
                                 "Playlist from this page" to { onGetPlaylistFromPage(currentUrl) },
-                                "Clear browser data…" to { confirmClear = true }
+                                "Clear browser data…" to { confirmClear = true },
+                                "Copy diagnostics" to { copyDiagnostics(context) },
+                                "Share diagnostics" to { shareDiagnostics(context) },
+                                "Video buttons: ${if (videoButtonsOn) "on" else "off"}" to {
+                                    videoButtonsOn = !videoButtonsOn
+                                    BrowserOptions.videoButtons = videoButtonsOn
+                                    diagnostics.log("option", "videoButtons=$videoButtonsOn")
+                                    webViewGeneration++
+                                },
+                                "User agent: ${uaMode.label}" to {
+                                    uaMode = uaMode.next()
+                                    BrowserOptions.userAgentMode = uaMode
+                                    diagnostics.log("option", "userAgent=${uaMode.label}")
+                                    webViewGeneration++
+                                },
+                                "Page theme: ${if (darkTheme) "Dark" else "Light"}" to {
+                                    darkTheme = !darkTheme
+                                    BrowserOptions.darkPageTheme = darkTheme
+                                    diagnostics.log("option", "darkPageTheme=$darkTheme")
+                                    webViewGeneration++
+                                }
                             ).forEach { (label, action) ->
                                 DropdownMenuItem(
                                     text = { Text(label) },
@@ -280,11 +384,16 @@ fun BrowserSnifferScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
+            // Changing a switch bumps the generation, which rebuilds the WebView (the theme is fixed at
+            // construction) and reloads the current page.
+            key(webViewGeneration) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
+                onRelease = { it.destroy() },
                 factory = { ctx ->
-                    WebView(ctx).apply {
+                    newWebView(ctx).apply {
                         configureWebView(this)
+                        diagnostics.log("webview", "created ${diagnosticsHeader(ctx)}")
                         val ua = settings.userAgentString
                         val videoScript = loadVideoButtonScript(ctx)
                         val webView = this
@@ -302,6 +411,13 @@ fun BrowserSnifferScreen(
                         )
 
                         webChromeClient = object : WebChromeClient() {
+                            override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
+                                if (cm != null) {
+                                    diagnostics.console(cm.messageLevel().name, cm.message(), cm.sourceId(), cm.lineNumber())
+                                }
+                                return false
+                            }
+
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                 loadProgress = newProgress
                                 if (newProgress >= 30) injectVideoButtons(view, videoScript)
@@ -320,10 +436,20 @@ fun BrowserSnifferScreen(
                                 isUserGesture: Boolean,
                                 resultMsg: Message?
                             ): Boolean {
+                                diagnostics.createWindow(isDialog, isUserGesture)
                                 val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                                val child = WebView(ctx).apply {
+                                val child = newWebView(ctx).apply {
                                     configureWebView(this)
                                     webChromeClient = object : WebChromeClient() {
+                                        override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
+                                            if (cm != null) {
+                                                diagnostics.console(
+                                                    "popup." + cm.messageLevel().name, cm.message(), cm.sourceId(), cm.lineNumber()
+                                                )
+                                            }
+                                            return false
+                                        }
+
                                         override fun onCloseWindow(window: WebView?) {
                                             popupWebView?.destroy()
                                             popupWebView = null
@@ -332,7 +458,9 @@ fun BrowserSnifferScreen(
                                     webViewClient = object : WebViewClient() {
                                         override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean {
                                             val target = request?.url?.toString() ?: return false
-                                            return when (val d = NavigationPolicy.decide(target)) {
+                                            val d = NavigationPolicy.decide(target)
+                                            diagnostics.navigation(target, "popup ${d::class.simpleName}")
+                                            return when (d) {
                                                 NavDecision.Allow -> false
                                                 NavDecision.Block -> true
                                                 is NavDecision.Redirect -> {
@@ -376,7 +504,11 @@ fun BrowserSnifferScreen(
                             // an ERR_UNKNOWN_URL_SCHEME error; stay on the current http(s) page instead.
                             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                 val target = request?.url?.toString() ?: return false
-                                return when (val d = NavigationPolicy.decide(target)) {
+                                val d = NavigationPolicy.decide(target)
+                                if (request.isForMainFrame) {
+                                    diagnostics.navigation(target, "main ${d::class.simpleName}")
+                                }
+                                return when (d) {
                                     NavDecision.Allow -> false
                                     NavDecision.Block -> true
                                     is NavDecision.Redirect -> {
@@ -387,6 +519,7 @@ fun BrowserSnifferScreen(
                             }
 
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                diagnostics.log("page", "started $url")
                                 if (NavigationPolicy.isWebUrl(url)) {
                                     onPageChanged(url!!, null)
                                     addressInput = url
@@ -394,12 +527,55 @@ fun BrowserSnifferScreen(
                             }
 
                             override fun onPageFinished(view: WebView?, url: String?) {
+                                diagnostics.log("page", "finished $url")
                                 injectVideoButtons(view, videoScript)
+                                logPageSummary(view, "finished")
+                                view?.postDelayed({ logPageSummary(view, "after3s") }, 3000)
+                            }
+
+                            override fun onReceivedError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                error: WebResourceError?
+                            ) {
+                                diagnostics.receivedError(
+                                    request?.isForMainFrame == true,
+                                    request?.url?.toString(),
+                                    error?.errorCode ?: 0,
+                                    error?.description?.toString()
+                                )
+                            }
+
+                            override fun onReceivedHttpError(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                                errorResponse: WebResourceResponse?
+                            ) {
+                                diagnostics.httpError(
+                                    request?.isForMainFrame == true,
+                                    errorResponse?.statusCode ?: 0,
+                                    request?.url?.toString()
+                                )
+                            }
+
+                            // Without this a renderer crash kills the whole app. Rebuild the WebView, but
+                            // give up after a few crashes so a page that always crashes cannot loop.
+                            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                                diagnostics.renderProcessGone(
+                                    detail?.didCrash() == true,
+                                    detail?.rendererPriorityAtExit() ?: -1
+                                )
+                                if (rendererCrashes < 3) {
+                                    rendererCrashes++
+                                    webViewGeneration++
+                                }
+                                return true
                             }
 
                             // Also fires for in-page navigation, which never "starts" a page.
                             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                                 if (url == null || !NavigationPolicy.isWebUrl(url)) return
+                                diagnostics.log("nav", "history url=$url reload=$isReload")
                                 onPageChanged(url, null)
                                 addressInput = url
                                 visit(url, "")
@@ -426,6 +602,7 @@ fun BrowserSnifferScreen(
                     }
                 }
             )
+            }
             FloatingActionButton(
                 onClick = { showSniffedSheet = true },
                 containerColor = GrabbitColors.Accent,
