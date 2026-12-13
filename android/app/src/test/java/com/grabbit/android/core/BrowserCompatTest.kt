@@ -90,10 +90,23 @@ class BrowserUserAgentModeTest {
     }
 
     @Test fun modeCyclesThroughAll() {
-        assertEquals(UserAgentMode.CHROME_MOBILE, UserAgentMode.AUTO.next())
+        assertEquals(UserAgentMode.CHROME_MOBILE, UserAgentMode.DESKTOP_CHROME.next())
         assertEquals(UserAgentMode.WEBVIEW_DEFAULT, UserAgentMode.CHROME_MOBILE.next())
-        assertEquals(UserAgentMode.DESKTOP_CHROME, UserAgentMode.WEBVIEW_DEFAULT.next())
-        assertEquals(UserAgentMode.AUTO, UserAgentMode.DESKTOP_CHROME.next())
+        assertEquals(UserAgentMode.AUTO, UserAgentMode.WEBVIEW_DEFAULT.next())
+        assertEquals(UserAgentMode.DESKTOP_CHROME, UserAgentMode.AUTO.next())
+    }
+
+    @Test fun defaultIsDesktopChromeForEverySite() {
+        assertEquals(UserAgentMode.DESKTOP_CHROME, BrowserOptions.userAgentMode)
+        listOf("https://example.com/", "https://www.facebook.com/", "about:blank", null).forEach {
+            assertEquals(it, UserAgentMode.DESKTOP_CHROME, BrowserCompat.effectiveUserAgentMode(BrowserOptions.userAgentMode, it))
+        }
+    }
+
+    @Test fun wideViewportOnlyForDesktop() {
+        assertTrue(BrowserCompat.usesWideViewport(UserAgentMode.DESKTOP_CHROME))
+        UserAgentMode.entries.filter { it != UserAgentMode.DESKTOP_CHROME }
+            .forEach { assertFalse(it.name, BrowserCompat.usesWideViewport(it)) }
     }
 }
 

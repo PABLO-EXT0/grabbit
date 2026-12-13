@@ -130,6 +130,9 @@ private fun configureWebView(webView: WebView) {
         javaScriptCanOpenWindowsAutomatically = true
         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         userAgentString = BrowserCompat.userAgentFor(BrowserOptions.userAgentMode, defaultUa)
+        val wide = BrowserCompat.usesWideViewport(BrowserOptions.userAgentMode)
+        useWideViewPort = wide
+        loadWithOverviewMode = wide
         if (Build.VERSION.SDK_INT >= 33) {
             isAlgorithmicDarkeningAllowed = false
         } else if (Build.VERSION.SDK_INT >= 29) {
@@ -153,6 +156,9 @@ private fun syncUserAgent(view: WebView, url: String?): Boolean {
     val mode = BrowserCompat.effectiveUserAgentMode(BrowserOptions.userAgentMode, url)
     val wanted = BrowserCompat.userAgentFor(mode, WebSettings.getDefaultUserAgent(view.context))
     currentUa = wanted
+    val wide = BrowserCompat.usesWideViewport(mode)
+    view.settings.useWideViewPort = wide
+    view.settings.loadWithOverviewMode = wide
     if (view.settings.userAgentString == wanted) return false
     view.settings.userAgentString = wanted
     diagnostics.log("ua", "switched to ${mode.label} for ${BrowserCompat.hostOf(url)}")

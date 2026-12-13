@@ -91,6 +91,9 @@ object BrowserCompat {
     }
 
     /** Picks the user agent string for a mode. */
+    /** Desktop pages are laid out on a wide viewport and zoomed out to fit the phone; mobile pages are not. */
+    fun usesWideViewport(mode: UserAgentMode): Boolean = mode == UserAgentMode.DESKTOP_CHROME
+
     fun userAgentFor(mode: UserAgentMode, default: String): String = when (mode) {
         UserAgentMode.AUTO, UserAgentMode.CHROME_MOBILE -> chromeMobileUserAgent(default)
         UserAgentMode.WEBVIEW_DEFAULT -> default
@@ -99,10 +102,10 @@ object BrowserCompat {
 }
 
 enum class UserAgentMode(val label: String) {
-    AUTO("Auto (desktop for Facebook)"),
+    DESKTOP_CHROME("Desktop Chrome"),
     CHROME_MOBILE("Chrome mobile"),
     WEBVIEW_DEFAULT("WebView default"),
-    DESKTOP_CHROME("Desktop Chrome");
+    AUTO("Auto (desktop for Facebook)");
 
     fun next(): UserAgentMode = entries[(ordinal + 1) % entries.size]
 }
@@ -112,7 +115,7 @@ enum class UserAgentMode(val label: String) {
  * reset when the process dies. Not thread-safe by design: read and written on the main thread.
  */
 object BrowserOptions {
-    var userAgentMode: UserAgentMode = UserAgentMode.AUTO
+    var userAgentMode: UserAgentMode = UserAgentMode.DESKTOP_CHROME
     var videoButtons: Boolean = true
     var darkPageTheme: Boolean = false
 

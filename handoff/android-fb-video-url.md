@@ -26,3 +26,9 @@ IDM-style download manager; Android app has an in-app browser whose per-video Do
 ## Known issues
 - Feed posts without a visible permalink anchor give the "Tap the video to open it" toast by design.
 - `Unresolved` is handled in MainViewModel too, but the screen returns before calling it.
+
+## Desktop UA default (follow-up)
+- `BrowserOptions.userAgentMode` now defaults to `DESKTOP_CHROME` for every site. Menu keeps all four choices (Desktop Chrome first, AUTO last as an opt-in "desktop for Facebook"); cycle order changed accordingly.
+- UA mode is in-memory only (`BrowserOptions` object, no SharedPreferences/DataStore), so no migration is needed: every launch starts on the new default.
+- `configureWebView` (main tab and popups) applies the UA and `useWideViewPort`/`loadWithOverviewMode` = true for desktop mode (false otherwise); `syncUserAgent` keeps both in step per page. It is stateless against the current UA string, so no reload loop; first load already uses the desktop UA.
+- Tests updated (cycle order, default, wide viewport helper). Not run: no Android SDK here.
