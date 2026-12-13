@@ -48,6 +48,14 @@ class BrowserDiagnostics(
 
     fun scriptError(what: String, detail: String?) = log("script", "$what ${detail.orEmpty()}")
 
+    /** Logs which URL a Facebook video tap chose (null = none) and the candidates, without query strings. */
+    fun videoPick(chosen: String?, candidates: List<String>) =
+        log(
+            "videobtn",
+            "fb pick chosen=${chosen?.let { hostPath(it) } ?: "none"} candidates=" +
+                candidates.take(40).joinToString(" ") { hostPath(it) }
+        )
+
     fun clear() = synchronized(lines) {
         lines.clear()
         httpErrorCount = 0
@@ -61,6 +69,12 @@ class BrowserDiagnostics(
     fun dump(header: String): String = header + "\n" + snapshot().joinToString("\n")
 
     companion object {
+        /** `host/path` of a URL: no scheme, query or fragment. */
+        fun hostPath(url: String): String {
+            val rest = url.substringAfter("://", url).substringBefore('#').substringBefore('?')
+            return rest.take(120)
+        }
+
         private const val MAX_LINE = 600
 
         /** Page summary lines carry the paint probe, which is much longer than an ordinary line. */

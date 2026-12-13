@@ -56,4 +56,13 @@ class BrowserDiagnosticsTest {
         assertTrue(script.contains("videoInfo"))
         assertTrue(script.contains("bodyBg"))
     }
+
+    @Test fun videoPickDropsQueryStrings() {
+        val d = BrowserDiagnostics(clock = { 0L })
+        d.videoPick(null, listOf("https://www.facebook.com/watch/Plaannp/?token=secret#x", "junk"))
+        val line = d.snapshot().single()
+        assertTrue(line.contains("chosen=none"))
+        assertTrue(line.contains("www.facebook.com/watch/Plaannp/"))
+        assertFalse(line.contains("secret"))
+    }
 }
