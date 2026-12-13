@@ -90,10 +90,10 @@ object BrowserCompat {
         return VideoTapPlan.Page(target, reason)
     }
 
-    /** Picks the user agent string for a mode. */
     /** Desktop pages are laid out on a wide viewport and zoomed out to fit the phone; mobile pages are not. */
     fun usesWideViewport(mode: UserAgentMode): Boolean = mode == UserAgentMode.DESKTOP_CHROME
 
+    /** Picks the user agent string for a mode. */
     fun userAgentFor(mode: UserAgentMode, default: String): String = when (mode) {
         UserAgentMode.AUTO, UserAgentMode.CHROME_MOBILE -> chromeMobileUserAgent(default)
         UserAgentMode.WEBVIEW_DEFAULT -> default
