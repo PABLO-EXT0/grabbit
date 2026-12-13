@@ -16,6 +16,7 @@ import com.grabbit.android.core.ListPrefs
 import com.grabbit.android.data.model.JobStatus
 import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.core.SniffFilter
+import com.grabbit.android.core.VideoBridge
 import com.grabbit.android.data.model.JobKind
 import com.grabbit.android.data.prefs.GrabbitSettings
 import com.grabbit.android.engine.PlaylistExtractor
@@ -325,6 +326,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _playlistState.value = PlaylistUiState()
     }
 
+    private fun mediaKind(url: String): JobKind {
+        val ext = url.substringBefore('?').substringBefore('#').substringAfterLast('.', "").lowercase()
+        return if (ext == "m3u8" || ext == "mpd") JobKind.STREAM else JobKind.FILE
+    }
+
+    private fun mediaHeaders(
+        cookies: String?,
+        userAgent: String?,
+        pageUrl: String,
+        requestHeaders: Map<String, String> = emptyMap()
+    ): String = JSONObject().apply {
+        if (!cookies.isNullOrBlank()) put("Cookie", cookies)
+        if (!userAgent.isNullOrBlank()) put("User-Agent", userAgent)
+        // What the player itself sent beats a guess: many CDNs refuse any other Referer.
+        val sent = requestHeaders.mapKeys { it.key.lowercase() }
+        val referer = sent["referer"] ?: pageUrl.takeIf { it.startsWith("http") }
+        if (referer != null) put("Referer", referer)
+        sent["origin"]?.let { put("Origin", it) }
+    }.toString()
+
+    /**
+     * The per-video Download button in a page. A plain media file goes straight to the queue with the
+     * browser's cookies; blob:/MSE players (Facebook) enqueue the page URL so yt-dlp resolves it.
+     */
+    fun downloadVideoFromPage(src: String?, pageUrl: String, pageTitle: String, userAgent: String?) {
+        val direct = VideoBridge.directMediaUrl(src)
+        if (direct == null) {
+            downloadBrowserPage(pageUrl, pageTitle)
+        } else {
+            enqueueSingle(
+                url = direct,
+                title = pageTitle.ifBlank { direct.substringBefore('?').substringAfterLast('/', "video") },
+                kind = mediaKind(direct),
+                headersJson = mediaHeaders(browserCookies(direct), userAgent, pageUrl),
+                pageUrl = pageUrl
+            )
+        }
+        toast("Download queued")
+    }
+
     fun onMediaSniffed(
         mediaUrl: String,
         pageUrl: String,
@@ -337,18 +378,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val existing = _sniffedMedia.value
         if (SniffFilter.isJunk(cleanUrl) || existing.any { it.url == cleanUrl }) return
 
-        val ext = cleanUrl.substringBefore('?').substringBefore('#')
-            .substringAfterLast('.', "").lowercase()
-        val kind = if (ext == "m3u8" || ext == "mpd") JobKind.STREAM else JobKind.FILE
-        val headers = JSONObject().apply {
-            if (!cookies.isNullOrBlank()) put("Cookie", cookies)
-            if (!userAgent.isNullOrBlank()) put("User-Agent", userAgent)
-            // What the player itself sent beats a guess: many CDNs refuse any other Referer.
-            val sent = requestHeaders.mapKeys { it.key.lowercase() }
-            val referer = sent["referer"] ?: pageUrl.takeIf { it.startsWith("http") }
-            if (referer != null) put("Referer", referer)
-            sent["origin"]?.let { put("Origin", it) }
-        }.toString()
+        val kind = mediaKind(cleanUrl)
+        val headers = mediaHeaders(cookies, userAgent, pageUrl, requestHeaders)
 
         val title = pageTitle.ifBlank {
             cleanUrl.substringBefore('?').substringAfterLast('/', "video")
