@@ -11,4 +11,38 @@ object BrowserCompat {
      */
     fun chromeMobileUserAgent(default: String): String =
         default.replace(WV_MARKER, ")").replace(VERSION_TOKEN, "")
+
+    private val CHROME_VERSION = Regex("""Chrome/(\d+(\.\d+)*)""")
+
+    /** Desktop Chrome on Linux, reusing the WebView's own Chrome version so the UA stays plausible. */
+    fun desktopChromeUserAgent(default: String): String {
+        val version = CHROME_VERSION.find(default)?.groupValues?.get(1) ?: "120.0.0.0"
+        return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/$version Safari/537.36"
+    }
+
+    /** Picks the user agent string for a mode. */
+    fun userAgentFor(mode: UserAgentMode, default: String): String = when (mode) {
+        UserAgentMode.CHROME_MOBILE -> chromeMobileUserAgent(default)
+        UserAgentMode.WEBVIEW_DEFAULT -> default
+        UserAgentMode.DESKTOP_CHROME -> desktopChromeUserAgent(default)
+    }
+}
+
+enum class UserAgentMode(val label: String) {
+    CHROME_MOBILE("Chrome mobile"),
+    WEBVIEW_DEFAULT("WebView default"),
+    DESKTOP_CHROME("Desktop Chrome");
+
+    fun next(): UserAgentMode = entries[(ordinal + 1) % entries.size]
+}
+
+/**
+ * Session-wide browser A/B switches for tracking down rendering problems. In memory only; they
+ * reset when the process dies. Not thread-safe by design: read and written on the main thread.
+ */
+object BrowserOptions {
+    var userAgentMode: UserAgentMode = UserAgentMode.CHROME_MOBILE
+    var videoButtons: Boolean = true
+    var darkPageTheme: Boolean = false
 }
