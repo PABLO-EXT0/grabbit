@@ -2,14 +2,19 @@ package com.grabbit.android.ui.screens
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.graphics.Color
+import android.os.Build
 import android.os.Message
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.grabbit.android.core.BrowserCompat
+import com.grabbit.android.core.GrabbitBridge
 import com.grabbit.android.core.NavDecision
 import com.grabbit.android.core.NavigationPolicy
 import android.widget.Toast
@@ -27,7 +32,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,7 +47,6 @@ import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -82,14 +85,60 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.grabbit.android.core.Page
+import com.grabbit.android.core.VideoBridge
 import com.grabbit.android.data.prefs.BrowserState
 import com.grabbit.android.ui.MainViewModel
 import com.grabbit.android.ui.SniffedMedia
 import com.grabbit.android.ui.theme.GrabbitColors
 
-private val SNIFF_EXTENSIONS = setOf(
-    "mp4", "m4v", "webm", "mkv", "mov", "m3u8", "mpd", "mp3", "m4a", "aac", "ogg", "opus"
-)
+private val SNIFF_EXTENSIONS = VideoBridge.MEDIA_EXTENSIONS
+
+/**
+ * Settings shared by the main and popup WebViews. Facebook and similar sites render black or blank for
+ * the default embedded-WebView user agent, and a dark app theme can make the system darken pages.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Suppress("DEPRECATION")
+private fun configureWebView(webView: WebView) {
+    webView.setBackgroundColor(Color.WHITE)
+    webView.settings.apply {
+        javaScriptEnabled = true
+        domStorageEnabled = true
+        databaseEnabled = true
+        mediaPlaybackRequiresUserGesture = false
+        setSupportMultipleWindows(true)
+        javaScriptCanOpenWindowsAutomatically = true
+        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        userAgentString = BrowserCompat.chromeMobileUserAgent(WebSettings.getDefaultUserAgent(webView.context))
+        if (Build.VERSION.SDK_INT >= 33) {
+            isAlgorithmicDarkeningAllowed = false
+        } else if (Build.VERSION.SDK_INT >= 29) {
+            forceDark = WebSettings.FORCE_DARK_OFF
+        }
+    }
+    CookieManager.getInstance().apply {
+        setAcceptCookie(true)
+        setAcceptThirdPartyCookies(webView, true)
+    }
+}
+
+/** Reads the per-video button script once; null if the asset is missing. */
+private var videoButtonScript: String? = null
+
+private fun loadVideoButtonScript(context: android.content.Context): String? {
+    videoButtonScript?.let { return it }
+    val text = runCatching {
+        context.assets.open("video_button.js").bufferedReader().use { it.readText() }
+    }.getOrNull()
+    videoButtonScript = text
+    return text
+}
+
+private fun injectVideoButtons(view: WebView?, script: String?) {
+    if (view == null || script == null || !NavigationPolicy.isWebUrl(view.url)) return
+    // The script guards itself with a window flag, so repeated injection is harmless.
+    view.evaluateJavascript(script, null)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
@@ -102,6 +151,7 @@ fun BrowserSnifferScreen(
     onMediaSniffed: (mediaUrl: String, pageUrl: String, pageTitle: String, cookies: String?, ua: String?, headers: Map<String, String>) -> Unit,
     onDownloadSniffed: (SniffedMedia) -> Unit,
     onDownloadCurrentPage: (url: String, title: String) -> Unit,
+    onDownloadVideo: (src: String?, pageUrl: String, pageTitle: String, ua: String?) -> Unit,
     onGetPlaylistFromPage: (url: String) -> Unit,
     onClearSniffed: () -> Unit,
     onNukeSession: () -> Unit,
@@ -127,6 +177,7 @@ fun BrowserSnifferScreen(
     val pageUrl by rememberUpdatedState(currentUrl)
     val pageTitle by rememberUpdatedState(currentTitle)
     val visit by rememberUpdatedState(onVisit)
+    val downloadVideo by rememberUpdatedState(onDownloadVideo)
 
     fun navigateTo(raw: String) {
         val trimmed = raw.trim()
@@ -233,16 +284,27 @@ fun BrowserSnifferScreen(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     WebView(ctx).apply {
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.mediaPlaybackRequiresUserGesture = false
-                        settings.setSupportMultipleWindows(true)
-                        settings.javaScriptCanOpenWindowsAutomatically = true
+                        configureWebView(this)
                         val ua = settings.userAgentString
+                        val videoScript = loadVideoButtonScript(ctx)
+                        val webView = this
+                        // Runs on a JavaBridge thread; hop to the main thread and trust only the WebView's own URL.
+                        addJavascriptInterface(
+                            GrabbitBridge { src ->
+                                webView.post {
+                                    val url = webView.url
+                                    if (NavigationPolicy.isWebUrl(url)) {
+                                        downloadVideo(src, url!!, webView.title.orEmpty(), ua)
+                                    }
+                                }
+                            },
+                            VideoBridge.INTERFACE_NAME
+                        )
 
                         webChromeClient = object : WebChromeClient() {
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                 loadProgress = newProgress
+                                if (newProgress >= 30) injectVideoButtons(view, videoScript)
                             }
 
                             override fun onReceivedTitle(view: WebView?, title: String?) {
@@ -260,11 +322,7 @@ fun BrowserSnifferScreen(
                             ): Boolean {
                                 val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
                                 val child = WebView(ctx).apply {
-                                    settings.javaScriptEnabled = true
-                                    settings.domStorageEnabled = true
-                                    settings.mediaPlaybackRequiresUserGesture = false
-                                    settings.setSupportMultipleWindows(true)
-                                    settings.javaScriptCanOpenWindowsAutomatically = true
+                                    configureWebView(this)
                                     webChromeClient = object : WebChromeClient() {
                                         override fun onCloseWindow(window: WebView?) {
                                             popupWebView?.destroy()
@@ -335,6 +393,10 @@ fun BrowserSnifferScreen(
                                 }
                             }
 
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                injectVideoButtons(view, videoScript)
+                            }
+
                             // Also fires for in-page navigation, which never "starts" a page.
                             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                                 if (url == null || !NavigationPolicy.isWebUrl(url)) return
@@ -364,21 +426,6 @@ fun BrowserSnifferScreen(
                     }
                 }
             )
-            if (loadProgress >= 100 && (pageUrl.startsWith("http://") || pageUrl.startsWith("https://"))) {
-                ExtendedFloatingActionButton(
-                    onClick = {
-                        onDownloadCurrentPage(pageUrl, pageTitle)
-                        Toast.makeText(context, "Download queued", Toast.LENGTH_SHORT).show()
-                    },
-                    containerColor = GrabbitColors.Accent,
-                    contentColor = GrabbitColors.AccentText,
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 88.dp)
-                ) {
-                    Icon(Icons.Default.Download, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Download", fontWeight = FontWeight.SemiBold)
-                }
-            }
             FloatingActionButton(
                 onClick = { showSniffedSheet = true },
                 containerColor = GrabbitColors.Accent,
