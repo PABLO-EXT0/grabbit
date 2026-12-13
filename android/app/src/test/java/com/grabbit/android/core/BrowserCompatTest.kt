@@ -1,0 +1,58 @@
+package com.grabbit.android.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BrowserCompatTest {
+    private val webViewUa =
+        "Mozilla/5.0 (Linux; Android 13; Pixel 7 Build/TQ3A.230901.001; wv) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Version/4.0 Chrome/120.0.6099.144 Mobile Safari/537.36"
+
+    @Test fun removesWebViewMarkerAndVersionToken() {
+        assertEquals(
+            "Mozilla/5.0 (Linux; Android 13; Pixel 7 Build/TQ3A.230901.001) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/120.0.6099.144 Mobile Safari/537.36",
+            BrowserCompat.chromeMobileUserAgent(webViewUa)
+        )
+    }
+
+    @Test fun leavesPlainChromeUserAgentAlone() {
+        val chrome = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/120.0.0.0 Mobile Safari/537.36"
+        assertEquals(chrome, BrowserCompat.chromeMobileUserAgent(chrome))
+    }
+
+    @Test fun handlesMarkerWithoutSpaceAndMultiPartVersion() {
+        val ua = "Mozilla/5.0 (Linux; Android 10;wv) AppleWebKit/537.36 Version/4.0.1 Chrome/99 Mobile Safari/537.36"
+        val out = BrowserCompat.chromeMobileUserAgent(ua)
+        assertFalse(out.contains("wv"))
+        assertFalse(out.contains("Version/"))
+        assertTrue(out.contains("Chrome/99 Mobile Safari/537.36"))
+    }
+
+    @Test fun directMediaUrlAcceptsPlainMediaLinks() {
+        assertEquals("https://cdn.example.com/v/a.mp4?token=1", VideoBridge.directMediaUrl("https://cdn.example.com/v/a.mp4?token=1"))
+        assertEquals("http://x.org/live/index.m3u8", VideoBridge.directMediaUrl(" http://x.org/live/index.m3u8 "))
+        assertEquals("https://x.org/a.WEBM#t=3", VideoBridge.directMediaUrl("https://x.org/a.WEBM#t=3"))
+    }
+
+    @Test fun directMediaUrlRejectsBlobEmptyAndNonMedia() {
+        assertNull(VideoBridge.directMediaUrl("blob:https://www.facebook.com/1234-abcd"))
+        assertNull(VideoBridge.directMediaUrl(""))
+        assertNull(VideoBridge.directMediaUrl(null))
+        assertNull(VideoBridge.directMediaUrl("https://www.facebook.com/watch/?v=1"))
+        assertNull(VideoBridge.directMediaUrl("https://x.org/page.html?file=a.mp4"))
+        assertNull(VideoBridge.directMediaUrl("javascript:alert(1).mp4"))
+        assertNull(VideoBridge.directMediaUrl("file:///sdcard/a.mp4"))
+    }
+
+    @Test fun cleanSrcRejectsOversizedAndWhitespaceInput() {
+        assertNull(VideoBridge.cleanSrc("   "))
+        assertNull(VideoBridge.cleanSrc("https://x.org/a b.mp4"))
+        assertNull(VideoBridge.cleanSrc("https://x.org/" + "a".repeat(5000)))
+        assertEquals("blob:https://x.org/1", VideoBridge.cleanSrc("blob:https://x.org/1"))
+    }
+}
