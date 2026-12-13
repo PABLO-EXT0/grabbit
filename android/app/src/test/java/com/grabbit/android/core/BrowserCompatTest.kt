@@ -56,3 +56,42 @@ class BrowserCompatTest {
         assertEquals("blob:https://x.org/1", VideoBridge.cleanSrc("blob:https://x.org/1"))
     }
 }
+
+class BrowserUserAgentModeTest {
+    private val webViewUa =
+        "Mozilla/5.0 (Linux; Android 13; Pixel 7 Build/TQ3A; wv) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Version/4.0 Chrome/120.0.6099.144 Mobile Safari/537.36"
+
+    @Test fun desktopUaReusesChromeVersionAndDropsMobile() {
+        val ua = BrowserCompat.desktopChromeUserAgent(webViewUa)
+        assertEquals(
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+                "Chrome/120.0.6099.144 Safari/537.36",
+            ua
+        )
+        assertFalse(ua.contains("Mobile"))
+        assertFalse(ua.contains("Android"))
+    }
+
+    @Test fun desktopUaFallsBackWithoutChromeToken() {
+        assertTrue(BrowserCompat.desktopChromeUserAgent("weird").contains("Chrome/120.0.0.0"))
+    }
+
+    @Test fun userAgentForPicksPerMode() {
+        assertEquals(webViewUa, BrowserCompat.userAgentFor(UserAgentMode.WEBVIEW_DEFAULT, webViewUa))
+        assertEquals(
+            BrowserCompat.chromeMobileUserAgent(webViewUa),
+            BrowserCompat.userAgentFor(UserAgentMode.CHROME_MOBILE, webViewUa)
+        )
+        assertEquals(
+            BrowserCompat.desktopChromeUserAgent(webViewUa),
+            BrowserCompat.userAgentFor(UserAgentMode.DESKTOP_CHROME, webViewUa)
+        )
+    }
+
+    @Test fun modeCyclesThroughAll() {
+        assertEquals(UserAgentMode.WEBVIEW_DEFAULT, UserAgentMode.CHROME_MOBILE.next())
+        assertEquals(UserAgentMode.DESKTOP_CHROME, UserAgentMode.WEBVIEW_DEFAULT.next())
+        assertEquals(UserAgentMode.CHROME_MOBILE, UserAgentMode.DESKTOP_CHROME.next())
+    }
+}
