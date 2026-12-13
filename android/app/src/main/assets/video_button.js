@@ -26,6 +26,7 @@
     btn.addEventListener('mousedown', tap);
     btn.addEventListener('click', function (e) {
       tap(e);
+      if (!e.isTrusted) return;
       try {
         window.GrabbitBridge.downloadVideo(String(video.currentSrc || ''));
       } catch (err) { /* bridge missing: nothing to do */ }

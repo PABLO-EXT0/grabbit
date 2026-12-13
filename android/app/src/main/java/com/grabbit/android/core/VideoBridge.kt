@@ -4,9 +4,18 @@ import android.webkit.JavascriptInterface
 
 /** Exposed to web content as window.GrabbitBridge, so it stays tiny and validates its input. */
 class GrabbitBridge(private val onDownloadVideo: (String?) -> Unit) {
+    private var lastCall = -MIN_INTERVAL_MS
+    private companion object { const val MIN_INTERVAL_MS = 1000L }
+
     /** Called by the page's overlay button on a JavaBridge thread; [src] is the video's currentSrc or "". */
     @JavascriptInterface
     fun downloadVideo(src: String?) {
+        // Any frame can call this, so cap the rate: at most one request per second.
+        val now = android.os.SystemClock.elapsedRealtime()
+        synchronized(this) {
+            if (now - lastCall < MIN_INTERVAL_MS) return
+            lastCall = now
+        }
         onDownloadVideo(VideoBridge.cleanSrc(src))
     }
 }
