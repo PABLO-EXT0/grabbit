@@ -530,7 +530,8 @@ fun BrowserSnifferScreen(
                                 diagnostics.log("page", "finished $url")
                                 injectVideoButtons(view, videoScript)
                                 logPageSummary(view, "finished")
-                                view?.postDelayed({ logPageSummary(view, "after3s") }, 3000)
+                                // A switch or crash may have destroyed the view by then; a destroyed WebView must not be touched.
+                                view?.postDelayed({ if (view.isAttachedToWindow) logPageSummary(view, "after3s") }, 3000)
                             }
 
                             override fun onReceivedError(
