@@ -43,7 +43,7 @@ class BrowserCompatTest {
         assertNull(VideoBridge.directMediaUrl("blob:https://www.facebook.com/1234-abcd"))
         assertNull(VideoBridge.directMediaUrl(""))
         assertNull(VideoBridge.directMediaUrl(null))
-        assertNull(VideoBridge.directMediaUrl("https://www.facebook.com/watch/?v=1"))
+        assertNull(VideoBridge.directMediaUrl("https://www.facebook.com/watch/?v=123456"))
         assertNull(VideoBridge.directMediaUrl("https://x.org/page.html?file=a.mp4"))
         assertNull(VideoBridge.directMediaUrl("javascript:alert(1).mp4"))
         assertNull(VideoBridge.directMediaUrl("file:///sdcard/a.mp4"))
@@ -90,10 +90,23 @@ class BrowserUserAgentModeTest {
     }
 
     @Test fun modeCyclesThroughAll() {
-        assertEquals(UserAgentMode.CHROME_MOBILE, UserAgentMode.AUTO.next())
+        assertEquals(UserAgentMode.CHROME_MOBILE, UserAgentMode.DESKTOP_CHROME.next())
         assertEquals(UserAgentMode.WEBVIEW_DEFAULT, UserAgentMode.CHROME_MOBILE.next())
-        assertEquals(UserAgentMode.DESKTOP_CHROME, UserAgentMode.WEBVIEW_DEFAULT.next())
-        assertEquals(UserAgentMode.AUTO, UserAgentMode.DESKTOP_CHROME.next())
+        assertEquals(UserAgentMode.AUTO, UserAgentMode.WEBVIEW_DEFAULT.next())
+        assertEquals(UserAgentMode.DESKTOP_CHROME, UserAgentMode.AUTO.next())
+    }
+
+    @Test fun defaultIsDesktopChromeForEverySite() {
+        assertEquals(UserAgentMode.DESKTOP_CHROME, BrowserOptions.userAgentMode)
+        listOf("https://example.com/", "https://www.facebook.com/", "about:blank", null).forEach {
+            assertEquals(it, UserAgentMode.DESKTOP_CHROME, BrowserCompat.effectiveUserAgentMode(BrowserOptions.userAgentMode, it))
+        }
+    }
+
+    @Test fun wideViewportOnlyForDesktop() {
+        assertTrue(BrowserCompat.usesWideViewport(UserAgentMode.DESKTOP_CHROME))
+        UserAgentMode.entries.filter { it != UserAgentMode.DESKTOP_CHROME }
+            .forEach { assertFalse(it.name, BrowserCompat.usesWideViewport(it)) }
     }
 }
 
@@ -131,7 +144,7 @@ class BrowserHostUaAndTapTest {
 
     @Test fun autoUsesDesktopForFacebookHosts() {
         listOf(
-            "https://www.facebook.com/watch/?v=1", "https://facebook.com/", "https://m.facebook.com/x",
+            "https://www.facebook.com/watch/?v=123456", "https://facebook.com/", "https://m.facebook.com/x",
             "https://fb.watch/abc", "https://fb.com/x", "https://video.fbcdn.net/v.mp4"
         ).forEach {
             assertEquals(it, UserAgentMode.DESKTOP_CHROME, BrowserCompat.effectiveUserAgentMode(auto, it))
@@ -151,7 +164,7 @@ class BrowserHostUaAndTapTest {
     }
 
     @Test fun facebookAlwaysUsesPageUrl() {
-        val page = "https://www.facebook.com/watch/?v=1"
+        val page = "https://www.facebook.com/watch/?v=123456"
         val p1 = BrowserCompat.planVideoTap("https://video.fbcdn.net/v/a.mp4?x=1", page)
         assertEquals(BrowserCompat.VideoTapPlan.Page(page, "facebook page download"), p1)
         val p2 = BrowserCompat.planVideoTap("blob:https://www.facebook.com/abc", page)
@@ -159,10 +172,19 @@ class BrowserHostUaAndTapTest {
     }
 
     @Test fun facebookPrefersPermalink() {
-        val plan = BrowserCompat.planVideoTap("", "https://www.facebook.com/", "https://www.facebook.com/reel/123")
-        assertEquals("https://www.facebook.com/reel/123", (plan as BrowserCompat.VideoTapPlan.Page).url)
+        val plan = BrowserCompat.planVideoTap("", "https://www.facebook.com/", "https://www.facebook.com/reel/1234567")
+        assertEquals("https://www.facebook.com/watch/?v=1234567", (plan as BrowserCompat.VideoTapPlan.Page).url)
         val evil = BrowserCompat.planVideoTap("", "https://www.facebook.com/", "https://evil.org/x")
-        assertEquals("https://www.facebook.com/", (evil as BrowserCompat.VideoTapPlan.Page).url)
+        assertTrue(evil is BrowserCompat.VideoTapPlan.Unresolved)
+    }
+
+    @Test fun facebookVanityWatchPageIsNotEnqueued() {
+        val page = "https://www.facebook.com/watch/Plaannp/"
+        assertTrue(BrowserCompat.planVideoTap("blob:x", page, page) is BrowserCompat.VideoTapPlan.Unresolved)
+        val ok = BrowserCompat.planVideoTap(
+            "blob:x", page, page, listOf(page, "https://www.facebook.com/Plaannp/videos/1492778386369681/")
+        )
+        assertEquals("https://www.facebook.com/watch/?v=1492778386369681", (ok as BrowserCompat.VideoTapPlan.Page).url)
     }
 
     @Test fun nonFacebookDirectBlobAndEmpty() {

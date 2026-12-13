@@ -55,23 +55,32 @@ object BrowserCompat {
         data class Direct(val url: String) : VideoTapPlan()
 
         data class Reject(val reason: String) : VideoTapPlan()
+
+        /** A Facebook page where no video id could be found; nothing is enqueued. */
+        data class Unresolved(val detail: String) : VideoTapPlan()
     }
 
     /**
-     * Facebook and any blob:/MSE/non-file source always go through the page URL; [permalink] (a link to the
-     * video found near the player) is preferred over the feed URL when it is a Facebook web URL.
+     * Facebook and any blob:/MSE/non-file source always go through the page URL; the first of [permalink], [candidates] and
+     * the page URL that carries a Facebook video id wins; with none, the plan is [VideoTapPlan.Unresolved].
      */
-    fun planVideoTap(src: String?, pageUrl: String?, permalink: String? = null): VideoTapPlan {
+    fun planVideoTap(
+        src: String?,
+        pageUrl: String?,
+        permalink: String? = null,
+        candidates: List<String> = emptyList()
+    ): VideoTapPlan {
         if (pageUrl == null || !NavigationPolicy.isWebUrl(pageUrl)) return VideoTapPlan.Reject("no web page loaded")
         val pageHost = hostOf(pageUrl)
         val cleaned = VideoBridge.cleanSrc(src)
         val facebook = isFacebookFamilyHost(pageHost) || isFacebookFamilyHost(hostOf(cleaned))
         val direct = VideoBridge.directMediaUrl(src)
         if (direct != null && !facebook) return VideoTapPlan.Direct(direct)
-        val link = VideoBridge.cleanSrc(permalink)
-        val target = if (facebook && link != null && NavigationPolicy.isWebUrl(link) &&
-            isFacebookFamilyHost(hostOf(link))
-        ) link else pageUrl
+        val target = if (facebook) {
+            // Only a URL that carries a video id works with yt-dlp; page-level /watch/<page>/ URLs do not.
+            facebookVideoUrl(listOfNotNull(permalink) + candidates + listOf(pageUrl))
+                ?: return VideoTapPlan.Unresolved("no facebook video id in ${1 + candidates.size + 1} candidates")
+        } else pageUrl
         val reason = when {
             facebook -> "facebook page download"
             cleaned == null -> "no source, page download"
@@ -80,6 +89,9 @@ object BrowserCompat {
         }
         return VideoTapPlan.Page(target, reason)
     }
+
+    /** Desktop pages are laid out on a wide viewport and zoomed out to fit the phone; mobile pages are not. */
+    fun usesWideViewport(mode: UserAgentMode): Boolean = mode == UserAgentMode.DESKTOP_CHROME
 
     /** Picks the user agent string for a mode. */
     fun userAgentFor(mode: UserAgentMode, default: String): String = when (mode) {
@@ -90,10 +102,10 @@ object BrowserCompat {
 }
 
 enum class UserAgentMode(val label: String) {
-    AUTO("Auto (desktop for Facebook)"),
+    DESKTOP_CHROME("Desktop Chrome"),
     CHROME_MOBILE("Chrome mobile"),
     WEBVIEW_DEFAULT("WebView default"),
-    DESKTOP_CHROME("Desktop Chrome");
+    AUTO("Auto (desktop for Facebook)");
 
     fun next(): UserAgentMode = entries[(ordinal + 1) % entries.size]
 }
@@ -103,7 +115,7 @@ enum class UserAgentMode(val label: String) {
  * reset when the process dies. Not thread-safe by design: read and written on the main thread.
  */
 object BrowserOptions {
-    var userAgentMode: UserAgentMode = UserAgentMode.AUTO
+    var userAgentMode: UserAgentMode = UserAgentMode.DESKTOP_CHROME
     var videoButtons: Boolean = true
     var darkPageTheme: Boolean = false
 

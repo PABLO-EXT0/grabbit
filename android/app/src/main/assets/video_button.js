@@ -26,13 +26,66 @@
     function report(msg) {
       try { window.GrabbitBridge.report(String(msg)); } catch (err) { /* old bridge */ }
     }
+    var VIDEO_HREF = /\/videos\/|\/reels?\/|\/share\/[vr]\/|[?&]v=\d|\/watch\/\?|\/watch\/live|fb\.watch\//;
     function permalink() {
       try {
         var n = video;
         for (var i = 0; n && i < 25; i++, n = n.parentElement) {
           if (n.tagName === 'A' && n.href) return n.href;
-          var a = n.querySelector && n.querySelector('a[href*="/videos/"],a[href*="/watch/"],a[href*="/reel/"],a[href*="/reels/"]');
-          if (a && a.href) return a.href;
+        }
+      } catch (err) { /* ignore */ }
+      return '';
+    }
+    // URLs that might name this video; the app picks the first one that carries a video id.
+    function candidates() {
+      var out = [];
+      function add(u) {
+        try {
+          if (!u || typeof u !== 'string' || u.length > 2000 || out.length >= 60) return;
+          if (out.indexOf(u) < 0) out.push(u);
+        } catch (err) { /* ignore */ }
+      }
+      try { add(location.href); } catch (err) { /* ignore */ }
+      try {
+        var c = document.querySelector('link[rel="canonical"]');
+        if (c) add(c.href);
+        var og = document.querySelector('meta[property="og:url"]');
+        if (og) add(og.getAttribute('content'));
+      } catch (err) { /* ignore */ }
+      try {
+        var seen = 0;
+        var n = video;
+        for (var lvl = 0; n && lvl <= 8 && seen < 30; lvl++, n = n.parentElement) {
+          if (n.tagName === 'A' && n.href && VIDEO_HREF.test(n.href)) { add(n.href); seen++; }
+          var links = n.querySelectorAll ? n.querySelectorAll('a[href]') : [];
+          for (var j = 0; j < links.length && j < 200 && seen < 30; j++) {
+            var h = links[j].href;
+            if (h && VIDEO_HREF.test(h)) { add(h); seen++; }
+          }
+          var attrs = n.attributes || [];
+          for (var k = 0; k < attrs.length; k++) {
+            var nm = attrs[k].name;
+            if (/video-?id|videoid/i.test(nm) && /^\d{5,25}$/.test(attrs[k].value)) {
+              add('https://www.facebook.com/watch/?v=' + attrs[k].value);
+            }
+          }
+        }
+      } catch (err) { /* ignore */ }
+      try {
+        var m = /[?&]v=(\d{5,25})/.exec(location.href) || /\/(?:videos|reel)\/(?:[^\/?#]+\/)?(\d{5,25})/.exec(location.href);
+        if (m) add('https://www.facebook.com/watch/?v=' + m[1]);
+      } catch (err) { /* ignore */ }
+      return out;
+    }
+    // A human title: the video's aria-label, or the closest heading or labelled ancestor.
+    function label() {
+      try {
+        var n = video;
+        for (var i = 0; n && i < 10; i++, n = n.parentElement) {
+          var t = n.getAttribute && (n.getAttribute('aria-label') || '');
+          if (t && t.length > 3 && !/^(video|play|pause|mute|unmute|fullscreen)/i.test(t)) return t.slice(0, 200);
+          var hd = n.querySelector && n.querySelector('h1,h2,h3,h4,[role="heading"]');
+          if (hd && hd.textContent && hd.textContent.trim().length > 3) return hd.textContent.trim().slice(0, 200);
         }
       } catch (err) { /* ignore */ }
       return '';
@@ -43,7 +96,14 @@
       lastFire = now;
       report('tap ' + e.type + ' trusted=' + e.isTrusted);
       try {
-        window.GrabbitBridge.downloadVideoPage(String(video.currentSrc || video.src || ''), permalink());
+        var src = String(video.currentSrc || video.src || '');
+        if (typeof window.GrabbitBridge.downloadVideoCandidates === 'function') {
+          var list = '[]';
+          try { list = JSON.stringify(candidates()); } catch (err3) { /* keep empty */ }
+          window.GrabbitBridge.downloadVideoCandidates(src, permalink(), list, label());
+        } else {
+          window.GrabbitBridge.downloadVideoPage(src, permalink());
+        }
       } catch (err) {
         report('bridge error ' + err);
         try { window.GrabbitBridge.downloadVideo(String(video.currentSrc || '')); } catch (err2) { /* none */ }
