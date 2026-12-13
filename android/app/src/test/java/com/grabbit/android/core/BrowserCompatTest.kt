@@ -95,3 +95,32 @@ class BrowserUserAgentModeTest {
         assertEquals(UserAgentMode.CHROME_MOBILE, UserAgentMode.DESKTOP_CHROME.next())
     }
 }
+
+class BrowserOptionsTest {
+    @Test fun onOffLabels() {
+        assertEquals("on", BrowserOptions.onOff(true))
+        assertEquals("off", BrowserOptions.onOff(false))
+    }
+
+    @Test fun summaryListsEverySwitch() {
+        val saved = listOf(
+            BrowserOptions.hardwareAcceleration, BrowserOptions.requestSniffer, BrowserOptions.autoplayNeedsTap
+        )
+        try {
+            BrowserOptions.hardwareAcceleration = false
+            BrowserOptions.requestSniffer = false
+            BrowserOptions.autoplayNeedsTap = true
+            val s = BrowserOptions.summary()
+            assertTrue(s.contains("hwAccel=off"))
+            assertTrue(s.contains("requestSniffer=off"))
+            assertTrue(s.contains("autoplayNeedsTap=on"))
+            assertTrue(s.contains("UA="))
+            assertTrue(s.contains("videoButtons="))
+            assertTrue(s.contains("theme="))
+        } finally {
+            BrowserOptions.hardwareAcceleration = saved[0]
+            BrowserOptions.requestSniffer = saved[1]
+            BrowserOptions.autoplayNeedsTap = saved[2]
+        }
+    }
+}

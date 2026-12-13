@@ -45,4 +45,21 @@ object BrowserOptions {
     var userAgentMode: UserAgentMode = UserAgentMode.CHROME_MOBILE
     var videoButtons: Boolean = true
     var darkPageTheme: Boolean = false
+
+    /** false = the WebView is forced onto the software layer (LAYER_TYPE_SOFTWARE). */
+    var hardwareAcceleration: Boolean = true
+
+    /** false = shouldInterceptRequest does nothing, so no request is looked at for media. */
+    var requestSniffer: Boolean = true
+
+    /** true = WebSettings.mediaPlaybackRequiresUserGesture; the app default (false) lets media autoplay. */
+    var autoplayNeedsTap: Boolean = false
+
+    fun onOff(value: Boolean): String = if (value) "on" else "off"
+
+    /** One line with every switch value, for the diagnostics header. */
+    fun summary(): String =
+        "UA=${userAgentMode.label} theme=${if (darkPageTheme) "dark" else "light"} " +
+            "videoButtons=${onOff(videoButtons)} hwAccel=${onOff(hardwareAcceleration)} " +
+            "requestSniffer=${onOff(requestSniffer)} autoplayNeedsTap=${onOff(autoplayNeedsTap)}"
 }
