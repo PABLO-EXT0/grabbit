@@ -171,7 +171,7 @@ private fun loadWithUserAgent(view: WebView, url: String) {
  */
 private class VideoTapBridge(
     private val webView: WebView,
-    private val onTap: (src: String?, permalink: String?) -> Unit
+    private val onTap: (src: String?, permalink: String?, candidates: List<String>, label: String) -> Unit
 ) {
     private var lastCall = 0L
 
@@ -184,7 +184,11 @@ private class VideoTapBridge(
     fun downloadVideo(src: String?) = downloadVideoPage(src, null)
 
     @android.webkit.JavascriptInterface
-    fun downloadVideoPage(src: String?, permalink: String?) {
+    fun downloadVideoPage(src: String?, permalink: String?) = downloadVideoCandidates(src, permalink, null, null)
+
+    /** [candidatesJson] is a JSON array of URL strings and [label] the video's name, both from the page. */
+    @android.webkit.JavascriptInterface
+    fun downloadVideoCandidates(src: String?, permalink: String?, candidatesJson: String?, label: String?) {
         val now = android.os.SystemClock.elapsedRealtime()
         val tooSoon = synchronized(this) {
             val early = lastCall != 0L && now - lastCall < 800L
@@ -193,7 +197,21 @@ private class VideoTapBridge(
         }
         diagnostics.log("videobtn", "bridge call srcHost=${BrowserCompat.hostOf(src) ?: src?.take(5).orEmpty()} throttled=$tooSoon")
         if (tooSoon) return
-        webView.post { onTap(VideoBridge.cleanSrc(src), permalink) }
+        val candidates = parseCandidates(candidatesJson)
+        webView.post { onTap(VideoBridge.cleanSrc(src), permalink, candidates, label.orEmpty().trim().take(200)) }
+    }
+
+    /** Untrusted page input: at most 60 strings of at most 2048 chars; anything malformed gives an empty list. */
+    private fun parseCandidates(json: String?): List<String> {
+        if (json.isNullOrBlank() || json.length > 100_000) return emptyList()
+        return try {
+            val arr = org.json.JSONArray(json)
+            (0 until minOf(arr.length(), 60)).mapNotNull { i ->
+                (arr.opt(i) as? String)?.takeIf { it.length <= 2048 }
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
     }
 }
 
@@ -548,13 +566,28 @@ fun BrowserSnifferScreen(
                         val webView = this
                         // Runs on a JavaBridge thread; the bridge hops to the main thread. Trust only the WebView's own URL.
                         addJavascriptInterface(
-                            VideoTapBridge(webView) { src, permalink ->
+                            VideoTapBridge(webView) { src, permalink, candidates, label ->
                                 val url = webView.url
-                                val plan = BrowserCompat.planVideoTap(src, url, permalink)
+                                val plan = BrowserCompat.planVideoTap(src, url, permalink, candidates)
                                 diagnostics.log("videobtn", "decision $plan")
+                                val pageTitle = webView.title.orEmpty()
+                                if (BrowserCompat.isFacebookFamilyHost(BrowserCompat.hostOf(url))) {
+                                    val chosen = (plan as? BrowserCompat.VideoTapPlan.Page)?.url
+                                    diagnostics.videoPick(chosen, listOfNotNull(permalink) + candidates + listOfNotNull(url))
+                                }
+                                if (plan is BrowserCompat.VideoTapPlan.Unresolved) {
+                                    Toast.makeText(
+                                        context,
+                                        "Couldn't tell which video this is. Tap the video to open it, then try again.",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    return@VideoTapBridge
+                                }
+                                // The page title of a Facebook feed is just "Facebook"; the video's own label is better.
+                                val title = label.ifBlank { pageTitle.takeUnless { it.startsWith("Facebook") }.orEmpty() }.ifBlank { pageTitle }
                                 val liveUa = currentUa
                                 try {
-                                    downloadVideo(plan, url.orEmpty(), webView.title.orEmpty(), liveUa) { result ->
+                                    downloadVideo(plan, url.orEmpty(), title, liveUa) { result ->
                                         diagnostics.log("videobtn", "result $result")
                                     }
                                 } catch (e: Exception) {

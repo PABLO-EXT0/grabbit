@@ -363,6 +363,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val message = try {
                 when (plan) {
                     is BrowserCompat.VideoTapPlan.Reject -> "Cannot download: ${plan.reason}"
+                    is BrowserCompat.VideoTapPlan.Unresolved ->
+                        "Couldn't tell which video this is. Tap the video to open it, then try again."
                     is BrowserCompat.VideoTapPlan.Page -> {
                         downloadManager.enqueue(
                             url = plan.url,
