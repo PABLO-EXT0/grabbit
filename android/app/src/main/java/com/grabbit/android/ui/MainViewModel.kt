@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import android.widget.Toast
 import com.grabbit.android.GrabbitApp
 import android.webkit.CookieManager
+import com.grabbit.android.core.BrowserCompat
 import com.grabbit.android.core.BrowserSession
 import com.grabbit.android.core.Files
 import com.grabbit.android.core.Page
@@ -348,22 +349,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * The per-video Download button in a page. A plain media file goes straight to the queue with the
-     * browser's cookies; blob:/MSE players (Facebook) enqueue the page URL so yt-dlp resolves it.
+     * browser's cookies; Facebook and blob:/MSE players enqueue the page URL so yt-dlp resolves it.
+     * [onResult] gets a one-line outcome (also shown as a toast), so a tap is never silent.
      */
-    fun downloadVideoFromPage(src: String?, pageUrl: String, pageTitle: String, userAgent: String?) {
-        val direct = VideoBridge.directMediaUrl(src)
-        if (direct == null) {
-            downloadBrowserPage(pageUrl, pageTitle)
-        } else {
-            enqueueSingle(
-                url = direct,
-                title = pageTitle.ifBlank { direct.substringBefore('?').substringAfterLast('/', "video") },
-                kind = mediaKind(direct),
-                headersJson = mediaHeaders(browserCookies(direct), userAgent, pageUrl),
-                pageUrl = pageUrl
-            )
+    fun downloadVideoFromPage(
+        plan: BrowserCompat.VideoTapPlan,
+        pageUrl: String,
+        pageTitle: String,
+        userAgent: String?,
+        onResult: (String) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val message = try {
+                when (plan) {
+                    is BrowserCompat.VideoTapPlan.Reject -> "Cannot download: ${plan.reason}"
+                    is BrowserCompat.VideoTapPlan.Page -> {
+                        downloadManager.enqueue(
+                            url = plan.url,
+                            title = pageTitle,
+                            headersJson = sessionHeaders(plan.url)
+                        )
+                        "Added to downloads"
+                    }
+                    is BrowserCompat.VideoTapPlan.Direct -> {
+                        val direct = plan.url
+                        downloadManager.enqueue(
+                            url = direct,
+                            title = pageTitle.ifBlank { direct.substringBefore('?').substringAfterLast('/', "video") },
+                            kind = mediaKind(direct),
+                            headersJson = mediaHeaders(browserCookies(direct), userAgent, pageUrl),
+                            pageUrl = pageUrl
+                        )
+                        "Added to downloads"
+                    }
+                }
+            } catch (e: Exception) {
+                "Download failed: ${e.message ?: e::class.simpleName}"
+            }
+            onResult(message)
+            toast(message)
         }
-        toast("Download queued")
     }
 
     fun onMediaSniffed(

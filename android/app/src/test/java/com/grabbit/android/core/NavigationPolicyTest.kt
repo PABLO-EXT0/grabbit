@@ -17,6 +17,20 @@ class NavigationPolicyTest {
         assertEquals(NavDecision.Block, NavigationPolicy.decide("fb://facewebmodal/f?href=https%3A%2F%2Ffacebook.com"))
     }
 
+    @Test fun fullscreenVideoDeepLinkRedirectsToWatchPage() {
+        val want = NavDecision.Redirect("https://www.facebook.com/watch/?v=123456789")
+        assertEquals(want, NavigationPolicy.decide("fb://fullscreen_video/123456789"))
+        assertEquals(want, NavigationPolicy.decide("fb://fullscreen_video/123456789?source=x&a=b"))
+        assertEquals(want, NavigationPolicy.decide(" FB://fullscreen_video/123456789/ "))
+    }
+
+    @Test fun malformedFullscreenVideoLinksStayBlocked() {
+        assertEquals(NavDecision.Block, NavigationPolicy.decide("fb://fullscreen_video/"))
+        assertEquals(NavDecision.Block, NavigationPolicy.decide("fb://fullscreen_video/abc"))
+        assertEquals(NavDecision.Block, NavigationPolicy.decide("fb://fullscreen_video/12x"))
+        assertEquals(NavDecision.Block, NavigationPolicy.decide("fb://fullscreen_videos/12"))
+    }
+
     @Test fun marketAndOtherSchemesAreBlocked() {
         assertEquals(NavDecision.Block, NavigationPolicy.decide("market://details?id=com.facebook.katana"))
         assertEquals(NavDecision.Block, NavigationPolicy.decide("mailto:a@b.c"))

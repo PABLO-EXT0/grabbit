@@ -42,4 +42,18 @@ class BrowserDiagnosticsTest {
         assertEquals(0, d.size())
         assertFalse(d.dump("h").contains("xxx"))
     }
+
+    @Test fun summaryLinesMayBeLongerThanOrdinaryLines() {
+        val d = BrowserDiagnostics(clock = { 0L })
+        d.log("summary.finished", "x".repeat(5000), BrowserDiagnostics.MAX_SUMMARY_LINE)
+        assertTrue(d.snapshot()[0].length > 5000)
+    }
+
+    @Test fun paintProbeCoversPointsOverlaysAndVideos() {
+        val script = BrowserDiagnostics.SUMMARY_SCRIPT
+        assertTrue(script.contains("elementFromPoint"))
+        assertTrue(script.contains("covers"))
+        assertTrue(script.contains("videoInfo"))
+        assertTrue(script.contains("bodyBg"))
+    }
 }

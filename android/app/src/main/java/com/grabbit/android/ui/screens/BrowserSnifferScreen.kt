@@ -9,6 +9,12 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.ContextWrapper
+import android.app.Activity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
 import android.view.ContextThemeWrapper
 import android.webkit.ConsoleMessage
 import android.webkit.RenderProcessGoneDetail
@@ -25,7 +31,6 @@ import com.grabbit.android.core.BrowserCompat
 import com.grabbit.android.core.BrowserDiagnostics
 import com.grabbit.android.core.BrowserOptions
 import com.grabbit.android.core.UserAgentMode
-import com.grabbit.android.core.GrabbitBridge
 import com.grabbit.android.core.NavDecision
 import com.grabbit.android.core.NavigationPolicy
 import android.widget.Toast
@@ -81,6 +86,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -113,12 +119,13 @@ private val SNIFF_EXTENSIONS = VideoBridge.MEDIA_EXTENSIONS
 @Suppress("DEPRECATION")
 private fun configureWebView(webView: WebView) {
     webView.setBackgroundColor(Color.WHITE)
+    if (!BrowserOptions.hardwareAcceleration) webView.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
     val defaultUa = WebSettings.getDefaultUserAgent(webView.context)
     webView.settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true
         databaseEnabled = true
-        mediaPlaybackRequiresUserGesture = false
+        mediaPlaybackRequiresUserGesture = BrowserOptions.autoplayNeedsTap
         setSupportMultipleWindows(true)
         javaScriptCanOpenWindowsAutomatically = true
         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
@@ -132,6 +139,61 @@ private fun configureWebView(webView: WebView) {
     CookieManager.getInstance().apply {
         setAcceptCookie(true)
         setAcceptThirdPartyCookies(webView, true)
+    }
+}
+
+/**
+ * Applies the effective user agent for [url] to [view]. Returns true when it changed (the caller then
+ * reloads once). Stateless: it compares against the WebView's current string, so it cannot loop.
+ */
+/** The user agent last applied, readable from any thread (WebSettings is main-thread only). */
+@Volatile private var currentUa: String? = null
+
+private fun syncUserAgent(view: WebView, url: String?): Boolean {
+    val mode = BrowserCompat.effectiveUserAgentMode(BrowserOptions.userAgentMode, url)
+    val wanted = BrowserCompat.userAgentFor(mode, WebSettings.getDefaultUserAgent(view.context))
+    currentUa = wanted
+    if (view.settings.userAgentString == wanted) return false
+    view.settings.userAgentString = wanted
+    diagnostics.log("ua", "switched to ${mode.label} for ${BrowserCompat.hostOf(url)}")
+    return true
+}
+
+/** Loads [url] with the right user agent already applied. */
+private fun loadWithUserAgent(view: WebView, url: String) {
+    syncUserAgent(view, url)
+    view.loadUrl(url)
+}
+
+/**
+ * window.GrabbitBridge for the per-video button. Called on a JavaBridge thread; every call is logged
+ * and answered (toast), never dropped silently.
+ */
+private class VideoTapBridge(
+    private val webView: WebView,
+    private val onTap: (src: String?, permalink: String?) -> Unit
+) {
+    private var lastCall = 0L
+
+    @android.webkit.JavascriptInterface
+    fun report(msg: String?) {
+        diagnostics.log("videobtn", "js: ${msg.orEmpty().take(120)}")
+    }
+
+    @android.webkit.JavascriptInterface
+    fun downloadVideo(src: String?) = downloadVideoPage(src, null)
+
+    @android.webkit.JavascriptInterface
+    fun downloadVideoPage(src: String?, permalink: String?) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val tooSoon = synchronized(this) {
+            val early = lastCall != 0L && now - lastCall < 800L
+            if (!early) lastCall = now
+            early
+        }
+        diagnostics.log("videobtn", "bridge call srcHost=${BrowserCompat.hostOf(src) ?: src?.take(5).orEmpty()} throttled=$tooSoon")
+        if (tooSoon) return
+        webView.post { onTap(VideoBridge.cleanSrc(src), permalink) }
     }
 }
 
@@ -164,7 +226,7 @@ private fun logPageSummary(view: WebView?, label: String) {
     if (view == null) return
     mainThreadLog(view, label)
     view.evaluateJavascript(BrowserDiagnostics.SUMMARY_SCRIPT) { result ->
-        diagnostics.log("summary.$label", result.orEmpty())
+        diagnostics.log("summary.$label", result.orEmpty(), BrowserDiagnostics.MAX_SUMMARY_LINE)
     }
 }
 
@@ -174,8 +236,65 @@ private fun diagnosticsHeader(context: Context): String {
     val webViewVersion = runCatching { WebView.getCurrentWebViewPackage()?.versionName }.getOrNull().orEmpty()
     return "Grabbit $version | Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) | " +
         "${Build.MANUFACTURER} ${Build.MODEL} | WebView $webViewVersion | " +
-        "UA=${BrowserOptions.userAgentMode.label} theme=${if (BrowserOptions.darkPageTheme) "dark" else "light"} " +
-        "videoButtons=${BrowserOptions.videoButtons}"
+        BrowserOptions.summary()
+}
+
+private fun Context.findActivity(): Activity? {
+    var c: Context? = this
+    while (c is ContextWrapper) {
+        if (c is Activity) return c
+        c = c.baseContext
+    }
+    return null
+}
+
+/**
+ * Shows a WebChromeClient custom view (HTML5 fullscreen video) full-screen above everything by adding
+ * it to the activity's decor view. Main thread only.
+ */
+private class FullscreenHolder {
+    private var container: FrameLayout? = null
+    private var callback: WebChromeClient.CustomViewCallback? = null
+    var active by mutableStateOf(false)
+        private set
+
+    fun show(context: Context, view: View, cb: WebChromeClient.CustomViewCallback?): Boolean {
+        val decor = context.findActivity()?.window?.decorView as? ViewGroup
+        if (decor == null) {
+            cb?.onCustomViewHidden()
+            return false
+        }
+        hide()
+        val frame = FrameLayout(context).apply {
+            setBackgroundColor(Color.BLACK)
+            isClickable = true
+            addView(
+                view,
+                FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            )
+        }
+        decor.addView(
+            frame,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        container = frame
+        callback = cb
+        active = true
+        return true
+    }
+
+    fun hide() {
+        val frame = container
+        val cb = callback
+        container = null
+        callback = null
+        active = false
+        if (frame != null) {
+            frame.removeAllViews()
+            (frame.parent as? ViewGroup)?.removeView(frame)
+        }
+        cb?.onCustomViewHidden()
+    }
 }
 
 private fun copyDiagnostics(context: Context) {
@@ -230,7 +349,7 @@ fun BrowserSnifferScreen(
     onMediaSniffed: (mediaUrl: String, pageUrl: String, pageTitle: String, cookies: String?, ua: String?, headers: Map<String, String>) -> Unit,
     onDownloadSniffed: (SniffedMedia) -> Unit,
     onDownloadCurrentPage: (url: String, title: String) -> Unit,
-    onDownloadVideo: (src: String?, pageUrl: String, pageTitle: String, ua: String?) -> Unit,
+    onDownloadVideo: (plan: BrowserCompat.VideoTapPlan, pageUrl: String, pageTitle: String, ua: String?, onResult: (String) -> Unit) -> Unit,
     onGetPlaylistFromPage: (url: String) -> Unit,
     onClearSniffed: () -> Unit,
     onNukeSession: () -> Unit,
@@ -253,6 +372,10 @@ fun BrowserSnifferScreen(
     var videoButtonsOn by remember { mutableStateOf(BrowserOptions.videoButtons) }
     var uaMode by remember { mutableStateOf(BrowserOptions.userAgentMode) }
     var darkTheme by remember { mutableStateOf(BrowserOptions.darkPageTheme) }
+    var hwAccel by remember { mutableStateOf(BrowserOptions.hardwareAcceleration) }
+    var sniffer by remember { mutableStateOf(BrowserOptions.requestSniffer) }
+    var autoplayTap by remember { mutableStateOf(BrowserOptions.autoplayNeedsTap) }
+    val fullscreen = remember { FullscreenHolder() }
     var rendererCrashes by remember { mutableIntStateOf(0) }
     val bookmarked = browser.bookmarks.any { it.url == currentUrl }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -263,6 +386,12 @@ fun BrowserSnifferScreen(
     val visit by rememberUpdatedState(onVisit)
     val downloadVideo by rememberUpdatedState(onDownloadVideo)
 
+    BackHandler(enabled = fullscreen.active) {
+        diagnostics.log("fullscreen", "back pressed, hiding custom view")
+        fullscreen.hide()
+    }
+    DisposableEffect(Unit) { onDispose { fullscreen.hide() } }
+
     fun navigateTo(raw: String) {
         val trimmed = raw.trim()
         val url = when {
@@ -272,7 +401,7 @@ fun BrowserSnifferScreen(
         }
         addressInput = url
         onPageChanged(url, null)
-        webViewRef?.loadUrl(url)
+        webViewRef?.let { loadWithUserAgent(it, url) }
         keyboard?.hide()
     }
 
@@ -354,6 +483,24 @@ fun BrowserSnifferScreen(
                                     BrowserOptions.darkPageTheme = darkTheme
                                     diagnostics.log("option", "darkPageTheme=$darkTheme")
                                     webViewGeneration++
+                                },
+                                "Hardware acceleration: ${BrowserOptions.onOff(hwAccel)}" to {
+                                    hwAccel = !hwAccel
+                                    BrowserOptions.hardwareAcceleration = hwAccel
+                                    diagnostics.log("option", "hardwareAcceleration=$hwAccel")
+                                    webViewGeneration++
+                                },
+                                "Request sniffer: ${BrowserOptions.onOff(sniffer)}" to {
+                                    sniffer = !sniffer
+                                    BrowserOptions.requestSniffer = sniffer
+                                    diagnostics.log("option", "requestSniffer=$sniffer")
+                                    webViewGeneration++
+                                },
+                                "Autoplay needs tap: ${BrowserOptions.onOff(autoplayTap)}" to {
+                                    autoplayTap = !autoplayTap
+                                    BrowserOptions.autoplayNeedsTap = autoplayTap
+                                    diagnostics.log("option", "autoplayNeedsTap=$autoplayTap")
+                                    webViewGeneration++
                                 }
                             ).forEach { (label, action) ->
                                 DropdownMenuItem(
@@ -389,22 +536,30 @@ fun BrowserSnifferScreen(
             key(webViewGeneration) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
-                onRelease = { it.destroy() },
+                onRelease = {
+                    fullscreen.hide()
+                    it.destroy()
+                },
                 factory = { ctx ->
                     newWebView(ctx).apply {
                         configureWebView(this)
                         diagnostics.log("webview", "created ${diagnosticsHeader(ctx)}")
-                        val ua = settings.userAgentString
                         val videoScript = loadVideoButtonScript(ctx)
                         val webView = this
-                        // Runs on a JavaBridge thread; hop to the main thread and trust only the WebView's own URL.
+                        // Runs on a JavaBridge thread; the bridge hops to the main thread. Trust only the WebView's own URL.
                         addJavascriptInterface(
-                            GrabbitBridge { src ->
-                                webView.post {
-                                    val url = webView.url
-                                    if (NavigationPolicy.isWebUrl(url)) {
-                                        downloadVideo(src, url!!, webView.title.orEmpty(), ua)
+                            VideoTapBridge(webView) { src, permalink ->
+                                val url = webView.url
+                                val plan = BrowserCompat.planVideoTap(src, url, permalink)
+                                diagnostics.log("videobtn", "decision $plan")
+                                val liveUa = currentUa
+                                try {
+                                    downloadVideo(plan, url.orEmpty(), webView.title.orEmpty(), liveUa) { result ->
+                                        diagnostics.log("videobtn", "result $result")
                                     }
+                                } catch (e: Exception) {
+                                    diagnostics.log("videobtn", "enqueue error ${e::class.simpleName} ${e.message}")
+                                    Toast.makeText(context, "Download failed: ${e.message}", Toast.LENGTH_LONG).show()
                                 }
                             },
                             VideoBridge.INTERFACE_NAME
@@ -416,6 +571,27 @@ fun BrowserSnifferScreen(
                                     diagnostics.console(cm.messageLevel().name, cm.message(), cm.sourceId(), cm.lineNumber())
                                 }
                                 return false
+                            }
+
+                            override fun onShowCustomView(view: View?, cb: WebChromeClient.CustomViewCallback?) {
+                                diagnostics.log("fullscreen", "onShowCustomView view=${view?.javaClass?.simpleName}")
+                                if (view == null) {
+                                    cb?.onCustomViewHidden()
+                                    return
+                                }
+                                val shown = fullscreen.show(ctx, view, cb)
+                                if (!shown) diagnostics.log("fullscreen", "no activity decor view, custom view rejected")
+                            }
+
+                            override fun onHideCustomView() {
+                                diagnostics.log("fullscreen", "onHideCustomView")
+                                fullscreen.hide()
+                            }
+
+                            // A 1x1 transparent poster replaces the default grey play-icon poster.
+                            override fun getDefaultVideoPoster(): Bitmap? {
+                                diagnostics.log("fullscreen", "getDefaultVideoPoster")
+                                return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
                             }
 
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -474,6 +650,7 @@ fun BrowserSnifferScreen(
                                             v: WebView?,
                                             req: WebResourceRequest?
                                         ): WebResourceResponse? {
+                                            if (!BrowserOptions.requestSniffer) return super.shouldInterceptRequest(v, req)
                                             val reqUrl = req?.url?.toString() ?: return null
                                             val ext = reqUrl.substringBefore('?').substringBefore('#')
                                                 .substringAfterLast('.', "").lowercase()
@@ -481,7 +658,7 @@ fun BrowserSnifferScreen(
                                                 val cookies = runCatching {
                                                     CookieManager.getInstance().getCookie(reqUrl)
                                                 }.getOrNull()
-                                                onMediaSniffed(reqUrl, pageUrl, pageTitle, cookies, ua, req.requestHeaders.orEmpty())
+                                                onMediaSniffed(reqUrl, pageUrl, pageTitle, cookies, currentUa, req.requestHeaders.orEmpty())
                                             }
                                             return super.shouldInterceptRequest(v, req)
                                         }
@@ -509,10 +686,18 @@ fun BrowserSnifferScreen(
                                     diagnostics.navigation(target, "main ${d::class.simpleName}")
                                 }
                                 return when (d) {
-                                    NavDecision.Allow -> false
+                                    NavDecision.Allow -> {
+                                        // Switch the user agent before the request goes out, then load once with it.
+                                        if (view != null && request.isForMainFrame && request.method == "GET" && NavigationPolicy.isWebUrl(target) &&
+                                            syncUserAgent(view, target)
+                                        ) {
+                                            view.loadUrl(target)
+                                            true
+                                        } else false
+                                    }
                                     NavDecision.Block -> true
                                     is NavDecision.Redirect -> {
-                                        view?.loadUrl(d.url)
+                                        view?.let { loadWithUserAgent(it, d.url) }
                                         true
                                     }
                                 }
@@ -520,6 +705,12 @@ fun BrowserSnifferScreen(
 
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 diagnostics.log("page", "started $url")
+                                // Server redirects and back/forward skip shouldOverrideUrlLoading; fix the UA and reload once.
+                                if (view != null && NavigationPolicy.isWebUrl(url) && syncUserAgent(view, url)) {
+                                    view.stopLoading()
+                                    view.loadUrl(url!!)
+                                    return
+                                }
                                 if (NavigationPolicy.isWebUrl(url)) {
                                     onPageChanged(url!!, null)
                                     addressInput = url
@@ -532,6 +723,7 @@ fun BrowserSnifferScreen(
                                 logPageSummary(view, "finished")
                                 // A switch or crash may have destroyed the view by then; a destroyed WebView must not be touched.
                                 view?.postDelayed({ if (view.isAttachedToWindow) logPageSummary(view, "after3s") }, 3000)
+                                view?.postDelayed({ if (view.isAttachedToWindow) logPageSummary(view, "after8s") }, 8000)
                             }
 
                             override fun onReceivedError(
@@ -586,6 +778,7 @@ fun BrowserSnifferScreen(
                                 view: WebView?,
                                 request: WebResourceRequest?
                             ): WebResourceResponse? {
+                                if (!BrowserOptions.requestSniffer) return super.shouldInterceptRequest(view, request)
                                 val reqUrl = request?.url?.toString() ?: return null
                                 val ext = reqUrl.substringBefore('?').substringBefore('#')
                                     .substringAfterLast('.', "").lowercase()
@@ -593,12 +786,12 @@ fun BrowserSnifferScreen(
                                     val cookies = runCatching {
                                         CookieManager.getInstance().getCookie(reqUrl)
                                     }.getOrNull()
-                                    onMediaSniffed(reqUrl, pageUrl, pageTitle, cookies, ua, request.requestHeaders.orEmpty())
+                                    onMediaSniffed(reqUrl, pageUrl, pageTitle, cookies, currentUa, request.requestHeaders.orEmpty())
                                 }
                                 return super.shouldInterceptRequest(view, request)
                             }
                         }
-                        loadUrl(pageUrl)
+                        loadWithUserAgent(this, pageUrl)
                         webViewRef = this
                     }
                 }
