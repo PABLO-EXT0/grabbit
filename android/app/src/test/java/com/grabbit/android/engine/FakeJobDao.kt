@@ -28,6 +28,8 @@ class FakeJobDao : JobDao {
     override suspend fun getAllUrls() = emptyList<String>()
     override suspend fun insert(job: DownloadJob) = job.id
     override suspend fun updateStatus(id: Long, status: JobStatus, error: String?) {}
+
+    override suspend fun updateQueuedQuality(id: Long, height: Int?): Int = 0
     override suspend fun updateProgress(id: Long, downloaded: Long, total: Long, progress: Float, speed: Long) {}
     override suspend fun updateFileInfo(id: Long, filePath: String, title: String) {}
     override suspend fun deleteById(id: Long) {}

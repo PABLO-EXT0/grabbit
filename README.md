@@ -64,6 +64,11 @@ the downloaded `.apk` and allow your browser or file manager to install apps whe
 Share a link to Grabbit, paste it, or play a video in the **Browser** tab and download what it
 finds there.
 
+For Android playlists, select the first N listed videos or fit the selection to an approximate
+storage budget. Review the estimate and confirm before downloading. For supported videos,
+**More → Change quality** edits an unstarted queued download in place, and **More → Download again**
+lets you pick a quality for a finished video without replacing the original.
+
 ## Extension
 
 - **Firefox:** download the `.xpi`, open `about:addons`, click the gear → **Install Add-on From

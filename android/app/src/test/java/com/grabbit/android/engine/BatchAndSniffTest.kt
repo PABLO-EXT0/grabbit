@@ -1,8 +1,10 @@
 package com.grabbit.android.engine
 
+import com.grabbit.android.core.Quality
 import com.grabbit.android.core.SniffFilter
 import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.model.JobKind
+import com.grabbit.android.data.model.JobStatus
 import com.grabbit.android.service.DownloadManager
 import com.grabbit.android.service.SpacedGate
 import kotlinx.coroutines.async
@@ -10,6 +12,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -23,6 +26,41 @@ class BatchAndSniffTest {
         assertEquals(listOf(1L, 2L, 4L), DownloadManager.pickStarts(queued, emptySet(), 5).map { it.id })
         assertEquals(listOf(4L), DownloadManager.pickStarts(queued, setOf(1L, 2L), 5).map { it.id })
         assertEquals(listOf(1L), DownloadManager.pickStarts(queued, emptySet(), 1).map { it.id })
+    }
+
+    @Test fun onlyUntouchedQueuedVideoSourcesCanChangeQuality() {
+        val queued = job(1, JobKind.YTDLP)
+        assertTrue(DownloadManager.canChangeQueuedQuality(queued))
+        val stream = queued.copy(kind = JobKind.STREAM, url = "http://h.test/master.m3u8")
+        assertTrue(DownloadManager.canChangeQueuedQuality(stream))
+        assertFalse(DownloadManager.canChangeQueuedQuality(queued.copy(kind = JobKind.FILE)))
+        assertFalse(DownloadManager.canChangeQueuedQuality(stream.copy(url = "http://h.test/movie.mp4")))
+        assertFalse(DownloadManager.canChangeQueuedQuality(queued.copy(status = JobStatus.RUNNING)))
+        assertFalse(DownloadManager.canChangeQueuedQuality(queued.copy(downloadedBytes = 1)))
+        assertFalse(DownloadManager.canChangeQueuedQuality(queued.copy(progressPercent = 1f)))
+        assertFalse(DownloadManager.canChangeQueuedQuality(queued.copy(filePath = "old.mp4")))
+    }
+
+    @Test fun qualityRedownloadIsANewJobAndKeepsSourceSettings() {
+        val saved = job(5, JobKind.YTDLP).copy(
+            status = JobStatus.DONE, title = "example.mp4",
+            filePath = "Downloads/Grabbit/example.mp4",
+            destDir = "Playlist", totalBytes = 100, downloadedBytes = 100, progressPercent = 100f,
+            maxHeight = 1080, categorize = false, pageUrl = "http://h.test/page"
+        )
+        val copy = requireNotNull(DownloadManager.qualityRedownload(saved, 480))
+        assertEquals(0L, copy.id)
+        assertEquals(JobStatus.QUEUED, copy.status)
+        assertEquals(480, copy.maxHeight)
+        assertEquals("example", copy.title)
+        assertEquals(saved.destDir, copy.destDir)
+        assertEquals(saved.pageUrl, copy.pageUrl)
+        assertFalse(copy.categorize)
+        assertEquals(0L, copy.downloadedBytes)
+        assertNull(copy.filePath)
+        assertEquals("Downloads/Grabbit/example.mp4", saved.filePath)
+        assertNull(requireNotNull(DownloadManager.qualityRedownload(saved, Quality.BEST)).maxHeight)
+        assertNull(DownloadManager.qualityRedownload(saved.copy(kind = JobKind.FILE), 480))
     }
 
     @Test fun startsAreSpacedApart() = runBlocking {

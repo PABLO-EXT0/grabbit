@@ -152,6 +152,8 @@ class MainActivity : ComponentActivity() {
                                     cancel = { viewModel.cancelJob(it.id) },
                                     open = viewModel::openFile,
                                     redownload = viewModel::redownload,
+                                    changeQueuedQuality = viewModel::changeQueuedQuality,
+                                    redownloadWithQuality = viewModel::redownloadWithQuality,
                                     linkCopied = viewModel::onLinkCopied,
                                     openPage = { url ->
                                         viewModel.updateBrowserPage(url)
@@ -262,6 +264,8 @@ class MainActivity : ComponentActivity() {
                         onFetch = { url, limit -> viewModel.fetchPlaylist(url, limit, playlistFromBrowser) },
                         onToggleEntry = viewModel::togglePlaylistEntry,
                         onSelectAll = viewModel::setAllPlaylistSelected,
+                        onSelectFirst = viewModel::selectFirstPlaylistEntries,
+                        onSelectWithinBudget = viewModel::selectPlaylistEntriesWithinBudget,
                         onDownloadSelected = { numbered, quality ->
                             viewModel.downloadSelectedPlaylist(numbered, quality)
                             playlistDialogUrl = null
