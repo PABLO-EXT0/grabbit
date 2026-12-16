@@ -18,6 +18,7 @@ from pathlib import Path
 
 import httpx
 
+from .categories import category
 from .db import Database, Job
 from .errors import describe
 from .osutil import replace, try_lock
@@ -35,6 +36,18 @@ POLL = 0.25  # how quickly changes made by other processes are noticed
 SITE_JOBS = 2  # page downloads (yt-dlp) at once: more soon meets a site's request limit
 FINISHED = {"done", "cancelled"}
 UNFINISHED = {"queued", "running", "paused"}
+
+
+def quality_capable(job: Job) -> bool:
+    """Whether the source is a video format whose downloader honors max_height."""
+    if job.max_height == 0:
+        return False
+    if job.kind == "stream":
+        return job.url.lower().split("?", 1)[0].endswith((".m3u8", ".mpd"))
+    if job.kind == "ytdlp":
+        return bool(job.page_url) and category(job.path.name if job.path else job.dest) != "Audio"
+    return False
+
 
 log = logging.getLogger(__name__)
 
@@ -214,6 +227,25 @@ class JobQueue:
             fresh = dict(size=None, downloaded=0, etag=None, last_modified=None, error=None)
             self._transition(job_id, "queued", {"done", "failed", "cancelled"}, **fresh)
             self._discard(job_id)  # forgets the old path, so a new name is chosen
+        self.emit(job_id)
+        self._wake.set()
+
+    def change_quality(self, job_id: int, max_height: int | None) -> None:
+        """Change quality only on a pristine queued stream/page job.
+
+        The per-job lock is shared with the scheduler, so a queue claim and this update
+        cannot pass each other. The transaction rechecks the state before changing it.
+        """
+        lock = self._lock(job_id)
+        if lock is None:
+            raise ValueError(f"job {job_id} is busy")
+        with lock, self.db.transaction():
+            job = self.db.get(job_id)
+            if not quality_capable(job):
+                raise ValueError("quality can only be changed for a queued video source")
+            if job.status != "queued" or job.path or job.downloaded or self.db.segments(job_id):
+                raise ValueError("quality can't be changed after this job has started")
+            self.db.update(job_id, max_height=max_height)
         self.emit(job_id)
         self._wake.set()
 

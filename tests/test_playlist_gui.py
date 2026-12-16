@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from dataclasses import replace
 
 import pytest
 
@@ -76,6 +77,11 @@ def ok(dialog):
     return dialog.buttons.button(QDialogButtonBox.StandardButton.Ok)
 
 
+def confirm(dialog):
+    box = dialog._confirm
+    next(button for button in box.buttons() if button.text().startswith("Download")).click()
+
+
 async def opened(window, url=PAGE):
     dialog = window.open_playlist(url)
     await until(lambda: dialog.task.done())
@@ -88,6 +94,7 @@ async def test_everything_is_selected_and_queued_into_the_playlist_folder(window
     assert ok(dialog).text() == "Add 2 downloads" and ok(dialog).isEnabled()
     dialog.quality.setCurrentIndex(dialog.quality.findData(720))
     ok(dialog).click()
+    confirm(dialog)
     jobs = window.service.jobs()
     folder = tmp_path / "downloads" / "My _ list"
     assert [job.dest for job in jobs] == [
@@ -110,6 +117,7 @@ async def test_only_the_chosen_videos_are_added(window, listed):
     dialog.select_all.click()
     dialog.list.item(0).setCheckState(Qt.CheckState.Unchecked)
     ok(dialog).click()
+    confirm(dialog)
     assert [job.url for job in window.service.jobs()] == ["http://127.0.0.1:1/watch/2"]
 
 
@@ -119,6 +127,7 @@ async def test_a_video_sharing_its_page_is_downloaded_directly(window, listed, s
     dialog = await opened(window)
     dialog.quality.setCurrentIndex(dialog.quality.findData(480))
     ok(dialog).click()
+    confirm(dialog)
     [job] = service.jobs()
     assert (job.kind, job.url, job.page_url) == ("file", "http://127.0.0.1:1/480.mp4", None)
     assert job.headers == {"Referer": PAGE}
@@ -164,6 +173,7 @@ async def test_only_shown_and_checked_videos_are_added(window, listed):
     dialog.filter.setText("Clip 12")
     dialog.select_all.click()
     ok(dialog).click()
+    confirm(dialog)
     assert [job.url for job in window.service.jobs()] == ["http://127.0.0.1:1/watch/12"]
 
 
@@ -182,6 +192,47 @@ async def test_any_quality_of_a_video_counts_as_already_there(window, listed, se
     listed["data"] = on_one_page()
     dialog = await opened(window)
     assert dialog.list.item(0).checkState() == Qt.CheckState.Unchecked
+
+
+async def test_first_n_keeps_playlist_order_and_duplicate_positions(window, listed, service):
+    service.manager.add("http://127.0.0.1:1/watch/2", dest=service.settings.folder)
+    listed["data"] = clips(5)
+    dialog = await opened(window)
+    dialog.filter.setText("Clip 3")
+    dialog.selection_mode.setCurrentIndex(dialog.selection_mode.findData("first"))
+    dialog.first_n.setValue(3)
+    assert dialog._checked() == [0, 2]
+    ok(dialog).click()
+    confirm(dialog)
+    assert [job.url for job in service.jobs() if not job.url.endswith("/2")] == [
+        "http://127.0.0.1:1/watch/1",
+        "http://127.0.0.1:1/watch/3",
+    ]
+
+
+async def test_budget_skips_unknown_sizes_and_stops_before_over_budget(window, listed):
+    listed["data"] = clips(5)
+    dialog = await opened(window)
+    sizes = [2_000_000_000, None, 2_000_000_000, 2_000_000_000, None]
+    dialog.found = replace(
+        dialog.found,
+        entries=[
+            replace(entry, size_bytes=size)
+            for entry, size in zip(dialog.found.entries, sizes, strict=True)
+        ],
+    )
+    dialog.selection_mode.setCurrentIndex(dialog.selection_mode.findData("budget"))
+    assert dialog._checked() == [0, 2]
+    assert "2 skipped: size unknown" in dialog.budget_label.text()
+
+
+async def test_back_from_confirmation_never_enqueues(window, listed):
+    dialog = await opened(window)
+    ok(dialog).click()
+    assert window.service.jobs() == []
+    next(button for button in dialog._confirm.buttons() if button.text() == "Back").click()
+    assert window.service.jobs() == []
+    assert dialog.isVisible()
 
 
 def test_rows_follow_the_downloads_when_many_come_and_go(window, service):
@@ -228,6 +279,7 @@ async def test_a_video_that_cannot_be_added_stays_selected(window, listed, monke
 
     monkeypatch.setattr(window.service.manager, "add", second_fails)
     ok(dialog).click()
+    confirm(dialog)
     assert "disk full" in dialog.status.text() and dialog.isVisible()
     assert ok(dialog).text() == "Add 1 download"  # the first is not added twice
     assert len(window.service.jobs()) == 1

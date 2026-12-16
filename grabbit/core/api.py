@@ -16,7 +16,7 @@ from .categories import category
 from .db import Database, Job
 from .osutil import data_dir, find_tool
 from .probe import filename_from
-from .queue import Event, JobQueue, QueueEvent
+from .queue import Event, JobQueue, QueueEvent, quality_capable
 from .rules import SiteRule, find_rule
 from .schedule import is_active
 from .settings import KEY as SETTINGS_KEY
@@ -201,6 +201,42 @@ class Manager:
         Raises ValueError for any other. A finished file that still exists is left alone.
         """
         self._queue.redownload(job_id)
+
+    def can_change_quality(self, job: Job) -> bool:
+        """Whether `job` is an untouched queued video source with selectable quality."""
+        return (
+            quality_capable(job) and job.status == "queued" and not job.path and not job.downloaded
+        )
+
+    def can_redownload_quality(self, job: Job) -> bool:
+        """Whether the job is a completed video with a real quality selector."""
+        return quality_capable(job) and job.status == "done" and job.path is not None
+
+    def change_quality(self, job_id: int, max_height: int | None) -> None:
+        """Update a pristine queued video's quality without changing its queue position."""
+        if max_height is not None and max_height <= 0:
+            raise ValueError("choose a video quality")
+        self._queue.change_quality(job_id, max_height)
+
+    def redownload_quality(self, job_id: int, max_height: int | None) -> int:
+        """Add a distinct, same-destination copy of a completed video at another quality."""
+        if max_height is not None and max_height <= 0:
+            raise ValueError("choose a video quality")
+        job = self._db.get(job_id)
+        if job.status != "done" or not job.path or not quality_capable(job):
+            raise ValueError("quality redownload is only available for a finished video")
+        return self.add(
+            job.url,
+            job.headers,
+            job.dest,
+            segments=job.segments,
+            kind=job.kind,
+            max_height=max_height,
+            page_url=job.page_url,
+            categorize=bool(job.categorize),
+            title=job.title,
+            apply_rules=False,
+        )
 
     def rename(self, job_id: int, name: str) -> None:
         """Rename a finished download's file. Raises ValueError or OSError."""
