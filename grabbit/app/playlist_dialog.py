@@ -2,18 +2,24 @@
 
 import asyncio
 import logging
+import math
+import shutil
 import sqlite3
+from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPushButton,
+    QSpinBox,
 )
 
 from grabbit.core import playlist
@@ -51,6 +57,21 @@ class PlaylistDialog(_Form):
         self.filter = QLineEdit()
         self.filter.setPlaceholderText("Part of a title")
         self.filter.setClearButtonEnabled(True)
+        self.selection_mode = QComboBox()
+        self.selection_mode.addItem("Manual selection", "manual")
+        self.selection_mode.addItem("First N videos", "first")
+        self.selection_mode.addItem("Storage budget", "budget")
+        self.first_n = QSpinBox()
+        self.first_n.setRange(1, playlist.LIMITS[-1])
+        self.first_n.setValue(50)
+        self.budget = QDoubleSpinBox()
+        self.budget.setRange(0.1, 100000)
+        self.budget.setDecimals(1)
+        self.budget.setSingleStep(0.5)
+        self.budget.setValue(5.0)
+        self.budget.setSuffix(" GB")
+        self.budget_label = QLabel()
+        self.budget_label.setWordWrap(True)
         self.list = QListWidget()
         self.list.setUniformItemSizes(True)  # thousands of rows
         self.list.setMinimumHeight(240)
@@ -68,6 +89,10 @@ class PlaylistDialog(_Form):
         self.form.addRow("&URL", self.url)
         self.form.addRow("List &up to", self.limit)
         self.form.addRow("&Filter", self.filter)
+        self.form.addRow("Select by", self.selection_mode)
+        self.form.addRow("First", self.first_n)
+        self.form.addRow("Budget", self.budget)
+        self.form.addRow(self.budget_label)
         videos = QLabel("&Videos")
         videos.setBuddy(self.list)
         self.form.addRow(videos, self.list)
@@ -79,6 +104,10 @@ class PlaylistDialog(_Form):
         self.url.textChanged.connect(self._forget)  # bound methods only: see MainWindow
         self.limit.currentIndexChanged.connect(self._forget)
         self.filter.textChanged.connect(self._apply_filter)
+        self.selection_mode.currentIndexChanged.connect(self._preset_changed)
+        self.first_n.valueChanged.connect(self._preset_changed)
+        self.budget.valueChanged.connect(self._preset_changed)
+        self.quality.currentIndexChanged.connect(self._update)
         self.list.itemChanged.connect(self._update)
         self.select_all.clicked.connect(self._select_all)
         self.select_none.clicked.connect(self._select_none)
@@ -134,8 +163,10 @@ class PlaylistDialog(_Form):
                 text += " (already in your downloads)"
             item = QListWidgetItem(text, self.list)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setData(Qt.ItemDataRole.UserRole, already)
             item.setCheckState(UNCHECKED if already else CHECKED)
         self.list.blockSignals(False)
+        self.selection_mode.setCurrentIndex(self.selection_mode.findData("manual"))
         notes = []
         if found.single:
             notes.append("This is a single video, not a playlist.")
@@ -175,13 +206,70 @@ class PlaylistDialog(_Form):
         self._update()
 
     def _checked(self) -> list[int]:
-        """Rows that will be added: checked, and not filtered out of sight."""
         items = (self.list.item(row) for row in range(self.list.count()))
-        return [
-            row
-            for row, item in enumerate(items)
-            if item.checkState() == CHECKED and not item.isHidden()
-        ]
+        checked = [row for row, item in enumerate(items) if item.checkState() == CHECKED]
+        mode = self.selection_mode.currentData()
+        if mode == "first":
+            return [row for row in checked if row < self.first_n.value()]
+        if mode == "budget":
+            return self._budget_rows()[0]
+        return [row for row in checked if not self.list.item(row).isHidden()]
+
+    @staticmethod
+    def estimate_bytes(entry: playlist.Entry, quality: int | None) -> int | None:
+        size = getattr(entry, "size_bytes", None)
+        if isinstance(size, int) and size > 0:
+            return size
+        duration = entry.duration
+        if not isinstance(duration, int | float) or not math.isfinite(duration) or duration <= 0:
+            return None
+        mbps = {360: 0.8, 480: 1.5, 720: 3, 1080: 5, 2160: 12, 0: 0.16}.get(quality, 5)
+        estimate = duration * mbps * 1_000_000 / 8
+        return int(estimate) if math.isfinite(estimate) and estimate > 0 else None
+
+    def _budget_rows(self) -> tuple[list[int], int, int]:
+        cap = int(self.budget.value() * 1_000_000_000)
+        selected, total, unknown, stopped = [], 0, 0, False
+        for row in range(self.list.count()):
+            item = self.list.item(row)
+            if item.data(Qt.ItemDataRole.UserRole):
+                continue
+            size = self.estimate_bytes(self.found.entries[row], chosen_height(self.quality))
+            if size is None:
+                unknown += 1
+                continue
+            if stopped:
+                continue
+            if total + size > cap:
+                stopped = True
+                continue
+            selected.append(row)
+            total += size
+        return selected, total, unknown
+
+    @staticmethod
+    def size_text(size: int) -> str:
+        return f"{size / 1_000_000_000:.1f} GB"
+
+    def _preset_changed(self, *_):
+        if not self.found:
+            self._update()
+            return
+        mode = self.selection_mode.currentData()
+        rows = None
+        if mode == "first":
+            rows = set(range(min(self.first_n.value(), self.list.count())))
+        elif mode == "budget":
+            rows = set(self._budget_rows()[0])
+        if rows is not None:
+            self.list.blockSignals(True)
+            for row in range(self.list.count()):
+                item = self.list.item(row)
+                if not item.data(Qt.ItemDataRole.UserRole):
+                    item.setCheckState(CHECKED if row in rows else UNCHECKED)
+            self.list.blockSignals(False)
+            self.list.viewport().update()
+        self._update()
 
     def _check_all(self, state) -> None:
         """Check or uncheck everything the filter shows."""
@@ -206,17 +294,75 @@ class PlaylistDialog(_Form):
             ok.setText("List videos")
             ok.setEnabled(not self.listing)
         else:
+            if self.selection_mode.currentData() == "budget":
+                rows, estimated, unknown = self._budget_rows()
+                self.budget_label.setText(
+                    f"{len(rows)} selected · ~{self.size_text(estimated)}"
+                    + (f" · {unknown} skipped: size unknown" if unknown else "")
+                )
+            else:
+                self.budget_label.clear()
             plural = "" if count == 1 else "s"
             ok.setText("Add this video" if self.found.single else f"Add {count} download{plural}")
             ok.setEnabled(count > 0)
         for widget in (self.filter, self.list, self.select_all, self.select_none):
             widget.setEnabled(bool(self.found))
+        self.selection_mode.setEnabled(bool(self.found) and not self.found.single)
+        self.first_n.setVisible(bool(self.found) and self.selection_mode.currentData() == "first")
+        self.budget.setVisible(bool(self.found) and self.selection_mode.currentData() == "budget")
+        self.budget_label.setVisible(
+            bool(self.found) and self.selection_mode.currentData() == "budget"
+        )
 
     def _add(self) -> None:
+        rows = self._checked()
+        if not rows:
+            return
+        if self.found.single:
+            self._commit_rows(rows)
+            return
+        sizes = [
+            self.estimate_bytes(self.found.entries[row], chosen_height(self.quality))
+            for row in rows
+        ]
+        estimated = sum(size or 0 for size in sizes)
+        unknown = sum(size is None for size in sizes)
+        details = [f"{len(rows)} download{'s' if len(rows) != 1 else ''} selected."]
+        details.append(f"Estimated total: ~{self.size_text(estimated)}.")
+        if unknown:
+            details.append(f"Size unavailable for {unknown}; not included in the estimate.")
+        try:
+            destination = Path(self.folder.text().strip()).expanduser()
+            while not destination.exists() and destination != destination.parent:
+                destination = destination.parent
+            free = shutil.disk_usage(destination).free
+        except (OSError, ValueError):
+            free = None
+        if free is not None:
+            details.append(f"Available destination space: {self.size_text(free)}.")
+        details.append("Sizes are estimates, not a download limit.")
+        confirm = QMessageBox(
+            QMessageBox.Icon.Information,
+            "Confirm playlist download",
+            "\n".join(details),
+            parent=self,
+        )
+        confirm.addButton("Back", QMessageBox.ButtonRole.RejectRole)
+        download = confirm.addButton(f"Download {len(rows)}", QMessageBox.ButtonRole.AcceptRole)
+        confirm.setDefaultButton(download)
+        self._confirm = confirm
+        confirm.buttonClicked.connect(lambda button: self._confirmed(button, download, rows))
+        confirm.open()
+
+    def _confirmed(self, button, download, rows):
+        if button is download:
+            self._commit_rows(rows)
+
+    def _commit_rows(self, rows):
         title = None if self.found.single else self.found.title
         self.list.blockSignals(True)  # unchecking thousands must not recount thousands each
         try:
-            added = self._add_rows(title, self._checked())
+            added = self._add_rows(title, rows)
         finally:
             self.list.blockSignals(False)
         if added:
