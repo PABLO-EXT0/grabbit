@@ -1,0 +1,31 @@
+name: Queue signed Grabbit 1.3.7 release
+on:
+  push:
+    branches: [release/kickoff-grabbit-1.3.7]
+permissions:
+  contents: write
+  actions: write
+concurrency: grabbit-v1.3.7-kickoff
+jobs:
+  dispatch:
+    if: github.repository == 'PABLO-EXT0/grabbit'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TARGET_SHA: abf6d37e52778cfb8c4599b424932572ce70f027
+      REVIEW_SHA: c88c8f7c0906f868a83e3063d5f5056b83e49987
+      REVIEW_RUN: "49805963219"
+      TAG: v1.3.7
+    steps:
+      - name: Confirm reviewed tests, create exact tag, and dispatch the stock release workflow
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          test "$(gh api "repos/$repo/actions/runs/$REVIEW_RUN" --jq .head_sha)" = "$REVIEW_SHA"
+          test "$(gh api "repos/$repo/actions/runs/$REVIEW_RUN" --jq .conclusion)" = success
+          test "$(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)" = "$TARGET_SHA"
+          if ! gh api "repos/$repo/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            gh api "repos/$repo/git/refs" --method POST -f ref="refs/tags/$TAG" -f sha="$TARGET_SHA" >/dev/null
+          fi
+          test "$(gh api "repos/$repo/git/ref/tags/$TAG" --jq .object.sha)" = "$TARGET_SHA"
+          gh workflow run windows.yml --repo "$repo" --ref "$TAG"
