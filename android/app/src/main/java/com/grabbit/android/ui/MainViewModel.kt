@@ -200,10 +200,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun changeQueuedQuality(job: DownloadJob, quality: Int) {
+    fun changeQueuedQuality(jobs: List<DownloadJob>, quality: Int, copyPausedPartials: Boolean) {
         viewModelScope.launch {
-            toast(if (downloadManager.changeQueuedQuality(job.id, quality)) "Quality updated"
-                else "Quality can only change before the download starts.")
+            val result = downloadManager.changeQueuedQuality(jobs.map { it.id }, quality, copyPausedPartials)
+            val summary = buildList {
+                if (result.updated > 0) add("${result.updated} quality updated")
+                if (result.copied > 0) add("${result.copied} queued as new copies")
+                if (result.skipped > 0) add("${result.skipped} unchanged")
+            }
+            toast(summary.joinToString(" · ").ifBlank { "Nothing changed." })
         }
     }
 

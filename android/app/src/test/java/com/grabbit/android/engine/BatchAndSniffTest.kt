@@ -41,6 +41,25 @@ class BatchAndSniffTest {
         assertFalse(DownloadManager.canChangeQueuedQuality(queued.copy(filePath = "old.mp4")))
     }
 
+    @Test fun pausedQualityKeepsUntouchedJobsAndCopiesPartialsWithoutChangingTheOriginal() {
+        val paused = job(1, JobKind.YTDLP).copy(status = JobStatus.PAUSED, maxHeight = 1080)
+        assertTrue(DownloadManager.canChangeQueuedQuality(paused))
+        val partial = paused.copy(downloadedBytes = 250, progressPercent = 25f, totalBytes = 1000)
+        assertTrue(DownloadManager.canRequestQualityChange(partial))
+        assertFalse(DownloadManager.canChangeQueuedQuality(partial))
+        assertFalse(DownloadManager.canRequestQualityChange(paused.copy(kind = JobKind.FILE)))
+        assertFalse(DownloadManager.canRequestQualityChange(paused.copy(status = JobStatus.RUNNING)))
+        assertFalse(DownloadManager.canRequestQualityChange(paused.copy(status = JobStatus.DONE)))
+        val copy = DownloadManager.newQualityCopy(partial, 480)
+        assertEquals(0L, copy.id)
+        assertEquals(JobStatus.QUEUED, copy.status)
+        assertEquals(480, copy.maxHeight)
+        assertEquals(0L, copy.downloadedBytes)
+        assertEquals(250L, partial.downloadedBytes)
+        assertEquals(JobStatus.PAUSED, partial.status)
+        assertEquals(1080, partial.maxHeight)
+    }
+
     @Test fun qualityRedownloadIsANewJobAndKeepsSourceSettings() {
         val saved = job(5, JobKind.YTDLP).copy(
             status = JobStatus.DONE, title = "example.mp4",

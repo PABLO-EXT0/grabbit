@@ -77,7 +77,7 @@ class JobActions(
     val cancel: (DownloadJob) -> Unit,
     val open: (DownloadJob) -> Unit,
     val redownload: (DownloadJob) -> Unit,
-    val changeQueuedQuality: (DownloadJob, Int) -> Unit,
+    val changeQueuedQuality: (List<DownloadJob>, Int, Boolean) -> Unit,
     val redownloadWithQuality: (DownloadJob, Int) -> Unit,
     val linkCopied: (String) -> Unit,
     val openPage: (String) -> Unit,
@@ -272,7 +272,7 @@ private fun JobMenu(
                 item("Rename", onRename)
             }
             if (active || job.status == JobStatus.PAUSED) item("Cancel download") { actions.cancel(job) }
-            if (DownloadManager.canChangeQueuedQuality(job)) item("Change quality", onChooseQuality)
+            if (DownloadManager.canRequestQualityChange(job)) item("Change quality", onChooseQuality)
             if (!active) item("Download again") {
                 if (job.status == JobStatus.DONE && DownloadManager.supportsQuality(job)) onChooseQuality()
                 else actions.redownload(job)
