@@ -53,6 +53,7 @@ class Entry:
     referer: str | None = None
     variants: tuple = ()  # (height, url, ext) of whole files to choose from, worst first
     digits: int = 2  # how wide the number is written, so names sort in a long list
+    size_bytes: int | None = None  # optional extractor-reported size
 
 
 @dataclass(frozen=True)
@@ -280,6 +281,7 @@ def _entry(url, kind, ext, info, number, source=None, variants=()) -> Entry:
     headers = (source or {}).get("http_headers") or {}
     referer = headers.get("Referer")
     duration = info.get("duration")
+    size_bytes = _positive_size(info.get("filesize")) or _positive_size(info.get("filesize_approx"))
     return Entry(
         url,
         kind,
@@ -289,7 +291,18 @@ def _entry(url, kind, ext, info, number, source=None, variants=()) -> Entry:
         ext,
         referer if _usable(referer) else None,
         variants,
+        size_bytes=size_bytes,
     )
+
+
+def _positive_size(value) -> int | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not number > 0 or not number < float("inf"):
+        return None
+    return int(number) if number >= 1 else None
 
 
 def _usable(url) -> bool:

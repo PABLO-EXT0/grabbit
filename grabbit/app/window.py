@@ -45,7 +45,7 @@ from grabbit.core.clipboard import downloadable_urls, extract_urls
 from . import joblist, power, theme
 from .batch import BatchDialog
 from .commands import CommandPalette
-from .dialogs import AddDialog, SettingsDialog
+from .dialogs import AddDialog, QualityDialog, SettingsDialog, chosen_height
 from .pages import HistoryPage, SchedulerPage, SettingsPage
 from .playlist_dialog import PlaylistDialog, duration_text
 from .service import FINISHED, AppService
@@ -244,6 +244,10 @@ class MainWindow(QMainWindow):
         self.copy_action = action("Copy link", "Ctrl+Shift+C", self._copy_link, more)
         self.source_action = action("Open source page", "", self._open_source, more)
         self.redownload_action = action("Download again", "Ctrl+D", self._redownload, more)
+        self.quality_action = action("Change quality…", "", self._change_quality, more)
+        self.quality_redownload_action = action(
+            "Download again with quality…", "", self._redownload_quality, more
+        )
         self.ytdlp_action = action("Use yt-dlp", "Ctrl+Y", self._use_ytdlp, more)
         more.addSeparator()
         self.pause_all_action = action("Pause all", "", self._pause_all, more)
@@ -894,6 +898,14 @@ class MainWindow(QMainWindow):
         self.copy_action.setEnabled(bool(selected))
         self.source_action.setEnabled(len(selected) == 1 and bool(self._source(selected[0])))
         self.redownload_action.setEnabled(bool(self._selected(REPEATABLE)))
+        self.quality_action.setEnabled(
+            len(selected) == 1
+            and self.service.manager.can_change_quality(self.service.manager.get(selected[0]))
+        )
+        self.quality_redownload_action.setEnabled(
+            len(selected) == 1
+            and self.service.manager.can_redownload_quality(self.service.manager.get(selected[0]))
+        )
         self.folder_action.setEnabled(len(selected) == 1)
         everything = set(self.statuses.values())
         self.pause_all_action.setEnabled(bool(everything & PAUSABLE))
@@ -943,6 +955,43 @@ class MainWindow(QMainWindow):
             "Start over and delete what was downloaded so far?",
         )
 
+    def _change_quality(self) -> None:
+        ids = self._selected()
+        if len(ids) == 1:
+            self._open_quality_dialog(ids[0], redownload=False)
+
+    def _redownload_quality(self) -> None:
+        ids = self._selected({"done"})
+        if len(ids) == 1:
+            self._open_quality_dialog(ids[0], redownload=True)
+
+    def _open_quality_dialog(self, job_id: int, *, redownload: bool) -> None:
+        job = self.service.manager.get(job_id)
+        allowed = (
+            self.service.manager.can_redownload_quality(job)
+            if redownload
+            else self.service.manager.can_change_quality(job)
+        )
+        if not allowed:
+            self.statusBar().showMessage(
+                "Quality selection isn't available for this download.", 10000
+            )
+            self.refresh()
+            return
+        dialog = QualityDialog(job.max_height, redownload=redownload, parent=self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.accepted.connect(partial(self._apply_quality, job_id, dialog, redownload))
+        dialog.open()
+
+    def _apply_quality(self, job_id: int, dialog: QualityDialog, redownload: bool) -> None:
+        quality = chosen_height(dialog.quality)
+        operation = (
+            partial(self.service.manager.redownload_quality, max_height=quality)
+            if redownload
+            else partial(self.service.manager.change_quality, max_height=quality)
+        )
+        self._start(operation, [job_id])
+
     def _all(self, allowed: set[str]) -> list[int]:
         return [job_id for job_id, status in self.statuses.items() if status in allowed]
 
@@ -984,6 +1033,8 @@ class MainWindow(QMainWindow):
                 self.copy_action,
                 self.source_action,
                 self.redownload_action,
+                self.quality_action,
+                self.quality_redownload_action,
                 self.ytdlp_action,
             ]
         )
