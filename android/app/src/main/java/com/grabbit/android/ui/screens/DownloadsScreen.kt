@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Search
@@ -80,6 +81,7 @@ import com.grabbit.android.core.SortKey
 import com.grabbit.android.core.StatusFilter
 import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.model.JobStatus
+import com.grabbit.android.service.DownloadManager
 import com.grabbit.android.ui.theme.GrabbitColors
 
 private data class SortChoice(val label: String, val key: SortKey, val ascending: Boolean)
@@ -124,6 +126,7 @@ fun DownloadsScreen(
     var removal by remember { mutableStateOf<Removal?>(null) }
     var renaming by remember { mutableStateOf<DownloadJob?>(null) }
     var qualityJob by remember { mutableStateOf<DownloadJob?>(null) }
+    var qualitySelection by remember { mutableStateOf<List<DownloadJob>?>(null) }
 
     val shown = remember(jobs, prefs, query) { JobList.visible(jobs, prefs, query) }
     val sections = remember(shown, prefs) { JobList.sections(shown, prefs) }
@@ -173,6 +176,9 @@ fun DownloadsScreen(
                     if (selecting) {
                         IconButton(onClick = { selectedIds = shown.map { it.id }.toSet() }) {
                             Icon(Icons.Default.SelectAll, contentDescription = "Select all")
+                        }
+                        IconButton(onClick = { qualitySelection = selected }) {
+                            Icon(Icons.Default.HighQuality, contentDescription = "Change quality")
                         }
                         IconButton(onClick = { onShare(selected) }) {
                             Icon(Icons.Default.Share, contentDescription = "Share")
@@ -385,27 +391,54 @@ fun DownloadsScreen(
         )
     }
 
-    qualityJob?.let { job ->
-        val again = job.status == JobStatus.DONE
-        var quality by remember(job.id) { mutableStateOf(job.maxHeight ?: Quality.BEST) }
+    val qualityTargets = qualitySelection ?: qualityJob?.let(::listOf)
+    qualityTargets?.let { targets ->
+        val again = qualitySelection == null && qualityJob?.status == JobStatus.DONE
+        val eligible = targets.count { DownloadManager.canRequestQualityChange(it) }
+        val paused = targets.count { it.status == JobStatus.PAUSED && DownloadManager.canRequestQualityChange(it) }
+        var quality by remember(targets) { mutableStateOf(targets.singleOrNull()?.maxHeight ?: Quality.BEST) }
+        var copyPausedPartials by remember(targets) { mutableStateOf(false) }
+        val close = {
+            qualityJob = null
+            qualitySelection = null
+        }
         AlertDialog(
-            onDismissRequest = { qualityJob = null },
+            onDismissRequest = close,
             title = { Text(if (again) "Download again" else "Change quality") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(if (again) "Pick a quality for the new copy. Your original file will be kept."
-                        else "Pick a quality. This download keeps its place in the queue.")
-                    QualitySelector(quality = quality, onSelect = { quality = it })
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (again) {
+                        Text("Pick a quality for the new copy. Your original file will be kept.")
+                    } else {
+                        Text(if (eligible == 0) "None of these downloads can change quality. Running jobs and direct video files are untouched."
+                            else "$eligible of ${targets.size} selected can change quality. Unstarted downloads keep their queue position.")
+                        if (paused > 0) {
+                            Row(
+                                modifier = Modifier.clickable { copyPausedPartials = !copyPausedPartials },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(checked = copyPausedPartials, onCheckedChange = { copyPausedPartials = it })
+                                Text("If a paused download already started, queue a new copy. Keep the original and its progress.")
+                            }
+                        }
+                    }
+                    if (again || eligible > 0) QualitySelector(quality = quality, onSelect = { quality = it })
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    qualityJob = null
-                    if (again) actions.redownloadWithQuality(job, quality)
-                    else actions.changeQueuedQuality(job, quality)
-                }) { Text(if (again) "Download" else "Save") }
+                TextButton(
+                    enabled = again || eligible > 0,
+                    onClick = {
+                        close()
+                        if (again) actions.redownloadWithQuality(targets.single(), quality)
+                        else actions.changeQueuedQuality(targets, quality, copyPausedPartials)
+                    }
+                ) { Text(if (again) "Download" else "Apply") }
             },
-            dismissButton = { TextButton(onClick = { qualityJob = null }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = close) { Text("Cancel") } }
         )
     }
 

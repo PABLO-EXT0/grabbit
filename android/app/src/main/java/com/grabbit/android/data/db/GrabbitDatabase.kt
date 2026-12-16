@@ -49,7 +49,7 @@ interface JobDao {
     suspend fun updateStatus(id: Long, status: JobStatus, error: String? = null)
 
     @Query(
-        "UPDATE jobs SET maxHeight = :height WHERE id = :id AND status = 'QUEUED' " +
+        "UPDATE jobs SET maxHeight = :height WHERE id = :id AND status IN ('QUEUED', 'PAUSED') " +
             "AND downloadedBytes = 0 AND progressPercent = 0 AND filePath IS NULL"
     )
     suspend fun updateQueuedQuality(id: Long, height: Int?): Int
