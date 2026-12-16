@@ -64,6 +64,10 @@ the downloaded `.apk` and allow your browser or file manager to install apps whe
 Share a link to Grabbit, paste it, or play a video in the **Browser** tab and download what it
 finds there.
 
+On desktop, use **First N videos** or **Fit to storage budget** in the playlist dialog, then check
+the size estimate before confirming. The download's **More** menu lets you change quality on an
+unstarted queued download, or download a new copy of a finished video while keeping the original.
+
 For Android playlists, select the first N listed videos or fit the selection to an approximate
 storage budget. Review the estimate and confirm before downloading. For supported videos,
 **More → Change quality** edits an unstarted queued or paused download in place. Select multiple

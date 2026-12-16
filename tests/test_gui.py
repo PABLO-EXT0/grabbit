@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 
 from grabbit.app import window as columns
 from grabbit.app.__main__ import run
-from grabbit.app.dialogs import AddDialog, SettingsDialog
+from grabbit.app.dialogs import AddDialog, QualityDialog, SettingsDialog
 from grabbit.app.service import AppService, Settings
 from grabbit.app.window import MainWindow
 from grabbit.core.api import Manager
@@ -465,6 +465,48 @@ async def test_redownload_action_restores_a_missing_file(window, service, file_s
     await until(lambda: (j := service.manager.get(job_id)).status == "done" and j.path.exists())
     await window.check_files()
     assert window.missing == set()
+
+
+async def test_gui_changes_quality_for_queued_video_without_requeueing(window, service, tmp_path):
+    service.manager.hold(True)
+    job_id = service.manager.add("https://media.test/live.m3u8", {}, str(tmp_path) + os.sep)
+    window.refresh()
+    window.select_job(job_id)
+    assert window.quality_action.isEnabled()
+    window.quality_action.trigger()
+    dialog = window.findChild(QualityDialog)
+    assert dialog is not None and dialog.isVisible()
+    dialog.quality.setCurrentIndex(dialog.quality.findData(720))
+    dialog.accept()
+    await until(lambda: service.manager.get(job_id).max_height == 720)
+    job = service.manager.get(job_id)
+    assert job.status == "queued" and job.path is None and job.downloaded == 0
+
+
+async def test_gui_redownload_quality_adds_a_copy_and_keeps_finished_original(
+    window, service, tmp_path
+):
+    service.manager.hold(True)
+    job_id = service.manager.add("https://media.test/live.m3u8", {}, str(tmp_path) + os.sep)
+    original_path = tmp_path / "live.mp4"
+    original_path.write_bytes(b"do not overwrite")
+    with service.manager._db.transaction():
+        service.manager._db.update(
+            job_id, status="done", path=original_path, size=16, downloaded=16
+        )
+    window.refresh()
+    window.select_job(job_id)
+    assert window.quality_redownload_action.isEnabled()
+    window.quality_redownload_action.trigger()
+    dialog = window.findChild(QualityDialog)
+    assert dialog is not None and dialog.isVisible()
+    dialog.quality.setCurrentIndex(dialog.quality.findData(480))
+    dialog.accept()
+    await until(lambda: len(service.jobs()) == 2)
+    new_job = service.jobs()[1]
+    assert new_job.status == "queued" and new_job.max_height == 480
+    assert new_job.id != job_id
+    assert original_path.read_bytes() == b"do not overwrite"
 
 
 async def test_duplicate_url_asks_and_can_download_anyway(window, service, file_server):

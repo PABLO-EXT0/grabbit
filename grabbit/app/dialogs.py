@@ -57,6 +57,27 @@ def chosen_height(box: QComboBox) -> int | None:
     return None if box.currentData() < 0 else box.currentData()
 
 
+class QualityDialog(QDialog):
+    """Choose video quality without starting a nested Qt event loop."""
+
+    def __init__(self, height: int | None, *, redownload: bool, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Download again" if redownload else "Change quality")
+        layout = QFormLayout(self)
+        self.quality = quality_box(height)
+        # Audio-only is not a video quality and is deliberately not offered here.
+        audio = self.quality.findData(0)
+        if audio >= 0:
+            self.quality.removeItem(audio)
+        layout.addRow("Video quality", self.quality)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+
 def _spin(value: int, maximum: int) -> QSpinBox:
     spin = QSpinBox()
     spin.setRange(1, maximum)
