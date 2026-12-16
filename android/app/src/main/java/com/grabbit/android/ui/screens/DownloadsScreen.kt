@@ -73,6 +73,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.grabbit.android.core.Categories
+import com.grabbit.android.core.Quality
 import com.grabbit.android.core.JobList
 import com.grabbit.android.core.ListPrefs
 import com.grabbit.android.core.SortKey
@@ -122,6 +123,7 @@ fun DownloadsScreen(
     var showFilters by remember { mutableStateOf(false) }
     var removal by remember { mutableStateOf<Removal?>(null) }
     var renaming by remember { mutableStateOf<DownloadJob?>(null) }
+    var qualityJob by remember { mutableStateOf<DownloadJob?>(null) }
 
     val shown = remember(jobs, prefs, query) { JobList.visible(jobs, prefs, query) }
     val sections = remember(shown, prefs) { JobList.sections(shown, prefs) }
@@ -346,6 +348,7 @@ fun DownloadsScreen(
                                 },
                                 onShare = { onShare(listOf(job)) },
                                 onRename = { renaming = job },
+                                onChooseQuality = { qualityJob = job },
                                 onDelete = { removal = Removal(listOf(job)) }
                             )
                         }
@@ -379,6 +382,30 @@ fun DownloadsScreen(
                 actions.rename(job, it)
                 renaming = null
             }
+        )
+    }
+
+    qualityJob?.let { job ->
+        val again = job.status == JobStatus.DONE
+        var quality by remember(job.id) { mutableStateOf(job.maxHeight ?: Quality.BEST) }
+        AlertDialog(
+            onDismissRequest = { qualityJob = null },
+            title = { Text(if (again) "Download again" else "Change quality") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(if (again) "Pick a quality for the new copy. Your original file will be kept."
+                        else "Pick a quality. This download keeps its place in the queue.")
+                    QualitySelector(quality = quality, onSelect = { quality = it })
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    qualityJob = null
+                    if (again) actions.redownloadWithQuality(job, quality)
+                    else actions.changeQueuedQuality(job, quality)
+                }) { Text(if (again) "Download" else "Save") }
+            },
+            dismissButton = { TextButton(onClick = { qualityJob = null }) { Text("Cancel") } }
         )
     }
 

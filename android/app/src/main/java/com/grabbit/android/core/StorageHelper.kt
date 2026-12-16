@@ -93,10 +93,10 @@ object StorageHelper {
             @Suppress("DEPRECATION")
             val downloadsRoot = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             val targetDir = File(downloadsRoot, relativeSubPath)
-            if (!targetDir.exists() && !targetDir.mkdirs()) error("Could not create $targetDir")
+            if (!targetDir.isDirectory && !targetDir.mkdirs() && !targetDir.isDirectory) error("Could not create $targetDir")
             val targetFile = uniqueFile(targetDir, fileName)
             try {
-                sourceFile.copyTo(targetFile, overwrite = false)
+                targetFile.outputStream().use { out -> sourceFile.inputStream().use { it.copyTo(out, 64 * 1024) } }
             } catch (e: Throwable) {
                 targetFile.delete()
                 throw e
@@ -108,14 +108,14 @@ object StorageHelper {
 
     private fun uniqueFile(dir: File, name: String): File {
         var candidate = File(dir, name)
-        if (!candidate.exists()) return candidate
+        if (candidate.createNewFile()) return candidate
         val stem = name.substringBeforeLast('.', name)
         val ext = if ('.' in name) ".${name.substringAfterLast('.')}" else ""
         var i = 1
-        while (candidate.exists()) {
+        while (true) {
             candidate = File(dir, "$stem ($i)$ext")
+            if (candidate.createNewFile()) return candidate
             i++
         }
-        return candidate
     }
 }
