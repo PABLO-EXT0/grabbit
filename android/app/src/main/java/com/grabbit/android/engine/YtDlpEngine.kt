@@ -111,6 +111,8 @@ object YtDlpEngine {
         workDir(context, jobId).deleteRecursively()
     }
 
+    internal fun hasStagedDownload(context: Context, jobId: Long): Boolean = workDir(context, jobId).exists()
+
     private fun workDir(context: Context, jobId: Long) = File(StorageHelper.stagingDir(context), "job_$jobId")
 
     /** YouTube needs a JavaScript engine; the library version in use does not set one up itself. */

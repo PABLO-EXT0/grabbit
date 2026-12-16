@@ -4,11 +4,14 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import android.widget.Toast
+import android.os.Environment
+import android.os.StatFs
 import com.grabbit.android.GrabbitApp
 import android.webkit.CookieManager
 import com.grabbit.android.core.BrowserCompat
 import com.grabbit.android.core.BrowserSession
 import com.grabbit.android.core.Files
+import com.grabbit.android.core.PlaylistEstimateCalculator
 import com.grabbit.android.core.Page
 import com.grabbit.android.data.prefs.BrowserRepository
 import com.grabbit.android.data.prefs.BrowserState
@@ -49,7 +52,8 @@ data class PlaylistUiState(
     val result: PlaylistResult? = null,
     val selectedUrls: Set<String> = emptySet(),
     val error: String? = null,
-    val fromBrowser: Boolean = false
+    val fromBrowser: Boolean = false,
+    val availableSharedBytes: Long? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -196,6 +200,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun changeQueuedQuality(job: DownloadJob, quality: Int) {
+        viewModelScope.launch {
+            toast(if (downloadManager.changeQueuedQuality(job.id, quality)) "Quality updated"
+                else "Quality can only change before the download starts.")
+        }
+    }
+
+    fun redownloadWithQuality(job: DownloadJob, quality: Int) {
+        viewModelScope.launch {
+            toast(if (downloadManager.redownloadWithQuality(job.id, quality)) "Queued again. Original file kept."
+                else "This download is no longer available to queue again.")
+        }
+    }
+
     fun redownload(job: DownloadJob) {
         downloadManager.redownload(job)
         toast("Queued again")
@@ -264,7 +282,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isLoading = false,
                     result = res,
                     selectedUrls = defaultSelected,
-                    fromBrowser = fromBrowser
+                    fromBrowser = fromBrowser,
+                    availableSharedBytes = runCatching {
+                        StatFs(Environment.getExternalStorageDirectory().path).availableBytes
+                    }.getOrNull()?.takeIf { it > 0L }
                 )
             } catch (e: Throwable) {
                 _playlistState.value = PlaylistUiState(
@@ -285,6 +306,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _playlistState.value = current.copy(selectedUrls = updated)
     }
 
+    /** Select the first N entries in the extractor's original order; downloaded items are never substituted. */
+    fun selectFirstPlaylistEntries(count: Int) {
+        val current = _playlistState.value
+        val result = current.result ?: return
+        val updated = PlaylistEstimateCalculator.selectFirst(result.entries, count)
+            .map { it.url }
+            .toSet()
+        _playlistState.value = current.copy(selectedUrls = updated)
+    }
+
+    /** Selects fitting entries in original order using a rough size estimate. */
+    fun selectPlaylistEntriesWithinBudget(budgetBytes: Long, maxHeight: Int?) {
+        val current = _playlistState.value
+        val result = current.result ?: return
+        val updated = PlaylistEstimateCalculator.selectWithinBudget(result.entries, maxHeight, budgetBytes)
+            .entries.map { it.url }.toSet()
+        _playlistState.value = current.copy(selectedUrls = updated)
+    }
+
     fun setAllPlaylistSelected(selectAll: Boolean, filteredUrls: List<String>) {
         val current = _playlistState.value
         val updated = if (selectAll) {
@@ -299,7 +339,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val result = _playlistState.value.result ?: return
         val selected = _playlistState.value.selectedUrls
         val fromBrowser = _playlistState.value.fromBrowser
-        val chosen = result.entries.filter { it.url in selected }
+        val chosen = result.entries.filter { it.url in selected }.distinctBy { it.url }
         if (chosen.isEmpty()) return
 
         val digits = maxOf(2, chosen.maxOf { it.number }.toString().length)

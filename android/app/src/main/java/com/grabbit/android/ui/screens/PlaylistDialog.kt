@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -44,10 +45,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.grabbit.android.core.Quality
+import com.grabbit.android.core.PlaylistEstimateCalculator
 import com.grabbit.android.ui.PlaylistUiState
 import com.grabbit.android.ui.theme.GrabbitColors
 
@@ -60,6 +64,8 @@ fun PlaylistDialog(
     onFetch: (url: String, limit: Int) -> Unit,
     onToggleEntry: (String) -> Unit,
     onSelectAll: (Boolean, List<String>) -> Unit,
+    onSelectFirst: (Int) -> Unit,
+    onSelectWithinBudget: (Long, Int?) -> Unit,
     onDownloadSelected: (numbered: Boolean, quality: Int) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -68,6 +74,10 @@ fun PlaylistDialog(
     var filterQuery by remember { mutableStateOf("") }
     var numbered by remember { mutableStateOf(true) }
     var quality by remember { mutableIntStateOf(defaultMaxHeight ?: Quality.BEST) }
+    var firstCountText by remember { mutableStateOf("50") }
+    var selectionMode by remember { mutableStateOf(false) }
+    var budgetGbText by remember { mutableStateOf("5") }
+    var showDownloadConfirmation by remember { mutableStateOf(false) }
 
     LaunchedEffect(initialUrl) {
         if (initialUrl.isNotBlank() && state.result == null && !state.isLoading && state.error == null) {
@@ -196,6 +206,96 @@ fun PlaylistDialog(
                         Spacer(Modifier.height(6.dp))
 
                         Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (selectionMode) OutlinedButton(onClick = { selectionMode = false }) { Text("First N") }
+                            else Button(
+                                onClick = { selectionMode = false },
+                                colors = ButtonDefaults.buttonColors(containerColor = GrabbitColors.Accent, contentColor = GrabbitColors.AccentText)
+                            ) { Text("First N") }
+                            if (selectionMode) Button(
+                                onClick = { selectionMode = true },
+                                colors = ButtonDefaults.buttonColors(containerColor = GrabbitColors.Accent, contentColor = GrabbitColors.AccentText)
+                            ) { Text("Storage budget") }
+                            else OutlinedButton(onClick = { selectionMode = true }) { Text("Storage budget") }
+                        }
+                        Spacer(Modifier.height(6.dp))
+
+                        if (!selectionMode) Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = firstCountText,
+                                onValueChange = { firstCountText = it.filter(Char::isDigit).take(5) },
+                                label = { Text("First #") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.width(112.dp)
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    val count = firstCountText.toIntOrNull()?.coerceIn(1, res.entries.size)
+                                    if (count != null) {
+                                        firstCountText = count.toString()
+                                        onSelectFirst(count)
+                                    }
+                                },
+                                enabled = res.entries.isNotEmpty() && firstCountText.toIntOrNull() != null
+                            ) { Text("Select first") }
+                            Text("in listed order", style = MaterialTheme.typography.labelSmall, color = GrabbitColors.Muted)
+                        } else {
+                            val budgetBytes = PlaylistEstimateCalculator.parseBudgetBytes(budgetGbText)
+                            val budgetSelection = budgetBytes?.let {
+                                PlaylistEstimateCalculator.selectWithinBudget(res.entries, quality, it)
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = budgetGbText,
+                                    onValueChange = { budgetGbText = it.filter { ch -> ch.isDigit() || ch == '.' }.take(18) },
+                                    label = { Text("Budget (GB)") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    modifier = Modifier.width(150.dp)
+                                )
+                                OutlinedButton(
+                                    onClick = { budgetBytes?.let { onSelectWithinBudget(it, quality) } },
+                                    enabled = budgetBytes != null
+                                ) { Text("Select to fit") }
+                            }
+                            if (budgetSelection != null) {
+                                Text(
+                                    "${budgetSelection.entries.size} selected · ~${formatBytes(budgetSelection.bytes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = GrabbitColors.Muted
+                                )
+                                val skipped = budgetSelection.unknownCount + budgetSelection.duplicateCount + budgetSelection.downloadedCount
+                                if (skipped > 0) Text(
+                                    "$skipped skipped (unknown size, duplicates, or already downloaded)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = GrabbitColors.Muted
+                                )
+                                Text(
+                                    "Estimate only; actual downloads may use more or less storage.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = GrabbitColors.Muted
+                                )
+                            } else {
+                                Text("Enter a valid budget greater than 0 GB.", style = MaterialTheme.typography.labelSmall, color = GrabbitColors.Warning)
+                            }
+                        }
+                        Text(
+                            "Already-downloaded videos are skipped, not replaced by later videos.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GrabbitColors.Muted,
+                            modifier = Modifier.padding(top = 2.dp)
+                        )
+
+                        Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -254,7 +354,7 @@ fun PlaylistDialog(
 
                         val selectedCount = state.selectedUrls.size
                         Button(
-                            onClick = { onDownloadSelected(numbered, quality) },
+                            onClick = { showDownloadConfirmation = true },
                             enabled = selectedCount > 0,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = GrabbitColors.Accent,
@@ -263,6 +363,44 @@ fun PlaylistDialog(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text("Download Selected ($selectedCount)")
+                        }
+
+                        if (showDownloadConfirmation) {
+                            val selectedEntries = res.entries.filter { it.url in state.selectedUrls }
+                            val estimate = PlaylistEstimateCalculator.calculate(selectedEntries, quality)
+                            AlertDialog(
+                                onDismissRequest = { showDownloadConfirmation = false },
+                                title = { Text("Confirm playlist download") },
+                                text = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("${res.title} · ${res.entries.size} videos listed")
+                                        Text("Selected: $selectedCount videos")
+                                        Text("Estimated download: ~${formatBytes(estimate.bytes)} (approximate)")
+                                        if (estimate.unknownCount > 0) {
+                                            Text("${estimate.unknownCount} video(s) have no duration, so they aren't included in the estimate.")
+                                        }
+                                        state.availableSharedBytes?.let {
+                                            Text("Free shared storage: ${formatBytes(it)}")
+                                            Text("Available space can differ for this destination due to Android storage access limits.")
+                                        }
+                                    }
+                                },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            showDownloadConfirmation = false
+                                            onDownloadSelected(numbered, quality)
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = GrabbitColors.Accent,
+                                            contentColor = GrabbitColors.AccentText
+                                        )
+                                    ) { Text("Download $selectedCount") }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { showDownloadConfirmation = false }) { Text("Back") }
+                                }
+                            )
                         }
                     }
                     else -> {
@@ -282,6 +420,18 @@ fun PlaylistDialog(
             }
         }
     }
+}
+
+private fun formatBytes(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    val units = listOf("B", "KB", "MB", "GB", "TB")
+    var value = bytes.toDouble()
+    var unit = 0
+    while (value >= 1024 && unit < units.lastIndex) {
+        value /= 1024
+        unit++
+    }
+    return if (unit == 0) "${value.toLong()} ${units[unit]}" else "%.1f %s".format(java.util.Locale.US, value, units[unit])
 }
 
 internal val PLAYLIST_LIMITS = listOf(200, 500, 1000, 5000)

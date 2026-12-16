@@ -67,6 +67,7 @@ import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.model.JobKind
 import com.grabbit.android.data.model.JobStatus
 import com.grabbit.android.ui.theme.GrabbitColors
+import com.grabbit.android.service.DownloadManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -76,6 +77,8 @@ class JobActions(
     val cancel: (DownloadJob) -> Unit,
     val open: (DownloadJob) -> Unit,
     val redownload: (DownloadJob) -> Unit,
+    val changeQueuedQuality: (DownloadJob, Int) -> Unit,
+    val redownloadWithQuality: (DownloadJob, Int) -> Unit,
     val linkCopied: (String) -> Unit,
     val openPage: (String) -> Unit,
     val rename: (DownloadJob, String) -> Unit
@@ -118,6 +121,7 @@ fun JobCard(
     onToggleSelected: () -> Unit,
     onShare: () -> Unit,
     onRename: () -> Unit,
+    onChooseQuality: () -> Unit,
     onDelete: () -> Unit
 ) {
     val statusColor = when (job.status) {
@@ -200,7 +204,7 @@ fun JobCard(
                                 }
                             JobStatus.DONE -> {}
                         }
-                        JobMenu(job, actions, onShare, onRename, onDelete, onToggleSelected)
+                        JobMenu(job, actions, onShare, onRename, onDelete, onToggleSelected, onChooseQuality)
                     }
                 }
             }
@@ -241,7 +245,8 @@ private fun JobMenu(
     onShare: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
-    onSelect: () -> Unit
+    onSelect: () -> Unit,
+    onChooseQuality: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
@@ -267,7 +272,11 @@ private fun JobMenu(
                 item("Rename", onRename)
             }
             if (active || job.status == JobStatus.PAUSED) item("Cancel download") { actions.cancel(job) }
-            if (!active) item("Download again") { actions.redownload(job) }
+            if (DownloadManager.canChangeQueuedQuality(job)) item("Change quality", onChooseQuality)
+            if (!active) item("Download again") {
+                if (job.status == JobStatus.DONE && DownloadManager.supportsQuality(job)) onChooseQuality()
+                else actions.redownload(job)
+            }
             item("Copy link") {
                 val link = page ?: job.url
                 actions.linkCopied(link)
