@@ -66,8 +66,10 @@ finds there.
 
 For Android playlists, select the first N listed videos or fit the selection to an approximate
 storage budget. Review the estimate and confirm before downloading. For supported videos,
-**More → Change quality** edits an unstarted queued download in place, and **More → Download again**
-lets you pick a quality for a finished video without replacing the original.
+**More → Change quality** edits an unstarted queued or paused download in place. Select multiple
+downloads (or **Select all**) and tap **Change quality** to set a quality for the selection. Running
+downloads are skipped. For a partially downloaded paused item, you can explicitly queue a new copy
+while keeping the original progress. **More → Download again** on a finished video keeps the original file.
 
 ## Extension
 

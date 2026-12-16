@@ -176,14 +176,33 @@ class DownloadManager(
         }
     }
 
-    suspend fun changeQueuedQuality(jobId: Long, choice: Int): Boolean = queueMutex.withLock {
-        if (Quality.options.none { it.first == choice }) return@withLock false
-        val job = dao.getById(jobId) ?: return@withLock false
-        // The scheduler also holds this lock while selecting and starting jobs.
-        if (!canChangeQueuedQuality(job) || activeTasks.containsKey(jobId) ||
-            YtDlpEngine.hasStagedDownload(context, jobId)
-        ) return@withLock false
-        dao.updateQueuedQuality(jobId, Quality.resolve(choice, null)) == 1
+    suspend fun changeQueuedQuality(
+        jobIds: List<Long>,
+        choice: Int,
+        copyPausedPartials: Boolean
+    ): QualityChangeResult {
+        val ids = jobIds.distinct()
+        if (Quality.options.none { it.first == choice }) return QualityChangeResult(0, 0, ids.size)
+        val height = Quality.resolve(choice, null)
+        val result = queueMutex.withLock {
+            var updated = 0
+            var copied = 0
+            for (id in ids) {
+                val job = dao.getById(id) ?: continue
+                if (!canRequestQualityChange(job) || activeTasks.containsKey(id)) continue
+                val hasStaging = YtDlpEngine.hasStagedDownload(context, id)
+                if (canChangeQueuedQuality(job) && !hasStaging) {
+                    updated += dao.updateQueuedQuality(id, height)
+                } else if (job.status == JobStatus.PAUSED && copyPausedPartials) {
+                    // A distinct job ID keeps the original paused job and its staging untouched.
+                    dao.insert(newQualityCopy(job, height))
+                    copied++
+                }
+            }
+            QualityChangeResult(updated, copied, ids.size - updated - copied)
+        }
+        if (result.copied > 0) pumpQueue()
+        return result
     }
 
     suspend fun redownloadWithQuality(jobId: Long, choice: Int): Boolean {
@@ -374,18 +393,25 @@ class DownloadManager(
             JobKind.YTDLP -> inferKind(job.url) == JobKind.YTDLP
         }
 
-        internal fun canChangeQueuedQuality(job: DownloadJob): Boolean = supportsQuality(job) &&
-            job.status == JobStatus.QUEUED && job.downloadedBytes == 0L &&
+        internal fun canRequestQualityChange(job: DownloadJob): Boolean = supportsQuality(job) &&
+            (job.status == JobStatus.PAUSED || (job.status == JobStatus.QUEUED && isUntouched(job)))
+
+        private fun isUntouched(job: DownloadJob): Boolean = job.downloadedBytes == 0L &&
             job.progressPercent == 0f && job.filePath == null
+
+        internal fun canChangeQueuedQuality(job: DownloadJob): Boolean =
+            canRequestQualityChange(job) && isUntouched(job)
+
+        internal fun newQualityCopy(job: DownloadJob, height: Int?): DownloadJob = job.copy(
+            id = 0, status = JobStatus.QUEUED, filePath = null, error = null,
+            title = if (job.status == JobStatus.DONE) job.title.substringBeforeLast('.', job.title) else job.title,
+            totalBytes = -1, downloadedBytes = 0, progressPercent = 0f, speedBytesPerSec = 0,
+            maxHeight = height, createdAt = System.currentTimeMillis()
+        )
 
         internal fun qualityRedownload(job: DownloadJob, choice: Int): DownloadJob? {
             if (job.status != JobStatus.DONE || !supportsQuality(job)) return null
-            return job.copy(
-                id = 0, status = JobStatus.QUEUED, filePath = null, error = null,
-                title = job.title.substringBeforeLast('.', job.title),
-                totalBytes = -1, downloadedBytes = 0, progressPercent = 0f, speedBytesPerSec = 0,
-                maxHeight = Quality.resolve(choice, null), createdAt = System.currentTimeMillis()
-            )
+            return newQualityCopy(job, Quality.resolve(choice, null))
         }
 
         fun inferKind(url: String): JobKind {
@@ -404,6 +430,8 @@ class DownloadManager(
         }
     }
 }
+
+data class QualityChangeResult(val updated: Int, val copied: Int, val skipped: Int)
 
 data class BatchItem(
     val url: String,
