@@ -93,7 +93,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
@@ -449,7 +448,7 @@ fun BrowserSnifferScreen(
     }
 
     Scaffold(
-        containerColor = Color.Transparent,
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
         topBar = {
             Column(modifier = Modifier.fillMaxWidth().padding(8.dp)) {
                 Row(
@@ -546,7 +545,7 @@ fun BrowserSnifferScreen(
                         fill = GrabbitColors.Accent,
                         track = GrabbitColors.Surface,
                         modifier = Modifier.fillMaxWidth(),
-                        height = 2.dp
+                        barHeight = 2.dp
                     )
                 }
             }
