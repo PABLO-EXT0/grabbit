@@ -26,6 +26,9 @@ class Palette:
     success: str
     danger: str
     warning: str  # paused, missing; not gold, which is the accent
+    glass: str  # translucent fill of the panels (sidebar, header)
+    edge: str  # the light rim of a glass panel
+    glow: str  # the soft gold light behind the window
 
 
 DARK = Palette(
@@ -44,6 +47,9 @@ DARK = Palette(
     success="#86B885",
     danger="#E87A6E",
     warning="#8FA8C4",
+    glass="rgba(27, 29, 33, 184)",
+    edge="rgba(255, 255, 255, 26)",
+    glow="rgba(255, 200, 71, 46)",
 )
 LIGHT = Palette(
     "light",
@@ -61,6 +67,9 @@ LIGHT = Palette(
     success="#2F6B3A",
     danger="#B03A2E",
     warning="#2F5578",
+    glass="rgba(255, 255, 255, 200)",
+    edge="rgba(26, 27, 30, 26)",
+    glow="rgba(255, 200, 71, 56)",
 )
 THEMES = ("auto", "dark", "light")
 SPACING = {"s1": 4, "s2": 8, "s3": 12, "s4": 16, "s5": 24, "s6": 32}
@@ -129,6 +138,7 @@ def resolve(mode: str) -> Palette:
 def stylesheet(p: Palette) -> str:
     return f"""
 QWidget {{ background: {p.bg}; color: {p.text}; font-size: 13px; }}
+QWidget#root {{ background: qradialgradient(cx:0.12, cy:0, radius:0.9, fx:0.12, fy:0, stop:0 {p.glow}, stop:1 {p.bg}); }}
 QToolBar {{ background: {p.bg}; border: 0; border-bottom: 1px solid {p.border}; spacing: 4px; padding: 6px 12px; }}
 QToolButton {{ background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 5px 10px; }}
 QToolButton:hover {{ background: {p.elevated}; }}
@@ -148,18 +158,18 @@ QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QTextEdit {{ bac
 QComboBox QAbstractItemView {{ background: {p.surface}; border: 1px solid {p.border}; selection-background-color: {p.accent_soft}; selection-color: {p.text}; }}
 QPushButton {{ background: {p.surface}; border: 1px solid {p.border}; border-radius: 6px; padding: 6px 14px; }}
 QPushButton:hover {{ background: {p.elevated}; }}
-QPushButton:default {{ background: {p.accent}; border-color: {p.accent}; color: {p.on_accent}; font-weight: 600; }}
-QPushButton:default:hover {{ background: {p.accent_hover}; }}
+QPushButton:default {{ background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {p.accent_hover}, stop:1 {p.accent}); border-color: {p.accent}; color: {p.on_accent}; font-weight: 600; }}
+QPushButton:default:hover {{ border-color: {p.accent_hover}; background: {p.accent_hover}; }}
 QPushButton:disabled {{ color: {p.muted}; }}
 QPushButton#chip {{ border-radius: 13px; padding: 4px 14px; }}
 QPushButton#chip:checked {{ background: {p.accent_soft}; border-color: {p.accent_ink}; color: {p.accent_ink}; font-weight: 600; }}
 QPushButton#chip:focus {{ border: 1px solid {p.text}; }}
 QPushButton#nav {{ background: transparent; border: 0; border-left: 3px solid transparent; border-radius: 0; text-align: left; padding: 8px 16px; color: {p.muted}; }}
 QPushButton#nav:hover {{ background: {p.elevated}; color: {p.text}; }}
-QPushButton#nav:checked {{ background: {p.accent_soft}; border-left: 3px solid {p.accent}; color: {p.accent_ink}; font-weight: 600; }}
-QWidget#sidebar {{ background: {p.surface}; border-right: 1px solid {p.border}; }}
+QPushButton#nav:checked {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {p.accent_soft}, stop:1 transparent); border-left: 3px solid {p.accent}; color: {p.accent_ink}; font-weight: 600; }}
+QWidget#sidebar {{ background: {p.glass}; border-right: 1px solid {p.edge}; }}
 QWidget#sidebar QLabel, QWidget#sidebar QCheckBox {{ background: transparent; }}
-QWidget#header {{ background: {p.surface}; border-bottom: 1px solid {p.border}; }}
+QWidget#header {{ background: {p.glass}; border: 1px solid {p.edge}; border-radius: 10px; margin: 8px 8px 0 8px; }}
 QWidget#header QLabel {{ background: transparent; }}
 QLabel#kpi {{ font-size: 28px; font-weight: 700; color: {p.accent_ink}; }}
 QLabel#meta {{ font-size: 12px; color: {p.muted}; }}

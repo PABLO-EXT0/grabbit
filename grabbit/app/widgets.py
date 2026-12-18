@@ -2,7 +2,7 @@
 
 from collections import deque
 
-from PySide6.QtCore import QPointF
+from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QWidget
 
@@ -44,3 +44,12 @@ class SpeedGraph(QWidget):
         painter.fillPath(area, fill)
         painter.setPen(QPen(QColor(p.accent_ink), 1.6))
         painter.drawPath(line)
+        if self.samples[-1] > 0:  # a glowing head on the line while there is speed
+            halo = QColor(p.accent_ink)
+            halo.setAlpha(80)
+            head = points[-1]
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(halo)
+            painter.drawEllipse(head, 6.5, 6.5)
+            painter.setBrush(QColor(p.accent_ink))
+            painter.drawEllipse(head, 2.6, 2.6)
