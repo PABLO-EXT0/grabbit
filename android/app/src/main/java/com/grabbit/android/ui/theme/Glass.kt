@@ -48,7 +48,7 @@ fun GlowProgress(
     track: Color,
     modifier: Modifier = Modifier,
     active: Boolean = true,
-    height: Dp = 6.dp
+    barHeight: Dp = 6.dp
 ) {
     val target = progress.coerceIn(0f, 1f)
     val eased by animateFloatAsState(targetValue = target, animationSpec = tween(500), label = "progress")
@@ -64,7 +64,7 @@ fun GlowProgress(
     } else {
         -1f
     }
-    Canvas(modifier = modifier.height(height).clip(RoundedCornerShape(height / 2))) {
+    Canvas(modifier = modifier.height(barHeight).clip(RoundedCornerShape(barHeight / 2))) {
         drawRect(color = track, size = size)
         val w = size.width * eased
         if (w > 0f) {
