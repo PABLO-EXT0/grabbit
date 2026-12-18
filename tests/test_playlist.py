@@ -345,3 +345,14 @@ async def test_a_facebook_login_redirect_is_explained(fake, monkeypatch):
     fake("print('{}')\n")
     with pytest.raises(PlaylistError, match="logged in"):
         await playlist.list_playlist("https://www.facebook.com/share/v/1")
+
+
+def test_bundled_ytdlp_is_found_without_path(monkeypatch):
+    """yt-dlp is a dependency, so it is found beside the interpreter even when PATH has none."""
+    from pathlib import Path
+
+    from grabbit.core import osutil
+
+    monkeypatch.setattr(osutil.shutil, "which", lambda *a, **k: None)
+    program = osutil.find_tool("yt-dlp")
+    assert program and Path(program).name == "yt-dlp" and Path(program).is_file()

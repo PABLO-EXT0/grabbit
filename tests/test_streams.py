@@ -395,8 +395,8 @@ async def test_ytdlp_needs_a_web_page(manager, server, out, page, page_url):
 
 async def test_ytdlp_is_not_offered_when_missing(manager, server, out, page, monkeypatch):
     job = await fetch(manager, server.url("broken.m3u8"), out, page_url=page)
-    real = shutil.which
-    monkeypatch.setattr(shutil, "which", lambda n, *a: None if n == "yt-dlp" else real(n, *a))
+    real = ytdlp.find_tool
+    monkeypatch.setattr(ytdlp, "find_tool", lambda n: None if n == "yt-dlp" else real(n))
     assert not manager.can_use_ytdlp(job)
 
 
