@@ -48,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -88,11 +89,11 @@ fun SettingsScreen(
     fun show(vararg keywords: String) = q.isEmpty() || keywords.any { it.contains(q, ignoreCase = true) }
 
     Scaffold(
-        containerColor = GrabbitColors.Bg,
+        containerColor = Color.Transparent,
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = GrabbitColors.Bg,
+                    containerColor = Color.Transparent,
                     titleContentColor = GrabbitColors.Text
                 ),
                 title = { Text("Settings", fontWeight = FontWeight.Bold) }
@@ -372,8 +373,8 @@ private fun SettingCard(title: String, visible: Boolean = true, content: @Compos
     if (!visible) return
     Card(
         shape = RoundedCornerShape(10.dp),
-        colors = CardDefaults.cardColors(containerColor = GrabbitColors.Surface),
-        border = BorderStroke(1.dp, GrabbitColors.Border),
+        colors = CardDefaults.cardColors(containerColor = GrabbitColors.Glass),
+        border = BorderStroke(1.dp, GrabbitColors.Edge),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
