@@ -75,7 +75,6 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -94,6 +93,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
@@ -107,6 +107,7 @@ import com.grabbit.android.core.VideoBridge
 import com.grabbit.android.data.prefs.BrowserState
 import com.grabbit.android.ui.MainViewModel
 import com.grabbit.android.ui.SniffedMedia
+import com.grabbit.android.ui.theme.GlowProgress
 import com.grabbit.android.ui.theme.GrabbitColors
 
 private val SNIFF_EXTENSIONS = VideoBridge.MEDIA_EXTENSIONS
@@ -448,7 +449,7 @@ fun BrowserSnifferScreen(
     }
 
     Scaffold(
-        containerColor = GrabbitColors.Bg,
+        containerColor = Color.Transparent,
         topBar = {
             Column(modifier = Modifier.fillMaxWidth().padding(8.dp)) {
                 Row(
@@ -540,11 +541,12 @@ fun BrowserSnifferScreen(
                 }
                 if (loadProgress in 1..99) {
                     Spacer(Modifier.height(4.dp))
-                    LinearProgressIndicator(
-                        progress = { loadProgress / 100f },
-                        modifier = Modifier.fillMaxWidth().height(2.dp),
-                        color = GrabbitColors.Accent,
-                        trackColor = GrabbitColors.Surface
+                    GlowProgress(
+                        progress = loadProgress / 100f,
+                        fill = GrabbitColors.Accent,
+                        track = GrabbitColors.Surface,
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 2.dp
                     )
                 }
             }
@@ -882,7 +884,7 @@ fun BrowserSnifferScreen(
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
-            containerColor = GrabbitColors.Surface,
+            containerColor = GrabbitColors.Glass,
             title = { Text("Clear browser data?") },
             text = { Text("Removes history, cookies and site data, so you are signed out of sites. Bookmarks and downloads stay.") },
             confirmButton = {
@@ -908,7 +910,7 @@ fun BrowserSnifferScreen(
             Surface(
                 color = GrabbitColors.Bg,
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, GrabbitColors.Border),
+                border = BorderStroke(1.dp, GrabbitColors.Edge),
                 modifier = Modifier
                     .fillMaxWidth(0.95f)
                     .fillMaxHeight(0.85f)
@@ -945,7 +947,7 @@ fun BrowserSnifferScreen(
     if (showSniffedSheet) {
         ModalBottomSheet(
             onDismissRequest = { showSniffedSheet = false },
-            containerColor = GrabbitColors.Surface
+            containerColor = GrabbitColors.Glass
         ) {
             Column(
                 modifier = Modifier
@@ -1017,8 +1019,8 @@ fun BrowserSnifferScreen(
                     ) {
                         items(sniffedMedia, key = { it.url }) { item ->
                             Card(
-                                colors = CardDefaults.cardColors(containerColor = GrabbitColors.Bg),
-                                border = BorderStroke(1.dp, GrabbitColors.Border),
+                                colors = CardDefaults.cardColors(containerColor = GrabbitColors.Glass),
+                                border = BorderStroke(1.dp, GrabbitColors.Edge),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
@@ -1068,7 +1070,7 @@ private fun PageListSheet(
     onRemove: ((Page) -> Unit)?,
     onDismiss: () -> Unit
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = GrabbitColors.Surface) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = GrabbitColors.Glass) {
         Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, color = GrabbitColors.Text)
             Spacer(Modifier.height(8.dp))

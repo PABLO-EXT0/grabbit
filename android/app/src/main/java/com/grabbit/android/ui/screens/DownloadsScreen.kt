@@ -552,7 +552,7 @@ private fun FilterSheet(
     val sites = remember(jobs) {
         jobs.groupingBy(JobList::siteOf).eachCount().filterKeys { it.isNotEmpty() }.toList().sortedByDescending { it.second }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = GrabbitColors.Surface) {
+    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = GrabbitColors.Glass) {
         Column(
             modifier = Modifier
                 .verticalScroll(rememberScrollState())
@@ -597,7 +597,7 @@ private fun RemoveDialog(request: Removal, onDismiss: () -> Unit, onConfirm: (de
     val running = request.jobs.any { it.status == JobStatus.RUNNING || it.status == JobStatus.QUEUED }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = GrabbitColors.Surface,
+        containerColor = GrabbitColors.Glass,
         title = {
             Text(if (request.clearing) "Clear completed?" else if (count == 1) "Remove download?" else "Remove $count downloads?")
         },
@@ -640,7 +640,7 @@ private fun RenameDialog(job: DownloadJob, onDismiss: () -> Unit, onConfirm: (St
     var name by remember { mutableStateOf(fileName.substringBeforeLast('.')) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = GrabbitColors.Surface,
+        containerColor = GrabbitColors.Glass,
         title = { Text("Rename file") },
         text = {
             OutlinedTextField(
@@ -674,7 +674,7 @@ private fun EmptyState(title: String, body: String, action: @Composable () -> Un
 @Composable
 private fun ClipboardBanner(url: String, onDownload: () -> Unit, onPlaylist: () -> Unit, onDismiss: () -> Unit) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = GrabbitColors.Surface),
+        colors = CardDefaults.cardColors(containerColor = GrabbitColors.Glass),
         border = BorderStroke(1.dp, GrabbitColors.Accent.copy(alpha = 0.5f)),
         modifier = Modifier
             .fillMaxWidth()
