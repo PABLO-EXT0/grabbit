@@ -70,13 +70,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.grabbit.android.core.Categories
-import com.grabbit.android.core.Quality
 import com.grabbit.android.core.JobList
 import com.grabbit.android.core.ListPrefs
+import com.grabbit.android.core.Quality
 import com.grabbit.android.core.SortKey
 import com.grabbit.android.core.StatusFilter
 import com.grabbit.android.data.model.DownloadJob
@@ -147,11 +148,11 @@ fun DownloadsScreen(
     }
 
     Scaffold(
-        containerColor = GrabbitColors.Bg,
+        containerColor = Color.Transparent,
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = GrabbitColors.Bg,
+                    containerColor = Color.Transparent,
                     titleContentColor = GrabbitColors.Text
                 ),
                 navigationIcon = {

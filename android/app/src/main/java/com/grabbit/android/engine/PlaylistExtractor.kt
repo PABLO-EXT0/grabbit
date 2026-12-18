@@ -11,7 +11,6 @@ import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import java.io.File
@@ -95,11 +94,25 @@ object PlaylistExtractor {
         } finally {
             cookieFile?.delete()
         }
-        val out = response.out.trim()
-        if (out.isBlank()) {
+        return parseMetadata(response.out, url, limit, existingUrls)
+    }
+
+    /**
+     * Reads `yt-dlp --flat-playlist -J` output. Mirrors grabbit/core/playlist.py: playlists nested
+     * in a playlist are flattened, `url`/`url_transparent` entries use their own address, and
+     * DRM-only entries are skipped.
+     */
+    internal fun parseMetadata(
+        out: String,
+        url: String,
+        limit: Int,
+        existingUrls: Set<String>
+    ): PlaylistResult {
+        val text = out.trim()
+        if (text.isBlank()) {
             throw IllegalStateException("yt-dlp returned empty metadata.")
         }
-        val root = JSONObject(out)
+        val root = JSONObject(text)
         val isSingle = root.optString("_type") != "playlist"
         val entries = mutableListOf<PlaylistEntry>()
 
@@ -118,14 +131,11 @@ object PlaylistExtractor {
                 alreadyDownloaded = entryUrl in existingUrls
             )
         } else {
-            val arr = root.optJSONArray("entries") ?: JSONArray()
             var num = 0
-            for (i in 0 until minOf(arr.length(), limit)) {
-                val item = arr.optJSONObject(i) ?: continue
+            for (item in flatten(root)) {
+                if (num >= limit) break
                 if (item.optBoolean("_has_drm", false)) continue
-                val entryUrl = item.optString("webpage_url")
-                    .ifBlank { item.optString("url") }
-                    .takeIf { it.startsWith("http") } ?: continue
+                val entryUrl = entryAddress(item) ?: continue
                 num++
                 val title = item.optString("title").ifBlank { "Video $num" }
                 val duration = item.optLong("duration", -1L).takeIf { it >= 0 }
@@ -154,6 +164,28 @@ object PlaylistExtractor {
             single = isSingle,
             guessed = false
         )
+    }
+
+    /** Every entry of a playlist, and of the playlists inside it (channels list tabs as playlists). */
+    private fun flatten(data: JSONObject): List<JSONObject> {
+        val arr = data.optJSONArray("entries") ?: return emptyList()
+        val out = mutableListOf<JSONObject>()
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            if (item.optString("_type") == "playlist") out += flatten(item) else out += item
+        }
+        return out
+    }
+
+    /** The address to download for one flat entry, or null when it has none. */
+    private fun entryAddress(item: JSONObject): String? {
+        val type = item.optString("_type")
+        val candidate = if (type == "url" || type == "url_transparent") {
+            item.optString("url")
+        } else {
+            item.optString("webpage_url").ifBlank { item.optString("url") }
+        }
+        return candidate.takeIf { it.startsWith("http") }
     }
 
     /** A network interceptor sees every redirect hop, so the cookies never travel to another host. */
