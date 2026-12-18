@@ -355,4 +355,4 @@ def test_bundled_ytdlp_is_found_without_path(monkeypatch):
 
     monkeypatch.setattr(osutil.shutil, "which", lambda *a, **k: None)
     program = osutil.find_tool("yt-dlp")
-    assert program and Path(program).name == "yt-dlp" and Path(program).is_file()
+    assert program and Path(program).stem == "yt-dlp" and Path(program).is_file()
