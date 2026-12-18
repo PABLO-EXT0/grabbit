@@ -6,13 +6,24 @@ import logging
 import os
 import sqlite3
 import time
+import weakref
 from dataclasses import replace
 from datetime import date
 from functools import partial
 from html import escape
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QAction, QActionGroup, QColor, QDesktopServices, QKeySequence
+from PySide6.QtCore import QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
+    QBrush,
+    QColor,
+    QDesktopServices,
+    QKeySequence,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -68,8 +79,92 @@ REPEATABLE = {"done", "failed", "cancelled"}
 log = logging.getLogger(__name__)
 
 
+SHEEN_MS = 33  # one frame of the sheen, about 30 a second
+SHEEN_STEP = 0.012  # the share of a bar the sheen moves per frame: one sweep in about 2.7 s
+_sheen_bars: "weakref.WeakSet[_Bar]" = weakref.WeakSet()  # the bars that are moving now
+_sheen_phase = 0.0  # where the sheen is across its sweep, 0 to 1
+_sheen_timer: QTimer | None = None  # one timer for every bar, started only while one runs
+
+
+def _sheen_tick() -> None:
+    global _sheen_phase
+    _sheen_phase = (_sheen_phase + SHEEN_STEP) % 1.0
+    for bar in list(_sheen_bars):
+        bar.update()
+    if not _sheen_bars and _sheen_timer is not None:
+        _sheen_timer.stop()
+
+
+def _sheen_start() -> None:
+    global _sheen_timer
+    if _sheen_timer is None:
+        _sheen_timer = QTimer()
+        _sheen_timer.setInterval(SHEEN_MS)
+        _sheen_timer.timeout.connect(_sheen_tick)
+    if not _sheen_timer.isActive():
+        _sheen_timer.start()
+
+
 class _Bar(QProgressBar):
-    """A thin gold bar; its text (read by `text()`) is shown by the label beside it."""
+    """A thin gold bar with a sheen that sweeps across it while the download runs.
+
+    Painted by hand so the gradient and the sheen can move; the text is never shown.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._state = "queued"
+
+    def set_state(self, status: str) -> None:
+        """Colour the bar for the job's status; only a running bar animates."""
+        self._state = status
+        if status == "running":
+            _sheen_bars.add(self)
+            _sheen_start()
+        else:
+            _sheen_bars.discard(self)
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        p = theme.current()
+        base = {"done": p.success, "paused": p.warning}.get(self._state, p.accent)
+        top = {"done": p.success, "paused": p.warning}.get(self._state, p.accent_hover)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        track = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        radius = track.height() / 2
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(p.elevated))
+        painter.drawRoundedRect(track, radius, radius)
+        if self.maximum() == 0:  # busy: unknown size, so a fixed block moves along the track
+            block = track.width() * 0.3
+            left = track.left() + (track.width() + block) * _sheen_phase - block
+            width = block
+        else:
+            share = (self.value() - self.minimum()) / max(1, self.maximum() - self.minimum())
+            left = track.left()
+            width = max(track.width() * share, min(track.height(), track.width()))
+        chunk = QRectF(left, track.top(), width, track.height())
+        clip = QPainterPath()
+        clip.addRoundedRect(track, radius, radius)
+        painter.save()
+        painter.setClipPath(clip)
+        gradient = QLinearGradient(chunk.left(), 0, chunk.right(), 0)
+        gradient.setColorAt(0, QColor(base))
+        gradient.setColorAt(1, QColor(top))
+        painter.setBrush(QBrush(gradient))
+        painter.drawRoundedRect(chunk, radius, radius)
+        if self._state == "running":
+            band = track.height() * 4
+            sheen_left = chunk.left() + (chunk.width() + band) * _sheen_phase - band
+            sheen = QLinearGradient(sheen_left, 0, sheen_left + band, 0)
+            sheen.setColorAt(0, QColor(255, 255, 255, 0))
+            sheen.setColorAt(0.5, QColor(255, 255, 255, 110))
+            sheen.setColorAt(1, QColor(255, 255, 255, 0))
+            painter.setBrush(QBrush(sheen))
+            painter.drawRect(QRectF(sheen_left, track.top(), band, track.height()))
+        painter.restore()
+        painter.end()
 
 
 class _Cell(QWidget):
@@ -183,6 +278,7 @@ class MainWindow(QMainWindow):
             page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
             self.pages.addWidget(page)
         central = QWidget()
+        central.setObjectName("root")  # the gold glow behind the glass panels
         outer = QHBoxLayout(central)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
@@ -654,6 +750,7 @@ class MainWindow(QMainWindow):
         # A 0..0 range is Qt's "busy" bar: running with an unknown size.
         bar.setRange(0, 0 if ratio is None and job.status == "running" else STEPS)
         bar.setValue(int(STEPS * min(ratio or 0, 1)))
+        bar.set_state(job.status)
         if ratio is None:
             bar.setFormat("?")
         elif job.kind == "stream" and job.size:
