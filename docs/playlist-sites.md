@@ -18,7 +18,6 @@ change; the tests use fake yt-dlp output only.
 | Dailymotion | `dailymotion:playlist`, `dailymotion:user`, `dailymotion:search` |
 | Mixcloud | `mixcloud:playlist`, `mixcloud:user` |
 | PeerTube | `PeerTube:Playlist` (any instance) |
-| Twitch | channel VODs via the Twitch extractors |
 | TikTok | `tiktok:user` |
 | Bilibili | `BilibiliPlaylist` |
 | Niconico | `niconico:playlist`, `niconico:channel` |
