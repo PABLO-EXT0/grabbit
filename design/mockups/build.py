@@ -22,7 +22,7 @@ def build() -> list[Path]:
         html = (
             "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n"
-            f"<title>Grabbit mockup: {title}</title>\n<style>\n{css}</style>\n</head>\n<body>\n"
+            f"<title>Grabbit mockup: {title}</title>\n<meta name=\"claude:search\" content=\"Three static glass-style mockups of the Grabbit desktop download manager window, showing dark, animated aurora and light frosted-glass looks of the download list, sidebar and media popup.\">\n<style>\n{css}</style>\n</head>\n<body>\n"
             f"{blobs}\n{body}</body>\n</html>\n"
         )
         out = HERE / f"{slug}.html"
