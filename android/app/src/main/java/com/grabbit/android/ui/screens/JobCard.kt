@@ -37,7 +37,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -66,6 +65,7 @@ import com.grabbit.android.core.Progress
 import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.model.JobKind
 import com.grabbit.android.data.model.JobStatus
+import com.grabbit.android.ui.theme.GlowProgress
 import com.grabbit.android.ui.theme.GrabbitColors
 import com.grabbit.android.service.DownloadManager
 import kotlinx.coroutines.Dispatchers
@@ -134,8 +134,8 @@ fun JobCard(
 
     Card(
         shape = RoundedCornerShape(6.dp),
-        colors = CardDefaults.cardColors(containerColor = if (selected) GrabbitColors.AccentSoft else GrabbitColors.Surface),
-        border = BorderStroke(1.dp, if (selected) GrabbitColors.Accent else GrabbitColors.Border),
+        colors = CardDefaults.cardColors(containerColor = if (selected) GrabbitColors.AccentSoft else GrabbitColors.Glass),
+        border = BorderStroke(1.dp, if (selected) GrabbitColors.Accent else GrabbitColors.Edge),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -210,14 +210,14 @@ fun JobCard(
             }
 
             if (job.status == JobStatus.RUNNING || (job.status == JobStatus.PAUSED && job.progressPercent > 0f)) {
-                LinearProgressIndicator(
-                    progress = { (job.progressPercent / 100f).coerceIn(0f, 1f) },
+                GlowProgress(
+                    progress = job.progressPercent / 100f,
+                    fill = if (job.status == JobStatus.RUNNING) GrabbitColors.Accent else statusColor,
+                    track = GrabbitColors.Elevated,
+                    active = job.status == JobStatus.RUNNING,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 4.dp, end = 8.dp)
-                        .height(6.dp),
-                    color = if (job.status == JobStatus.RUNNING) GrabbitColors.Accent else statusColor,
-                    trackColor = GrabbitColors.Elevated
                 )
             }
         }
