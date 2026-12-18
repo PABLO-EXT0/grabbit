@@ -1,5 +1,6 @@
-# PyInstaller spec of the Windows build, dist/Grabbit/: Grabbit.exe (no console window) and
-# grabbit-host.exe (the browsers talk to it over stdin and stdout, so it is a console program).
+# PyInstaller spec of the Windows build, dist/Grabbit/: Grabbit.exe (no console window),
+# grabbit-host.exe (the browsers talk to it over stdin and stdout, so it is a console program) and
+# yt-dlp.exe (yt-dlp itself, for playlists and sites that need it).
 #   uv run --group package pyinstaller --noconfirm --clean packaging/windows.spec
 from pathlib import Path
 
@@ -8,6 +9,7 @@ analysis = Analysis(
     [str(root / "packaging" / "entry.py")],
     pathex=[str(root)],
     datas=[(str(root / "grabbit" / "app" / "icon.png"), "grabbit/app")],
+    hiddenimports=["yt_dlp"],  # the bundled yt-dlp, run as yt-dlp.exe
 )
 modules = PYZ(analysis.pure)
 
@@ -28,6 +30,7 @@ def program(name, console):
 COLLECT(
     program("Grabbit", False),
     program("grabbit-host", True),
+    program("yt-dlp", True),  # downloads and playlists; Grabbit finds it beside itself
     analysis.binaries,
     analysis.datas,
     name="Grabbit",

@@ -17,16 +17,33 @@ if getattr(sys, "frozen", False):
     else:
         os.environ["LD_LIBRARY_PATH"] = original
 
-args = sys.argv[1:]
-as_host = Path(sys.executable).stem.lower() == "grabbit-host"
-if not as_host and args[:1] == ["--native-host"]:
-    as_host, args = True, args[1:]
 
-if as_host:
-    from grabbit.host.host import main
+def target(stem: str, args: list[str]) -> tuple[str, list[str]]:
+    """What this program is for, and the arguments it gets: the host, yt-dlp or the app.
 
-    main(args)
-else:
-    from grabbit.app.__main__ import main
+    A copy named yt-dlp runs yt-dlp itself, so the packaged build has the program that lists and
+    downloads playlists beside it. Browsers can't pass an argument, so the host is named too.
+    """
+    if stem.lower() == "grabbit-host":
+        return "host", args
+    if stem.lower() == "yt-dlp":
+        return "ytdlp", args
+    if args[:1] == ["--native-host"]:
+        return "host", args[1:]
+    return "app", args
 
-    sys.exit(main())
+
+if __name__ == "__main__":
+    kind, args = target(Path(sys.executable).stem, sys.argv[1:])
+    if kind == "host":
+        from grabbit.host.host import main
+
+        main(args)
+    elif kind == "ytdlp":
+        from yt_dlp import main as ytdlp
+
+        ytdlp(args)
+    else:
+        from grabbit.app.__main__ import main
+
+        sys.exit(main())

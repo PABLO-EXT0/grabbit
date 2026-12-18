@@ -128,7 +128,9 @@ def find_tool(name: str) -> str | None:
     """A program on PATH, or one beside Grabbit or in %LOCALAPPDATA%\\Grabbit\\tools."""
     if found := shutil.which(name):
         return found
-    folders = [Path(sys.executable).parent] if getattr(sys, "frozen", False) else []
+    # beside this program: the app's own folder when packaged, else the environment's bin folder,
+    # where the yt-dlp dependency puts its program
+    folders = [Path(sys.executable).parent]
     if WINDOWS:
         folders.append(windows_root() / "tools")  # survives upgrades
     file = f"{name}.exe" if WINDOWS else name
