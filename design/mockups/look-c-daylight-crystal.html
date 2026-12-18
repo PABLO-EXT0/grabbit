@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Grabbit mockup: Look C: Daylight Crystal (light, frosted)</title>
+<style>
+/* Look C: Daylight Crystal. Light, warm paper background, white frosted panels, glints on hover, springy entrance. */
+:root { --bg:#FAF8F3; --text:#1A1B1E; --muted:#586069; --accent:#FFC847; --accent-hover:#FFD36B; --on-accent:#1A1405; --ok:#2F6B3A; --warn:#2F5578; --bad:#B03A2E; --edge:rgba(26,27,30,.10); }
+* { box-sizing:border-box; }
+body { margin:0; min-height:100vh; font:13px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--text);
+  background: linear-gradient(120deg,#FFF6DA 0%,#FAF8F3 35%,#EEF3FF 70%,#FAF8F3 100%); background-size: 240% 240%; animation: sweep 26s ease infinite; }
+@keyframes sweep { 0%,100% { background-position:0% 50%; } 50% { background-position:100% 50%; } }
+.app { display:grid; grid-template-columns:200px 1fr 260px; gap:16px; padding:16px; height:100vh; }
+.glass { position:relative; overflow:hidden; background: rgba(255,255,255,.62); backdrop-filter: blur(16px) saturate(160%); -webkit-backdrop-filter: blur(16px) saturate(160%); border:1px solid var(--edge); border-radius:12px; box-shadow: 0 12px 30px -16px rgba(60,50,20,.25), inset 0 1px 0 rgba(255,255,255,.9); }
+.glass::after { content:""; position:absolute; top:0; left:-60%; width:40%; height:100%; background: linear-gradient(100deg, transparent, rgba(255,255,255,.7), transparent); pointer-events:none; transition: left .9s cubic-bezier(.2,0,0,1); }
+.glass:hover::after { left:120%; }
+.glass-inner { background:rgba(255,255,255,.7); border:1px solid var(--edge); border-radius:8px; }
+.side, .popup { padding:16px; display:flex; flex-direction:column; gap:16px; }
+.brand { font-weight:600; font-size:15px; display:flex; gap:8px; align-items:center; }
+.logo { display:inline-grid; place-items:center; width:24px; height:24px; border-radius:6px; background:var(--accent); color:var(--on-accent); font-weight:700; box-shadow: 0 4px 12px -4px rgba(255,200,71,.9); }
+nav a { display:flex; justify-content:space-between; padding:8px 10px; border-radius:8px; color:var(--muted); cursor:pointer; transition: background .22s, color .22s; }
+nav a:hover { background:rgba(26,27,30,.05); color:var(--text); }
+nav a.on { background:var(--accent); color:var(--on-accent); font-weight:600; }
+nav b { font-weight:400; font:11px ui-monospace,"SF Mono",Menlo,monospace; }
+small { color:var(--muted); font-size:12px; display:block; }
+.speed { padding:12px; margin-top:auto; } .kpi { font-size:28px; font-weight:600; font-variant-numeric:tabular-nums; } .kpi span { font-size:13px; color:var(--muted); }
+.bar { height:6px; border-radius:999px; background:rgba(26,27,30,.08); overflow:hidden; position:relative; }
+.bar i { position:absolute; inset:0 auto 0 0; width:var(--w); border-radius:999px; background:var(--accent); transition: width .6s cubic-bezier(.2,0,0,1); }
+.bar i::after { content:""; position:absolute; inset:0; background: linear-gradient(90deg, transparent, rgba(255,255,255,.8), transparent); animation: glint 1.8s ease-in-out infinite; }
+@keyframes glint { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+.bar.done i { background:#86B885; } .bar.done i::after, .bar.paused i::after { display:none; } .bar.paused i { background:#8FA8C4; }
+.main { display:flex; flex-direction:column; gap:12px; min-width:0; }
+.top { display:flex; justify-content:space-between; align-items:center; padding:12px 16px; }
+h1 { font-size:18px; margin:0; font-weight:600; }
+.actions { display:flex; gap:8px; }
+button { font:inherit; border-radius:6px; padding:6px 12px; border:1px solid var(--edge); color:var(--text); background:#fff; cursor:pointer; transition: transform .18s cubic-bezier(.34,1.56,.64,1), box-shadow .22s; }
+button:hover { transform: translateY(-2px); box-shadow: 0 6px 14px -8px rgba(60,50,20,.4); } button:active { transform:scale(.94); }
+button.primary { background:var(--accent); color:var(--on-accent); border-color:transparent; font-weight:600; }
+.rows { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:10px; overflow:auto; }
+.row { display:grid; grid-template-columns:52px 1fr 220px 84px; gap:14px; align-items:center; padding:12px 14px; animation: pop .55s cubic-bezier(.34,1.4,.64,1) both; animation-delay:var(--d); }
+@keyframes pop { from { opacity:0; transform: scale(.94) translateY(6px); } to { opacity:1; transform:none; } }
+.kind { font:11px ui-monospace,"SF Mono",Menlo,monospace; text-align:center; padding:6px 0; border-radius:6px; background:var(--accent); color:var(--on-accent); }
+.meta strong { display:block; font-weight:600; } .prog small { margin-bottom:6px; }
+.chip { justify-self:end; font-size:11px; padding:3px 9px; border-radius:999px; border:1px solid var(--edge); background:#fff; }
+.chip.run { color:#8A5F00; } .chip.ok { color:var(--ok); } .chip.warn { color:var(--warn); }
+.status { margin:0; color:var(--muted); font-size:12px; }
+.popup { width:260px; } .pop-head { display:flex; justify-content:space-between; font-weight:600; }
+.pill { font-size:11px; background:var(--accent); color:var(--on-accent); border-radius:999px; padding:1px 8px; }
+.card { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:10px; animation: pop .6s cubic-bezier(.34,1.4,.64,1) both; } .card strong { display:block; }
+.card:nth-of-type(2) { animation-delay:.1s; } .card:nth-of-type(3) { animation-delay:.2s; }
+.protected { border-color:rgba(176,58,46,.35); } .protected strong { color:var(--bad); }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation:none !important; transition:none !important; } }
+</style>
+</head>
+<body>
+
+<!-- Shared markup used by all three glass mockups. Each look copies this body and changes only CSS. -->
+<div class="app">
+  <aside class="side glass">
+    <div class="brand"><span class="logo">&#8681;</span> Grabbit</div>
+    <nav>
+      <a class="on">All downloads <b>12</b></a>
+      <a>Active <b>3</b></a>
+      <a>Playlists <b>2</b></a>
+      <a>Finished <b>7</b></a>
+      <a>Failed <b>0</b></a>
+    </nav>
+    <div class="speed glass-inner">
+      <small>Live speed</small>
+      <div class="kpi">18.4 <span>MB/s</span></div>
+      <div class="bar"><i style="--w:72%"></i></div>
+    </div>
+  </aside>
+  <main class="main">
+    <header class="top glass">
+      <h1>Downloads</h1>
+      <div class="actions">
+        <button class="ghost">Paste link</button>
+        <button class="primary">+ Add</button>
+      </div>
+    </header>
+    <ul class="rows">
+      <li class="row glass" style="--d:0ms">
+        <span class="kind">MP4</span>
+        <div class="meta"><strong>Lecture 04: Graph search</strong><small>1080p · 412 MB · 2 of 8 segments</small></div>
+        <div class="prog"><div class="bar"><i style="--w:63%"></i></div><small>63% · 9.2 MB/s</small></div>
+        <span class="chip run">Running</span>
+      </li>
+      <li class="row glass" style="--d:60ms">
+        <span class="kind">HLS</span>
+        <div class="meta"><strong>Playlist: Jazz essentials (24 items)</strong><small>Queue 9 of 24 · 720p</small></div>
+        <div class="prog"><div class="bar"><i style="--w:38%"></i></div><small>38%</small></div>
+        <span class="chip run">Running</span>
+      </li>
+      <li class="row glass" style="--d:120ms">
+        <span class="kind">WEBM</span>
+        <div class="meta"><strong>Trailer (official)</strong><small>4K · 1.1 GB</small></div>
+        <div class="prog"><div class="bar done"><i style="--w:100%"></i></div><small>Done</small></div>
+        <span class="chip ok">Done</span>
+      </li>
+      <li class="row glass" style="--d:180ms">
+        <span class="kind">MP4</span>
+        <div class="meta"><strong>Interview part 2</strong><small>Paused · resumable</small></div>
+        <div class="prog"><div class="bar paused"><i style="--w:21%"></i></div><small>21%</small></div>
+        <span class="chip warn">Paused</span>
+      </li>
+    </ul>
+    <p class="status">3 active · 1 paused · 7 finished</p>
+  </main>
+  <aside class="popup glass">
+    <div class="pop-head"><strong>Media on this page</strong><span class="pill">2</span></div>
+    <div class="card glass-inner">
+      <div><strong>Keynote 2026</strong><small>MP4 · 1080p · 1.8 GB</small></div>
+      <button class="primary">Download</button>
+    </div>
+    <div class="card glass-inner">
+      <div><strong>Stream (HLS)</strong><small>720p · 6 qualities</small></div>
+      <button class="primary">Download</button>
+    </div>
+    <div class="card glass-inner protected">
+      <div><strong>Protected content</strong><small>DRM detected. Not supported.</small></div>
+    </div>
+  </aside>
+</div>
+</body>
+</html>

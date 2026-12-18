@@ -1,0 +1,68 @@
+<!-- Shared markup used by all three glass mockups. Each look copies this body and changes only CSS. -->
+<div class="app">
+  <aside class="side glass">
+    <div class="brand"><span class="logo">&#8681;</span> Grabbit</div>
+    <nav>
+      <a class="on">All downloads <b>12</b></a>
+      <a>Active <b>3</b></a>
+      <a>Playlists <b>2</b></a>
+      <a>Finished <b>7</b></a>
+      <a>Failed <b>0</b></a>
+    </nav>
+    <div class="speed glass-inner">
+      <small>Live speed</small>
+      <div class="kpi">18.4 <span>MB/s</span></div>
+      <div class="bar"><i style="--w:72%"></i></div>
+    </div>
+  </aside>
+  <main class="main">
+    <header class="top glass">
+      <h1>Downloads</h1>
+      <div class="actions">
+        <button class="ghost">Paste link</button>
+        <button class="primary">+ Add</button>
+      </div>
+    </header>
+    <ul class="rows">
+      <li class="row glass" style="--d:0ms">
+        <span class="kind">MP4</span>
+        <div class="meta"><strong>Lecture 04: Graph search</strong><small>1080p · 412 MB · 2 of 8 segments</small></div>
+        <div class="prog"><div class="bar"><i style="--w:63%"></i></div><small>63% · 9.2 MB/s</small></div>
+        <span class="chip run">Running</span>
+      </li>
+      <li class="row glass" style="--d:60ms">
+        <span class="kind">HLS</span>
+        <div class="meta"><strong>Playlist: Jazz essentials (24 items)</strong><small>Queue 9 of 24 · 720p</small></div>
+        <div class="prog"><div class="bar"><i style="--w:38%"></i></div><small>38%</small></div>
+        <span class="chip run">Running</span>
+      </li>
+      <li class="row glass" style="--d:120ms">
+        <span class="kind">WEBM</span>
+        <div class="meta"><strong>Trailer (official)</strong><small>4K · 1.1 GB</small></div>
+        <div class="prog"><div class="bar done"><i style="--w:100%"></i></div><small>Done</small></div>
+        <span class="chip ok">Done</span>
+      </li>
+      <li class="row glass" style="--d:180ms">
+        <span class="kind">MP4</span>
+        <div class="meta"><strong>Interview part 2</strong><small>Paused · resumable</small></div>
+        <div class="prog"><div class="bar paused"><i style="--w:21%"></i></div><small>21%</small></div>
+        <span class="chip warn">Paused</span>
+      </li>
+    </ul>
+    <p class="status">3 active · 1 paused · 7 finished</p>
+  </main>
+  <aside class="popup glass">
+    <div class="pop-head"><strong>Media on this page</strong><span class="pill">2</span></div>
+    <div class="card glass-inner">
+      <div><strong>Keynote 2026</strong><small>MP4 · 1080p · 1.8 GB</small></div>
+      <button class="primary">Download</button>
+    </div>
+    <div class="card glass-inner">
+      <div><strong>Stream (HLS)</strong><small>720p · 6 qualities</small></div>
+      <button class="primary">Download</button>
+    </div>
+    <div class="card glass-inner protected">
+      <div><strong>Protected content</strong><small>DRM detected. Not supported.</small></div>
+    </div>
+  </aside>
+</div>
