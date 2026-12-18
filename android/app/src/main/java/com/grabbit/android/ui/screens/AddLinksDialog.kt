@@ -41,7 +41,7 @@ fun AddLinksDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = GrabbitColors.Surface,
+        containerColor = GrabbitColors.Glass,
         title = { Text("Add links", color = GrabbitColors.Text) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

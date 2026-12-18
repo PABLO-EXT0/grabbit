@@ -92,7 +92,7 @@ fun PlaylistDialog(
         Surface(
             color = GrabbitColors.Bg,
             shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, GrabbitColors.Border),
+            border = BorderStroke(1.dp, GrabbitColors.Edge),
             modifier = Modifier
                 .fillMaxWidth(0.95f)
                 .fillMaxHeight(0.88f)
