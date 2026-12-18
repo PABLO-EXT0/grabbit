@@ -262,10 +262,19 @@ async def test_add_uses_the_browsers_file_name(server, service, tmp_path):
 
 async def test_a_page_goes_to_ytdlp_when_installed(server, service, monkeypatch):
     message = {"type": "add", "kind": "page", "url": "http://site.test/watch?v=1"}
-    monkeypatch.setattr("shutil.which", lambda name: None)
+
+    # yt-dlp is a dependency and is found beside the interpreter, so each lookup is patched here
+    def tool(found):
+        def find(name, *args):
+            return ("/usr/bin/yt-dlp" if found else None) if name == "yt-dlp" else None
+
+        for module in ("grabbit.app.ipc_server", "grabbit.core.api", "grabbit.core.streams.ytdlp"):
+            monkeypatch.setattr(f"{module}.find_tool", find)
+
+    tool(False)
     reply = await send(message)
     assert not reply["ok"] and "No downloadable stream" in reply["error"]
-    monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/yt-dlp")
+    tool(True)
     assert (await send(message))["ok"]
     job = service.manager.get(1)
     assert (job.kind, job.url, job.page_url) == ("ytdlp", message["url"], message["url"])
