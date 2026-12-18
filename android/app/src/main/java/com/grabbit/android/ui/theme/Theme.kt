@@ -31,6 +31,9 @@ data class GrabbitPalette(
     val success: Color,
     val danger: Color,
     val warning: Color,
+    val glass: Color,
+    val edge: Color,
+    val glow: Color,
     val dark: Boolean
 )
 
@@ -40,6 +43,7 @@ val DarkPalette = GrabbitPalette(
     accent = Color(0xFFFFC847), accentHover = Color(0xFFFFD36B), accentSoft = Color(0xFF3A2F14),
     onAccent = Color(0xFF111214), accentInk = Color(0xFFFFC847),
     success = Color(0xFF86B885), danger = Color(0xFFE87A6E), warning = Color(0xFF8FA8C4),
+    glass = Color(0xB81B1D21), edge = Color(0x1AFFFFFF), glow = Color(0x2EFFC847),
     dark = true
 )
 
@@ -49,6 +53,7 @@ val LightPalette = GrabbitPalette(
     accent = Color(0xFFFFC847), accentHover = Color(0xFFFFD36B), accentSoft = Color(0xFFFFF0C6),
     onAccent = Color(0xFF1A1405), accentInk = Color(0xFF8A5F00),
     success = Color(0xFF2F6B3A), danger = Color(0xFFB03A2E), warning = Color(0xFF2F5578),
+    glass = Color(0xC8FFFFFF), edge = Color(0x1A1A1B1E), glow = Color(0x38FFC847),
     dark = false
 )
 
@@ -71,6 +76,12 @@ object GrabbitColors {
     val Success: Color @Composable @ReadOnlyComposable get() = LocalGrabbitPalette.current.success
     val Danger: Color @Composable @ReadOnlyComposable get() = LocalGrabbitPalette.current.danger
     val Warning: Color @Composable @ReadOnlyComposable get() = LocalGrabbitPalette.current.warning
+    /** Translucent fill of glass panels (cards, header). */
+    val Glass: Color @Composable @ReadOnlyComposable get() = LocalGrabbitPalette.current.glass
+    /** Light rim of a glass panel. */
+    val Edge: Color @Composable @ReadOnlyComposable get() = LocalGrabbitPalette.current.edge
+    /** Soft gold light behind the window. */
+    val Glow: Color @Composable @ReadOnlyComposable get() = LocalGrabbitPalette.current.glow
 }
 
 private fun schemeFor(p: GrabbitPalette) = if (p.dark) {

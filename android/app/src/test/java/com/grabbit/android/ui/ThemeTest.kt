@@ -23,4 +23,11 @@ class ThemeTest {
         assertEquals(Color(0xFF8A5F00), LightPalette.accentInk)
         assertTrue(DarkPalette.dark && !LightPalette.dark)
     }
+
+    @Test
+    fun glassAndGlowFollowTheDesktopLook() {
+        assertEquals(Color(0xB81B1D21), DarkPalette.glass)
+        assertEquals(Color(0x2EFFC847), DarkPalette.glow)
+        assertEquals(Color(0xC8FFFFFF), LightPalette.glass)
+    }
 }
