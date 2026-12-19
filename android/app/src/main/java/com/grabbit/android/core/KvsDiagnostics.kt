@@ -11,6 +11,7 @@ import org.json.JSONObject
 class KvsDiagnostics {
     private var pageState: String? = null
     private var lastTap: String? = null
+    private var kvsPage = false
     private var jsError: String? = null
 
     private companion object {
@@ -47,14 +48,19 @@ class KvsDiagnostics {
         val cleaned = clean(obj) as? JSONObject ?: return
         synchronized(this) {
             pageState = cleaned.toString()
+            kvsPage = cleaned.optString("pills").contains("video") || ((cleaned.optJSONObject("openPlayer")?.optInt("count") ?: 0) > 0)
             cleaned.optString("error").takeIf { it.isNotEmpty() }?.let { jsError = it }
         }
     }
+
+    /** kvs_page.js reported a KVS/OpenPlayer video page. */
+    fun isKvsPage(): Boolean = synchronized(this) { kvsPage }
 
     fun recordTap(step: Char, why: String) = synchronized(this) { lastTap = "$step: ${redact(why)}" }
 
     fun reset() = synchronized(this) {
         pageState = null
+        kvsPage = false
         lastTap = null
         jsError = null
     }

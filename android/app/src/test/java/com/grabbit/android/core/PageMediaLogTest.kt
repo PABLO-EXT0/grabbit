@@ -38,17 +38,17 @@ class PageMediaLogTest {
     }
 
     @Test
-    fun boundsThePagesAndFallsBackToTheSameHost() {
+    fun boundsThePagesAndNeverBorrowsFromOtherPages() {
         var now = 1_000L
         val log = PageMediaLog(maxPages = 3, clock = { now })
         for (i in 1..5) log.record("https://s.test/p$i/", "https://c.test/$i.mp4", now + i)
         assertEquals(0, log.count("https://s.test/p1/"))
         assertEquals(1, log.count("https://s.test/p5/"))
-        // new page without its own requests: recent ones of the same host
+        // a page without its own requests gets none, not those of other pages of the same host
         now += 10
-        assertEquals(3, log.forTap("https://s.test/new/").size)
-        assertTrue(log.forTap("https://other.test/").isEmpty())
-        now += 500_000
         assertTrue(log.forTap("https://s.test/new/").isEmpty())
+        assertTrue(log.forTap("https://other.test/").isEmpty())
+        // #fragment is the same page
+        assertEquals(1, log.forTap("https://s.test/p5/#top").size)
     }
 }

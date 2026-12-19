@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addItem, classify, fileName, formatSize, groupSegment, pickItem } from "../detect.js";
+import { addItem, classify, fileName, formatSize, groupSegment, mainCandidates, pickItem } from "../detect.js";
 
 const response = (url, headers = {}, extra = {}) => ({
   url,
@@ -178,4 +178,12 @@ test("pickItem: ad media never wins, a same-site video file beats another site's
   assert.equal(pickItem([ad, cdn, own], undefined, "https://pb.test/de/playlists/1/x/?video=y"), own);
   assert.equal(pickItem([ad, cdn], undefined, "https://pb.test/de/playlists/1/x/"), cdn);
   assert.equal(pickItem([ad, own], undefined), own);
+});
+
+test("mainCandidates: a same-site mp4 doesn't hide an HLS stream", () => {
+  const hls = { url: "https://cdn.other.test/v/index.m3u8", kind: "hls" };
+  const mp4 = { url: "https://pb.test/clip.mp4", kind: "video" };
+  assert.deepEqual(mainCandidates([hls, mp4], "https://pb.test/watch/1"), [hls, mp4]);
+  const own = { url: "https://pb.test/get_video/1/a/b/c_720p.mp4/?t=1", kind: "video" };
+  assert.deepEqual(mainCandidates([hls, mp4, own], "https://pb.test/watch/1"), [mp4, own]);
 });

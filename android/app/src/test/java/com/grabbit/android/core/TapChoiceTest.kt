@@ -8,6 +8,7 @@ import org.junit.Test
 
 class TapChoiceTest {
     private val page = "https://pimpbunny.com/playlists/60376/ruth-lee65/?video=ruth"
+    private val generic = "https://example.com/watch/42"
     private val full = "https://st1.example.com/get_file/7/abc/12000/12345/12345_720p.mp4/?t=1"
     private val preview = "https://st1.example.com/get_file/7/abc/12000/12345/12345_preview.mp4/"
 
@@ -59,6 +60,17 @@ class TapChoiceTest {
         val a = "https://c.example.com/a.mp4"
         val b = "https://c.example.com/b.mp4"
         assertEquals(a, BrowserCompat.chooseRecorded(listOf(a, b)))
+    }
+
+    @Test
+    fun genericSiteKeepsEarlierBehaviour() {
+        // src is direct only with a media extension; recorded requests are not used
+        assertEquals(BrowserCompat.VideoTapPlan.Direct("https://cdn.example.com/v.mp4"), BrowserCompat.decideTap("https://cdn.example.com/v.mp4", generic).plan)
+        assertTrue(BrowserCompat.decideTap("https://cdn.example.com/stream?id=4", generic).plan is BrowserCompat.VideoTapPlan.Page)
+        assertTrue(BrowserCompat.decideTap(null, generic, recorded = listOf(full)).plan is BrowserCompat.VideoTapPlan.Page)
+        // the reported KVS/OpenPlayer page turns the new steps on
+        assertEquals('c', BrowserCompat.decideTap(null, generic, recorded = listOf(full), kvsPage = true).step)
+        assertEquals('b', BrowserCompat.decideTap("https://cdn.example.com/stream?id=4", generic, kvsPage = true).step)
     }
 
     @Test

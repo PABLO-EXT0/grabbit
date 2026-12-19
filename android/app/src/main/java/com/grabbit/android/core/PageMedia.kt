@@ -35,21 +35,8 @@ class PageMediaLog(
         pageUrl?.let { pages[key(it)]?.toList() }.orEmpty()
     }
 
-    /**
-     * Requests for [pageUrl]; when the page itself has none (the site swapped the video without a new page
-     * load), recent ones from other pages of the same host. Newest first.
-     */
-    fun forTap(pageUrl: String?, sameHostWindowMs: Long = 120_000L): List<Entry> {
-        val own = forPage(pageUrl)
-        if (own.isNotEmpty()) return own
-        val host = BrowserCompat.hostOf(pageUrl) ?: return emptyList()
-        val now = clock()
-        return synchronized(pages) {
-            pages.values.flatten()
-                .filter { BrowserCompat.hostOf(it.pageUrl) == host && now - it.atMs in 0L..sameHostWindowMs }
-                .sortedByDescending { it.atMs }
-        }
-    }
+    /** Requests recorded for exactly this page (URLs differing only by #fragment are the same page). */
+    fun forTap(pageUrl: String?): List<Entry> = forPage(pageUrl)
 
     fun count(pageUrl: String?): Int = forPage(pageUrl).size
 

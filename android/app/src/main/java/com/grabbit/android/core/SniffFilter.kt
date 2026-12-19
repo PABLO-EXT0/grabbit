@@ -60,17 +60,18 @@ object SniffFilter {
         return labels.takeLast(if (three) 3 else 2).joinToString(".")
     }
 
+    private fun isPlayerDelivery(url: String): Boolean = "/get_video/" in "/" + pathOf(url) || "/get_file/" in "/" + pathOf(url)
+
     /**
      * The page's own video: ad-network media is dropped; with a [pageUrl], a same-site /get_video/, /get_file/ or
-     * .mp4 file wins over anything from another site. With no such file nothing else is dropped.
+     * .mp4 file wins over anything from another site, but only when at least one of those is a /get_video/ or
+     * /get_file/ (player delivery). Otherwise nothing else is dropped.
      */
     fun mainCandidates(urls: List<String>, pageUrl: String?): List<String> {
         val clean = urls.filterNot { isAdHost(it) }
         if (pageUrl.isNullOrBlank()) return clean
         val site = siteOf(pageUrl)
-        val same = clean.filter {
-            siteOf(it) == site && ("/get_video/" in "/" + pathOf(it) || "/get_file/" in "/" + pathOf(it) || extOf(it) == "mp4")
-        }
-        return same.ifEmpty { clean }
+        val same = clean.filter { siteOf(it) == site && (isPlayerDelivery(it) || extOf(it) == "mp4") }
+        return if (same.any { isPlayerDelivery(it) }) same else clean
     }
 }

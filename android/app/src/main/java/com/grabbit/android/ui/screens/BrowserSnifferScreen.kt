@@ -685,7 +685,7 @@ fun BrowserSnifferScreen(
                             }) { src, permalink, candidates, label ->
                                 val url = webView.url
                                 val recorded = pageMedia.forTap(url).map { it.url }
-                                val decision = BrowserCompat.decideTap(src, url, permalink, candidates, recorded)
+                                val decision = BrowserCompat.decideTap(src, url, permalink, candidates, recorded, kvsDiag.isKvsPage())
                                 val plan = decision.plan
                                 kvsDiag.recordTap(decision.step, decision.why)
                                 diagnostics.log("videobtn", "decision ${decision.step} ${decision.why}")

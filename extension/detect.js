@@ -193,7 +193,7 @@ function siteOf(url) {
 
 /**
  * Drops ad-network media; with a page address, a same-site video file (/get_video/, /get_file/ or .mp4) wins
- * over anything from another site. Without one of those, nothing else is dropped.
+ * over anything from another site, but only when one of them is a /get_video/ or /get_file/ link. Otherwise nothing else is dropped.
  */
 export function mainCandidates(items, pageUrl) {
   const clean = items.filter((i) => {
@@ -206,7 +206,7 @@ export function mainCandidates(items, pageUrl) {
   if (!pageUrl) return clean;
   const site = siteOf(pageUrl);
   const same = clean.filter((i) => siteOf(i.url) === site && /\/get_(?:video|file)\/|\.mp4\/?(?:[?#]|$)/i.test(i.url));
-  return same.length ? same : clean;
+  return same.some((i) => /\/get_(?:video|file)\//i.test(i.url)) ? same : clean;
 }
 
 /** The item a button on a <video> with source `src` stands for. */

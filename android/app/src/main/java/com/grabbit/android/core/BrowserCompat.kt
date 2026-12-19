@@ -68,15 +68,18 @@ object BrowserCompat {
         pageUrl: String?,
         permalink: String? = null,
         candidates: List<String> = emptyList(),
-        recorded: List<String> = emptyList()
-    ): VideoTapPlan = decideTap(src, pageUrl, permalink, candidates, recorded).plan
+        recorded: List<String> = emptyList(),
+        kvsPage: Boolean = false
+    ): VideoTapPlan = decideTap(src, pageUrl, permalink, candidates, recorded, kvsPage).plan
 
     /**
      * Like the desktop extension, download what the browser actually plays, whether or not the player is
      * recognised: (b) the tapped video's own http(s) src, (c) the best media request the page made (a preview
      * never beats a full video), (d) hand the page to the resolver. Step (a), flashvars read in the page,
      * runs in JS before this is called. Facebook keeps its page-based logic. A card for another KVS video
-     * (permalink) skips b and c: those belong to the player of the current page.
+     * (permalink) skips b and c: those belong to the player of the current page. Steps b and c apply only on
+     * KVS/OpenPlayer pages ([kvsPage] = kvs_page.js reported one, or the page URL is KVS-shaped); any other
+     * site keeps the earlier behaviour (a src is downloaded directly only with a media extension).
      * [recorded] is newest first.
      */
     fun decideTap(
@@ -84,7 +87,8 @@ object BrowserCompat {
         pageUrl: String?,
         permalink: String? = null,
         candidates: List<String> = emptyList(),
-        recorded: List<String> = emptyList()
+        recorded: List<String> = emptyList(),
+        kvsPage: Boolean = false
     ): TapDecision {
         if (pageUrl == null || !NavigationPolicy.isWebUrl(pageUrl)) {
             return TapDecision('d', VideoTapPlan.Reject("no web page loaded"), "no web page loaded")
@@ -92,7 +96,14 @@ object BrowserCompat {
         val pageHost = hostOf(pageUrl)
         val cleaned = VideoBridge.cleanSrc(src)
         val facebook = isFacebookFamilyHost(pageHost) || isFacebookFamilyHost(hostOf(cleaned))
-        if (!facebook) {
+        val kvsMode = kvsPage || isKvsVideoPage(pageUrl)
+        if (!facebook && !kvsMode) {
+            val kvs = listOfNotNull(permalink, pageUrl).firstOrNull { isKvsVideoPage(it) }
+            if (kvs != null) return TapDecision('d', VideoTapPlan.Page(kvs, "kvs video page download"), "kvs video page download")
+            val direct = VideoBridge.directMediaUrl(src)
+            if (direct != null) return TapDecision('b', VideoTapPlan.Direct(direct), "video src ${BrowserDiagnostics.hostPath(direct)}")
+        }
+        if (!facebook && kvsMode) {
             val otherCard = permalink?.takeIf { isKvsVideoPage(it) && it.substringBefore('#') != pageUrl.substringBefore('#') }
             if (otherCard == null) {
                 if (cleaned != null && NavigationPolicy.isWebUrl(cleaned) && !SniffFilter.isTeaser(cleaned) && !SniffFilter.isPiece(cleaned) && !SniffFilter.isAdHost(cleaned)) {
