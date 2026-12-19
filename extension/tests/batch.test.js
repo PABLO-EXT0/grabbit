@@ -263,3 +263,16 @@ test("sendAll gives an old app a gap after each video", async () => {
   assert.equal(out.legacy, true);
   assert.deepEqual(gaps, [7, 7]);
 });
+
+test("sendAll waits the gap before retrying a failed resolve", async () => {
+  const sleeps = [];
+  let tries = 0;
+  const out = await K.sendAll(links(1), {
+    resolve: async () => (++tries === 1 ? null : { url: "https://m.test/1" }),
+    send: async () => ({ ok: true, id: 1 }),
+    sleep: async (ms) => void sleeps.push(ms),
+    gapMs: 1234,
+  });
+  assert.equal(out.sent, 1);
+  assert.deepEqual(sleeps, [1234]);
+});

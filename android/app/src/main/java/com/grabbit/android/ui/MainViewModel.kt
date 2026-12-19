@@ -484,7 +484,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         // Permalink-only: the in-browser job opens the video page itself and resolves the link then.
                         if (c.permalink) return@map BatchItem(
                             url = c.url, title = c.title, kind = JobKind.WEBVIEW, pageUrl = c.referer,
-                            maxHeight = null
+                            maxHeight = settings.value.maxHeight?.takeIf { it > 0 }
                         )
                         val headers = KvsPage.headers(c, userAgent, browserCookies(c.url))
                         BatchItem(

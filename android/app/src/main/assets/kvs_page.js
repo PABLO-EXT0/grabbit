@@ -288,7 +288,11 @@
     var item = itemFromHtml(html, pageHref, '');
     if (!item) item = mediaFromHtml(html, pageHref, '');
     var pick = item && pickFresh(item.variants, o.maxHeight);
-    if (!pick) throw new Error('no video found on the page');
+    if (!pick) {
+      var rr = null;
+      try { rr = K.resolve(html, pageHref); } catch (e) { /* ignore */ }
+      throw new Error(rr && rr.onlyPreview ? 'only a preview clip found' : 'no video found on the page');
+    }
     var u = new URL(pick.url, pageHref);
     if (!/^https?:$/.test(u.protocol) || u.origin !== base.origin) throw new Error('media is not same-origin');
     res.stage = 'media';

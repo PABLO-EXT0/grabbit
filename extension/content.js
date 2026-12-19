@@ -175,6 +175,7 @@
       const page = await get(link.url);
       const info = K.resolve(page, link.url);
       const best = info.variants[0];
+      if (!best && info.onlyPreview) throw new Error(K.PREVIEW_MESSAGE);
       if (!best) return null;
       const title = (info.via === "flashvars" && info.title) || link.title || info.title;
       const item = await withStorageLink({ url: best.url, pageUrl: link.url, title, filename: K.fileName(title) });
@@ -313,7 +314,10 @@
       try {
         let kvs = kvsVideo();
         if (kvs) kvs = await withStorageLink({ ...kvs, pageUrl: location.href });
-        reply = await chrome.runtime.sendMessage({ type: "downloadVideo", src: video.currentSrc, kvs });
+        const K = globalThis.GrabbitKVS;
+        if (!kvs && K?.isPreviewUrl(video.currentSrc)) {
+          reply = { ok: false, error: K.PREVIEW_MESSAGE };
+        } else reply = await chrome.runtime.sendMessage({ type: "downloadVideo", src: video.currentSrc, kvs });
       } catch {
         // the extension was reloaded or removed under this page
         reply = { ok: false, error: "Reload the page and try again." };

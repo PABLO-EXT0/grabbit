@@ -143,6 +143,7 @@ class Manager:
         categorize: bool = False,
         title: str | None = None,
         apply_rules: bool = True,
+        dedupe: bool = False,
     ) -> int:
         """Queue a download into `dest` (a directory or a file name) and return its id.
 
@@ -208,6 +209,7 @@ class Manager:
             categorize,
             title,
             rule.profile if rule else None,
+            dedupe,
         )
         self._queue.emit(job_id)
         return job_id

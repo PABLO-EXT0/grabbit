@@ -175,6 +175,7 @@ def _add(service: AppService, message: dict) -> int:
         safe_name(_text(message, "filename")) or _file_name(_text(message, "title"), url, stream),
         kind="stream" if stream else "file",
         page_url=_text(message, "page_url") or None,
+        dedupe=message.get("dedupe") is True,
     )
 
 

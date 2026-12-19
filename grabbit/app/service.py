@@ -152,6 +152,7 @@ class AppService:
         max_height: int | None = None,
         categorize: bool | None = None,
         title: str | None = None,
+        dedupe: bool = False,
     ) -> int:
         """Queue a download and return its id. Raises ValueError for bad input.
 
@@ -171,6 +172,7 @@ class AppService:
             max_height=max_height,
             categorize=self.settings.categorize if categorize is None else categorize,
             title=title,
+            dedupe=dedupe,
         )
 
     def add_entry(

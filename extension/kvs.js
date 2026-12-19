@@ -117,8 +117,20 @@
     return u ? +u[1] : 0;
   }
 
+  /** A preview, trailer, thumbnail or sprite clip, judged by the file name (e.g. 205555_preview.mp4). Never the full video. */
+  const PREVIEW = /(^|[-_.\/])(previews?|trailers?|thumbs?|thumbnails?|sprites?)([-_.\/]|$)/i;
+  function isPreviewUrl(url) {
+    try {
+      return PREVIEW.test(decodeURIComponent(new URL(url, "https://x.invalid/").pathname));
+    } catch {
+      return PREVIEW.test(String(url).split("?")[0]);
+    }
+  }
+  /** The full videos of a list: previews are dropped unless `withPreview`. */
+  const fullOnly = (list, withPreview = false) => (withPreview ? list : list.filter((v) => !isPreviewUrl(v.url)));
+
   /** Every quality the page offers, best first: [{height, url, label}]. */
-  function variants(flashvars, baseUrl = "") {
+  function variants(flashvars, baseUrl = "", withPreview = false) {
     if (!flashvars) return [];
     const found = [];
     for (const key of Object.keys(flashvars)) {
@@ -134,7 +146,7 @@
       const label = flashvars[`${key}_text`] ?? "";
       found.push({ height: heightOf(label, url), url, label });
     }
-    return found.map((v, i) => ({ v, i })).sort((a, b) => b.v.height - a.v.height || a.i - b.i).map((x) => x.v);
+    return fullOnly(found, withPreview).map((v, i) => ({ v, i })).sort((a, b) => b.v.height - a.v.height || a.i - b.i).map((x) => x.v);
   }
 
 
@@ -254,7 +266,7 @@
    * The qualities an OpenPlayer (Astro) page offers, best first: [{height, url, label}]. From props.sources,
    * else props.initialSource. Never the ad (vast) link.
    */
-  function openPlayerSources(html, baseUrl = "") {
+  function openPlayerSources(html, baseUrl = "", withPreview = false) {
     const found = [];
     for (const props of openPlayerProps(html)) {
       const add = (src, label = "") => {
@@ -272,18 +284,18 @@
         else if (s && typeof s === "object") add(s.src ?? s.url, s.name ?? "");
       }
     }
-    return byHeight(preferSameSite(dedupe(found), baseUrl));
+    return byHeight(preferSameSite(fullOnly(dedupe(found), withPreview), baseUrl));
   }
 
   /** The page's live <video id=videoplayer> or <source> files: [{height, url, label}]. */
-  function videoTagSources(html, baseUrl = "") {
+  function videoTagSources(html, baseUrl = "", withPreview = false) {
     const tags = [...String(html).matchAll(/<(video|source)\b([^>]*)>/gi)].map((m) => attrs(m[2]));
     const found = [];
     for (const a of tags.sort((x, y) => (y.id === "videoplayer") - (x.id === "videoplayer"))) {
       const url = httpUrl(a.src ?? "", baseUrl);
       if (url && (!baseUrl || isMainMedia(url, baseUrl))) found.push({ height: heightOf(a.title ?? a.label ?? a.size, url), url, label: a.title ?? a.label ?? "" });
     }
-    return byHeight(dedupe(found));
+    return byHeight(fullOnly(dedupe(found), withPreview));
   }
 
   function pageTitle(html) {
@@ -307,7 +319,10 @@
       return { variants: op, title: title || pageTitle(html), via: "openplayer" };
     }
     const tag = videoTagSources(html, baseUrl);
-    return { variants: tag, title: pageTitle(html), via: tag.length ? "videotag" : "" };
+    if (tag.length) return { variants: tag, title: pageTitle(html), via: "videotag" };
+    // nothing but a preview clip: say so instead of offering it
+    const onlyPreview = variants(flash, baseUrl, true).length + openPlayerSources(html, baseUrl, true).length + videoTagSources(html, baseUrl, true).length > 0;
+    return { variants: [], title: pageTitle(html), via: "", onlyPreview };
   }
 
   /** Does the page carry a playable main video (flashvars, OpenPlayer props or a <video> file)? */
@@ -689,6 +704,7 @@
       }
       let done = false;
       for (let attempt = 0; attempt < 2 && !done; attempt++) {
+        if (attempt) await o.sleep(gapMs); // a failed resolve/send: give the site a moment before the retry
         o.progress?.({ index: i + 1, total: links.length, title: link.title ?? "", state: attempt ? "retrying" : "resolving" });
         let item = null;
         try {
@@ -724,6 +740,8 @@
     openPlayerSources,
     videoTagSources,
     resolve,
+    isPreviewUrl,
+    PREVIEW_MESSAGE: "Only a preview clip found (no full video on this page).",
     hasPlayer,
     isMainMedia,
     redirectTarget,

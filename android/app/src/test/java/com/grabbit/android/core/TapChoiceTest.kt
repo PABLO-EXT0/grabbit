@@ -46,6 +46,14 @@ class TapChoiceTest {
     }
 
     @Test
+    fun getVideoPreviewIsIgnoredForTheFullSource() {
+        val pv = "https://pimpbunny.com/get_video/12/0123456789abcdef/205000/205555/205555_preview.mp4/"
+        val fv = "https://st43.pimpbunny.com/get_video/12/0123456789abcdef/205000/205555/205555_1080p.mp4/"
+        assertEquals(fv, BrowserCompat.chooseRecorded(listOf(pv, fv), pv, page))
+        assertNull(BrowserCompat.chooseRecorded(listOf(pv), null, page))
+    }
+
+    @Test
     fun recordedChoiceOrdering() {
         val low = "https://c.example.com/get_file/1/a/1_480p.mp4/"
         val high = "https://c.example.com/get_file/1/a/1_1080p.mp4/"

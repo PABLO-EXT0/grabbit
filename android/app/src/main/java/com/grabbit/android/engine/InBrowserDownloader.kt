@@ -244,7 +244,9 @@ object InBrowserDownloader {
                     val wait = InBrowser.RATE_BACKOFF_MS[rateTries++]
                     DirectDiagnostics.recordInBrowser(job.id, "rate-limited", null, 0, 0, 0, "try $rateTries, waiting ${wait / 1000} s")
                     dao.updateStatus(job.id, JobStatus.RUNNING, InBrowser.RATE_LIMIT_TEXT)
-                    delay(wait)
+                    // Sleep without holding the single-job lock, so other in-browser jobs proceed meanwhile.
+                    one.unlock()
+                    try { delay(wait) } finally { kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { one.lock() } }
                     dao.updateStatus(job.id, JobStatus.RUNNING, null)
                     resolvers.remove(job.id, resolver)
                     resolver = InBrowser.Resolver(job.id, nonce, pageUrl, handle::topUrl)

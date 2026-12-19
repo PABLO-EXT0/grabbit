@@ -357,3 +357,39 @@ def test_finished_log_keys_and_migration(tmp_path):
     db.mark_finished("https://s.test/videos/x/")
     db.close()
     assert Database(old).is_finished("https://s.test/videos/x")
+
+
+def test_page_key_keeps_the_query_without_video_param():
+    from grabbit.core.db import page_key
+
+    assert page_key("https://s.test/watch?id=7") != page_key("https://s.test/watch?id=8")
+    assert page_key("https://s.test/watch/?id=7#x") == "s.test/watch?id=7"
+
+
+def test_finished_log_backfills_done_jobs_once(tmp_path):
+    import sqlite3
+
+    from grabbit.core.db import Database
+
+    old = tmp_path / "old2.db"
+    con = sqlite3.connect(old)
+    con.execute(
+        "CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL,"
+        " headers TEXT NOT NULL DEFAULT '{}', dest TEXT NOT NULL, segments INTEGER NOT NULL,"
+        " status TEXT NOT NULL DEFAULT 'queued', path TEXT, size INTEGER,"
+        " downloaded INTEGER NOT NULL DEFAULT 0, etag TEXT, last_modified TEXT, error TEXT,"
+        " created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, page_url TEXT)"
+    )
+    con.execute(
+        "INSERT INTO jobs (url, dest, segments, status, page_url) VALUES ('http://x/a','d',1,'done','https://s.test/videos/a/')"
+    )
+    con.execute(
+        "INSERT INTO jobs (url, dest, segments, status, page_url) VALUES ('http://x/b','d',1,'queued','https://s.test/videos/b/')"
+    )
+    con.commit()
+    con.close()
+    db = Database(old)
+    assert db.is_finished("https://s.test/videos/a")
+    assert not db.is_finished("https://s.test/videos/b")
+    db.close()
+    Database(old).close()  # reopening is harmless
