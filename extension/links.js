@@ -7,13 +7,16 @@
  *   deliver(id, item) -> {ok, error?}               (sends the link to the app)
  *   sleep(ms), onIdle() -> called when the loop ends.
  */
-export function createLinkLoop({ ask, resolve, deliver, sleep, onIdle, pollMs = 3000, maxErrors = 5 }) {
+export function createLinkLoop({ ask, resolve, deliver, sleep, onIdle, pollMs = 3000, maxErrors = 5, jobMs = 45000 }) {
   const inflight = new Set();
   let running = false;
 
   async function work(job) {
     try {
-      const item = await resolve(job);
+      // a tab closed in the middle of a request may never answer: do not wait for it forever
+      let timer;
+      const late = new Promise((_, no) => (timer = setTimeout(() => no(new Error("The browser took too long.")), jobMs)));
+      const item = await Promise.race([resolve(job), late]).finally(() => clearTimeout(timer));
       if (!item?.url) throw new Error("No video link found on the page.");
       const reply = await deliver(job.id, item);
       if (!reply?.ok) throw new Error(reply?.error || "The app did not take the link.");

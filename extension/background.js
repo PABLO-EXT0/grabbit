@@ -273,6 +273,12 @@ async function redirectOf(tabId, url, pageUrl) {
 const lock = createLock();
 const acquireLock = lock.acquire;
 const releaseLock = lock.release;
+const lockOwners = new Map(); // token -> tab that holds it
+chrome.tabs.onRemoved.addListener((tabId) => {
+  for (const [token, owner] of lockOwners) {
+    if (owner === tabId) (lockOwners.delete(token), releaseLock(token));
+  }
+});
 
 // --- page-link jobs: the app waits for a file link per video; the browser finds it on demand
 
@@ -290,6 +296,24 @@ async function ownTabs() {
   return (await chrome.storage.session.get("linkTabs")).linkTabs ?? {};
 }
 
+const opening = new Map(); // origin -> Promise<tabId>
+function backgroundTab(origin, fresh) {
+  if (fresh) opening.delete(origin);
+  if (!opening.has(origin)) {
+    opening.set(
+      origin,
+      (async () => {
+        const tab = await chrome.tabs.create({ url: `${origin}/`, active: false });
+        const own = await ownTabs();
+        await chrome.storage.session.set({ linkTabs: { ...own, [tab.id]: origin } });
+        await waitComplete(tab.id);
+        return tab.id;
+      })(),
+    );
+  }
+  return opening.get(origin);
+}
+
 async function waitComplete(tabId, ms = 30000) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
@@ -305,8 +329,21 @@ async function waitComplete(tabId, ms = 30000) {
 async function askTab(tabId, job, tries = 5) {
   for (let i = 0; i < tries; i++) {
     try {
-      const reply = await chrome.tabs.sendMessage(tabId, { type: "kvsResolveLink", url: job.page_url, title: job.title });
-      if (reply) return reply;
+      // a tab closed in the middle of the request never answers: stop waiting when it goes
+      let gone;
+      const closed = new Promise((resolve) => {
+        gone = (id) => id === tabId && resolve(null);
+        chrome.tabs.onRemoved.addListener(gone);
+      });
+      const asking = chrome.tabs.sendMessage(tabId, { type: "kvsResolveLink", url: job.page_url, title: job.title });
+      try {
+        const reply = await Promise.race([asking, closed]);
+        if (reply) return reply;
+        if (!(await chrome.tabs.get(tabId).catch(() => null))) return null;
+      } finally {
+        chrome.tabs.onRemoved.removeListener(gone);
+        asking.catch(() => {});
+      }
     } catch {}
     await sleep(1000);
   }
@@ -330,13 +367,10 @@ async function resolveJob(job) {
       break;
     }
   }
-  if (!reply) {
-    const tab = await chrome.tabs.create({ url: `${origin}/`, active: false });
-    const own = await ownTabs();
-    await chrome.storage.session.set({ linkTabs: { ...own, [tab.id]: origin } });
-    await waitComplete(tab.id);
-    tabId = tab.id;
-    reply = await askTab(tab.id, job);
+  for (let attempt = 0; !reply && attempt < 2; attempt++) {
+    // one inactive tab per site, shared by every job waiting at once
+    tabId = await backgroundTab(origin, attempt > 0);
+    reply = await askTab(tabId, job);
   }
   if (!reply) throw new Error("The site's page could not be read in the browser.");
   if (reply.error) throw new Error(reply.error);
@@ -351,6 +385,7 @@ async function resolveJob(job) {
 
 async function closeOwnTabs() {
   const own = await ownTabs();
+  opening.clear();
   await chrome.storage.session.remove("linkTabs");
   for (const id of Object.keys(own)) chrome.tabs.remove(Number(id)).catch(() => {});
 }
@@ -440,8 +475,17 @@ async function handle(message, sender) {
     } catch {}
     return { ok: true, url: same ? await redirectOf(tabId, message.url, sender.tab.url) : "" };
   }
-  if (message.type === "kvsLock" && !ours && sender.tab) return { ok: true, token: await acquireLock() };
-  if (message.type === "kvsUnlock" && !ours && sender.tab) return (releaseLock(message.token), { ok: true });
+  if (message.type === "kvsLock" && !ours && sender.tab) {
+    const token = await acquireLock();
+    // a tab that was closed while it waited must not hold everyone else up
+    if (!(await chrome.tabs.get(sender.tab.id).catch(() => null))) return (releaseLock(token), { ok: false });
+    lockOwners.set(token, sender.tab.id);
+    return { ok: true, token };
+  }
+  if (message.type === "kvsUnlock" && !ours && sender.tab) {
+    lockOwners.delete(message.token);
+    return (releaseLock(message.token), { ok: true });
+  }
   if (message.type === "kvsStatus" && !ours && sender.tab) return jobStatus(message.id);
   if (message.type === "kvsVideo" && !ours && sender.tab) return sendKvs(tabId, message.item ?? {});
   const items = await getItems(tabId);
