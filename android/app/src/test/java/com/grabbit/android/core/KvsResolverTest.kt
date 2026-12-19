@@ -1,6 +1,8 @@
 package com.grabbit.android.core
 
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -143,6 +145,119 @@ class KvsResolverTest {
                 KvsResolver.resolve(url, null, null, client); error("expected no video")
             } catch (e: KvsResolver.NoVideoException) {
                 assertNull(null)
+            }
+        }
+    }
+
+    // ---- real pages (kvs-demo.com fixtures, pimpbunny challenge) ----------------------------------------
+
+    private fun fixture(name: String): String =
+        javaClass.classLoader!!.getResourceAsStream("kvs/$name")!!.bufferedReader().use { it.readText() }
+
+    private val demoPlaylist = "https://www.kvs-demo.com/playlists/78/pop/"
+
+    @Test fun realVideoPageHasThreeQualities() {
+        val html = fixture("real_video.html")
+        assertTrue(KvsResolver.isVideoPage(html))
+        val vars = KvsResolver.parseFlashvars(html)
+        assertEquals("Easy", vars["video_title"])
+        val variants = KvsResolver.variants(vars, "https://www.kvs-demo.com/video/2188/easy/")
+        assertEquals(listOf(1080, 720, 480), variants.map { it.height })
+        assertTrue(variants.all { it.url.startsWith("https://") && "/get_file/" in it.url })
+        assertEquals(720, KvsResolver.pick(variants, 720)?.height)
+    }
+
+    @Test fun flashvarsFallbacks() {
+        val renamed = "<script>var abc = { video_url: 'https://x.test/get_file/1/a/1/2/2_360p.mp4/' };</script>"
+        assertEquals(listOf(360), KvsResolver.variants(KvsResolver.parseFlashvars(renamed)).map { it.height })
+        val named = "<script>var flashvars = { video_url: 'https://x.test/a_240p.mp4' };</script>"
+        assertTrue(KvsResolver.isVideoPage(named))
+    }
+
+    @Test fun realPlaylistHasRealTitlesAndAjaxPager() {
+        val html = fixture("real_playlist.html")
+        assertFalse(KvsResolver.isVideoPage(html))
+        val links = KvsResolver.videoLinks(html, demoPlaylist)
+        assertTrue(links.size > 5)
+        assertTrue(links.map { it.title }.toString(), links.none { it.title.lowercase() in setOf("image", "thumb", "") })
+        assertEquals("Easy", links.first { "/2188/" in it.url }.title)
+        val pagers = KvsResolver.pagers(html, demoPlaylist)
+        assertEquals(1, pagers.size)
+        assertEquals(2, pagers[0].page)
+        assertEquals(
+            "https://www.kvs-demo.com/playlists/78/pop/?mode=async&function=get_block" +
+                "&block_id=playlist_view_playlist_view&sort_by=added2fav_date&from=2",
+            pagers[0].url
+        )
+    }
+
+    @Test fun realPlaylistPageTwoFragmentHasCleanPagers() {
+        val fragment = fixture("real_playlist_p2.html")
+        val listing = "$demoPlaylist?mode=async&function=get_block&block_id=playlist_view_playlist_view&sort_by=added2fav_date&from=2"
+        assertTrue(KvsResolver.videoLinks(fragment, listing).isNotEmpty())
+        // The last page: back/first/1 links are all behind the current page, nothing to follow.
+        assertTrue(KvsResolver.pagers(fragment, listing).isEmpty())
+        // A middle page of the same listing: one clean next link, no duplicated parameters.
+        val middle = """<li class="page-current"><span>2</span></li>
+            <li class="page"><a href="#v" data-action="ajax" data-block-id="b" data-parameters="sort_by:x;from:01">1</a></li>
+            <li class="next"><a href="#v" data-action="ajax" data-block-id="b" data-parameters="sort_by:x;from:03">Next</a></li>
+            <a class="next" href="/login-required/">x</a><a class="next" href="javascript:void(0)">y</a>"""
+        val pagers = KvsResolver.pagers(middle, listing)
+        assertEquals(1, pagers.size)
+        val url = pagers[0].url.toHttpUrl()
+        assertEquals(3, pagers[0].page)
+        for (name in listOf("mode", "function", "block_id", "from", "sort_by")) assertEquals(name, 1, url.queryParameterValues(name).size)
+        assertEquals("3", url.queryParameter("from"))
+        assertEquals("b", url.queryParameter("block_id"))
+    }
+
+    @Test fun realModelPageHasVideosAndNoPager() {
+        val html = fixture("real_model.html")
+        val base = "https://www.kvs-demo.com/models/beyonce/"
+        assertFalse(KvsResolver.isVideoPage(html))
+        assertEquals(9, KvsResolver.videoLinks(html, base).size)
+        assertTrue(KvsResolver.pagers(html, base).none { it.page != null })
+    }
+
+    @Test fun pimpbunnyChallengeIsDetected() {
+        val html = fixture("real_pb_challenge.html")
+        assertTrue(KvsResolver.isChallenge(200, html))
+        assertTrue(KvsResolver.isChallenge(403, html))
+        assertFalse(KvsResolver.isVideoPage(html))
+        assertTrue(KvsResolver.videoLinks(html, "https://pimpbunny.com/models/x/").isEmpty())
+    }
+
+    @Test fun mediaRequestCarriesSessionCookiesAcrossRedirect() {
+        MockWebServer().use { storage ->
+            storage.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setBody("MP4")
+            }
+            storage.start()
+            val storageUrl = storage.url("/file.mp4").toString()
+            MockWebServer().use { site ->
+                site.dispatcher = object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest) =
+                        if (request.path!!.startsWith("/get_file")) MockResponse().setResponseCode(302).setHeader("Location", storageUrl)
+                        else MockResponse().setBody("<html>x</html>").addHeader("Set-Cookie", "sess=abc; Path=/")
+                }
+                site.start()
+                val pageUrl = site.url("/videos/1/x/").toString()
+                val page = KvsResolver.fetch(pageUrl, null, "UA/1", client)!!
+                assertEquals(listOf("sess=abc; Path=/"), page.setCookies)
+                val session = KvsResolver.withSession(client, page.url, page.setCookies) { u ->
+                    if (u.startsWith(storage.url("/").toString())) "store=1" else "page=1"
+                }
+                val request = Request.Builder().url(site.url("/get_file/1").toString())
+                    .header("Referer", pageUrl).header("Range", "bytes=0-").header("User-Agent", "UA/1").build()
+                session.newCall(request).execute().use { assertEquals("MP4", it.body!!.string()) }
+                val first = site.takeRequest(); val second = site.takeRequest()
+                val hop = storage.takeRequest()
+                assertEquals("page=1; sess=abc", second.getHeader("Cookie"))
+                assertTrue(hop.getHeader("Cookie")!!.startsWith("store=1"))  // same test host: sess also matches
+                assertEquals(pageUrl, hop.getHeader("Referer"))
+                assertEquals("bytes=0-", hop.getHeader("Range"))
+                assertEquals("UA/1", hop.getHeader("User-Agent"))
+                assertNull(first.getHeader("Range"))
             }
         }
     }

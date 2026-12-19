@@ -111,7 +111,7 @@ object PlaylistExtractor {
             )
         }
         val links = KvsResolver.videoLinks(page.html, page.url)
-        val looksLikeKvs = links.isNotEmpty() && (
+        val looksLikeKvs = links.isNotEmpty() && !KvsResolver.isVideoUrl(url) && (
             KvsResolver.isListingUrl(url) || KvsResolver.pagers(page.html, page.url).any { it.page != null } ||
                 Jsoup.parse(page.html).select("meta[name=generator]").attr("content").contains("KVS", true)
             )
