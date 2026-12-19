@@ -11,9 +11,13 @@ function world({ outcomes = {}, ticks = 2, legacy = false, sendFails = {} } = {}
   const log = [];
   const jobs = new Map();
   let minted = 0;
+  const live = new Set();
+  let failedOnce = false;
   const w = {
     log,
     clock: 0,
+    maxActive: 0,
+    maxActiveAfterFailure: 0,
     o: {
       resolve: async (l) => (log.push(`resolve ${l.id}`), { url: `https://m.test/${l.id}?t=${++minted}`, pageUrl: l.url, title: l.title }),
       send: async (item) => {
@@ -21,6 +25,9 @@ function world({ outcomes = {}, ticks = 2, legacy = false, sendFails = {} } = {}
         if (sendFails[n]-- > 0) return (log.push(`send ${n} fail`), { ok: false, error: "boom" });
         const id = jobs.size + 1;
         jobs.set(id, { n, polls: 0 });
+        live.add(id);
+        w.maxActive = Math.max(w.maxActive, live.size);
+        if (failedOnce) w.maxActiveAfterFailure = Math.max(w.maxActiveAfterFailure, live.size);
         log.push(`send ${n}`);
         return { ok: true, id };
       },
@@ -29,6 +36,10 @@ function world({ outcomes = {}, ticks = 2, legacy = false, sendFails = {} } = {}
         const j = jobs.get(id);
         j.polls++;
         const end = j.polls > ticks;
+        if (end) {
+          live.delete(id);
+          if ((outcomes[j.n] ?? "done") !== "done") failedOnce = true;
+        }
         return { ok: true, status: end ? (outcomes[j.n] ?? "done") : "running", downloaded: j.polls };
       },
       sleep: async (ms) => void (w.clock += ms),
@@ -38,16 +49,90 @@ function world({ outcomes = {}, ticks = 2, legacy = false, sendFails = {} } = {}
   return w;
 }
 
-test("each video is resolved after the previous one has finished", async () => {
+test("with concurrency 1 each video is resolved after the previous one has finished", async () => {
   const w = world();
-  const out = await K.runBatch(links(3), w.o);
+  const out = await K.runBatch(links(3), { ...w.o, concurrency: 1 });
+  assert.deepEqual(w.log, ["resolve 0", "send 0", "resolve 1", "send 1", "resolve 2", "send 2"]);
+  assert.deepEqual([out.sent, out.failed, out.skipped], [3, 0, 0]);
+  assert.equal(w.maxActive, 1);
+});
+
+test("the next video is sent once the previous one has started, not when it is done", async () => {
+  const w = world({ ticks: 5 });
+  const events = [];
+  const send = w.o.send;
+  w.o.send = async (i) => (events.push(`sent ${i.url.match(/test\/(\d+)/)[1]}`), send(i));
+  const status = w.o.status;
+  w.o.status = async (id) => {
+    const r = await status(id);
+    if (r.status === "done") events.push(`done ${id - 1}`);
+    return r;
+  };
+  const out = await K.runBatch(links(2), w.o);
+  assert.deepEqual(events.slice(0, 2), ["sent 0", "sent 1"]);
+  assert.ok(events.indexOf("sent 1") < events.indexOf("done 0"));
+  assert.deepEqual([out.sent, out.failed], [2, 0]);
+});
+
+test("a video is not sent while the previous one has not started", async () => {
+  const w = world({ ticks: 3 });
+  const status = w.o.status;
+  w.o.status = async (id) => {
+    const r = await status(id);
+    return id === 1 && r.status === "running" && r.downloaded < 3 ? { ...r, downloaded: 0 } : r;
+  };
+  const sentAt = [];
+  const send = w.o.send;
+  w.o.send = async (i) => (sentAt.push(w.clock), send(i));
+  await K.runBatch(links(2), w.o);
+  assert.ok(sentAt[1] - sentAt[0] >= 3 * 2000);
+});
+
+test("at most 3 jobs are active at once by default, and the option changes it", async () => {
+  const w = world({ ticks: 6 });
+  const out = await K.runBatch(links(7), w.o);
+  assert.equal(w.maxActive, 3);
+  assert.equal(out.sent, 7);
+  const w2 = world({ ticks: 6 });
+  await K.runBatch(links(7), { ...w2.o, concurrency: 2 });
+  assert.equal(w2.maxActive, 2);
+});
+
+test("a failure with newer links minted drops to one at a time and retries that video", async () => {
+  const w = world({ ticks: 3, outcomes: { 0: "failed" } });
+  const out = await K.runBatch(links(5), w.o);
+  assert.deepEqual([out.sent, out.failed, out.skipped], [4, 1, 0]);
+  assert.equal(w.log.filter((l) => l === "send 0").length, 2); // retried once, with a fresh link
+  assert.equal(w.log.filter((l) => l === "resolve 0").length, 2);
+  // 0, 1, 2 overlapped; after the failure nothing runs beside anything else
+  assert.equal(w.maxActiveAfterFailure, 1);
+});
+
+test("a failure of the newest job does not reduce the concurrency", async () => {
+  const w = world({ ticks: 3, outcomes: { 0: "failed" } });
+  const out = await K.runBatch(links(1), w.o);
+  assert.equal(out.failed, 1);
+  assert.equal(w.log.filter((l) => l === "send 0").length, 2);
+});
+
+test("an old app is sent videos one at a time, a gap apart", async () => {
+  const w = world({ legacy: true });
+  const out = await K.runBatch(links(3), { ...w.o, gapMs: 5000 });
+  assert.deepEqual(w.log, ["resolve 0", "send 0", "resolve 1", "send 1", "resolve 2", "send 2"]);
+  assert.equal(out.sent, 3);
+  assert.ok(w.clock >= 15000);
+});
+
+test("old: each video is resolved after the previous one has finished", async () => {
+  const w = world();
+  const out = await K.runBatch(links(3), { ...w.o, concurrency: 1 });
   assert.deepEqual(w.log, ["resolve 0", "send 0", "resolve 1", "send 1", "resolve 2", "send 2"]);
   assert.deepEqual([out.sent, out.failed, out.skipped], [3, 0, 0]);
 });
 
 test("a failed job is re-resolved once, then skipped", async () => {
   const w = world({ outcomes: { 1: "failed" } });
-  const out = await K.runBatch(links(3), w.o);
+  const out = await K.runBatch(links(3), { ...w.o, concurrency: 1 });
   assert.deepEqual(w.log.filter((l) => l.endsWith("1")), ["resolve 1", "send 1", "resolve 1", "send 1"]);
   assert.deepEqual([out.sent, out.failed], [2, 1]);
   assert.equal(w.log.at(-1), "send 2");
