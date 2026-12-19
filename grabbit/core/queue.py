@@ -6,6 +6,7 @@ A 'running' job whose lock is free belongs to a dead process and is queued again
 """
 
 import asyncio
+import json
 import logging
 import os
 import shutil
@@ -37,6 +38,10 @@ POLL = 0.25  # how quickly changes made by other processes are noticed
 SITE_JOBS = 2  # page downloads (yt-dlp) at once: more soon meets a site's request limit
 FINISHED = {"done", "cancelled"}
 UNFINISHED = {"queued", "running", "paused"}
+WAITING_LINK = ("need", "asked")  # a job's link_state while it can't start yet
+LINK_ASK_TIMEOUT = 120.0  # seconds before a link nobody delivered is asked for again
+LINK_TRIES = 3
+EXPIRED = (401, 403, 404, 410)  # a signed link that stopped working
 
 
 def quality_capable(job: Job) -> bool:
@@ -109,6 +114,7 @@ class JobQueue:
         self.queue_subscribers: set[asyncio.Queue] = set()
         self._site_started = float("-inf")
         self.tasks: dict[int, asyncio.Task] = {}
+        self._asked_at: dict[int, float] = {}
         self.subscribers: set[asyncio.Queue] = set()
         self._wake = asyncio.Event()
         self._scheduler: asyncio.Task | None = None
@@ -395,6 +401,8 @@ class JobQueue:
             sites = sum(job.kind == "ytdlp" for job in running)
             site_free = sites < SITE_JOBS and now - self._site_started >= self.site_gap
             for job in self.db.list("queued"):
+                if job.link_state in WAITING_LINK:
+                    continue
                 if job.kind == "ytdlp" and not site_free:
                     continue
                 if job.id not in self.tasks and (lock := self._lock(job.id)):
@@ -403,6 +411,83 @@ class JobQueue:
                         self._site_started = now
                     return job, lock
         return None
+
+    # --- links the browser finds at download time
+
+    def links_wanted(self) -> list[Job]:
+        """The waiting jobs the browser is to find a link for: the ones already asked and as many
+        more as there are free slots (running + asked + linked-but-not-started <= max_jobs)."""
+        if self.blocked:
+            return []
+        now = asyncio.get_running_loop().time()
+        with self.db.transaction():
+            queued = self.db.list("queued")
+            running = len(self.db.list("running"))
+            asked = []
+            for job in queued:
+                if job.link_state != "asked":
+                    continue
+                if now - self._asked_at.get(job.id, float("-inf")) > LINK_ASK_TIMEOUT:
+                    self.db.update(job.id, status="queued", link_state="need")
+                    self._asked_at.pop(job.id, None)
+                    job.link_state = "need"
+                else:
+                    asked.append(job)
+            ready = sum(j.link_state == "have" and j.id not in self.tasks for j in queued)
+            free = self.max_jobs - running - len(asked) - ready
+            for job in [j for j in queued if j.link_state == "need"][: max(0, free)]:
+                self.db.update(job.id, link_state="asked")
+                self._asked_at[job.id] = now
+                asked.append(job)
+        for job in asked:
+            self.emit(job.id)
+        return asked
+
+    def attach_link(self, job_id: int, url: str, headers: dict[str, str]) -> None:
+        with self.db.transaction():
+            job = self.db.get(job_id)
+            if job.link_state not in WAITING_LINK:
+                raise ValueError(f"job {job_id} is not waiting for a link")
+            self.db.update(
+                job_id, url=url, headers=json.dumps({**job.headers, **headers}), link_state="have"
+            )
+            self._asked_at.pop(job_id, None)
+        self.emit(job_id)
+        self._wake.set()
+
+    def link_failed(self, job_id: int, error: str) -> None:
+        with self.db.transaction():
+            job = self.db.get(job_id)
+            if job.link_state not in WAITING_LINK:
+                return
+            tries = job.link_tries + 1
+            self._asked_at.pop(job_id, None)
+            if tries >= LINK_TRIES:
+                message = describe_link(error)
+                self.db.update(
+                    job_id, link_state="", link_tries=tries, status="failed", error=message
+                )
+            else:
+                self.db.update(job_id, link_state="need", link_tries=tries)
+        self.emit(job_id)
+
+    def _link_expired(self, job: Job, error: Exception) -> bool:
+        """Put a browser-linked job back to waiting when its link stopped working."""
+        status = getattr(error, "status", None)
+        if isinstance(error, httpx.HTTPStatusError):
+            status = error.response.status_code
+        if job.link_state != "have" or status not in EXPIRED or job.link_tries >= LINK_TRIES:
+            return False
+        self.db.update(
+            job.id,
+            only_if="running",
+            status="queued",
+            link_state="need",
+            link_tries=job.link_tries + 1,
+            error=None,
+        )
+        log.info("job %s: link expired (HTTP %s), asking the browser again", job.id, status)
+        return True
 
     async def _run(self, job: Job, lock) -> None:
         log.info("job %s started (%s)", job.id, job.kind)
@@ -434,6 +519,9 @@ class JobQueue:
             expected = isinstance(error, (httpx.HTTPError, FetchError, StreamError, OSError))
             log.warning("job %s failed: %r", job.id, error, exc_info=not expected)
             current = self.db.get(job.id)  # the engine may have chosen the file by now
+            if self._link_expired(current, error):
+                self.emit(job.id)
+                return
             folder = os.path.dirname(current.path or current.dest)
             message = describe(error, folder)
             self.db.update(job.id, only_if="running", status="failed", error=message)
@@ -565,3 +653,7 @@ def _remove_parts(job: Job) -> None:
     # Only stream jobs own such a folder; next to a plain file it would be the user's.
     if job.kind != "file":
         shutil.rmtree(parts_dir(job.path), ignore_errors=True)
+
+
+def describe_link(error: str) -> str:
+    return ("The browser could not get this video's link" + (f": {error}" if error else ""))[:300]

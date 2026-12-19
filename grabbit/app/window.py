@@ -724,6 +724,8 @@ class MainWindow(QMainWindow):
         downloaded = live.downloaded if live else job.downloaded
         name = printable(joblist.name(job))
         status = printable(f"{job.status}: {job.error}" if job.error else job.status)
+        if job.status == "queued" and job.link_state in ("need", "asked"):
+            status = "waiting for browser link"
         if job.id in self.missing:
             status = "done: file missing"
         hint = status

@@ -1,4 +1,4 @@
-import { jobStatus, sendToApp } from "./bridge.js";
+import { askApp, jobStatus, linkMessage, pageJob, sendMany, sendToApp } from "./bridge.js";
 import {
   addItem,
   classify,
@@ -9,6 +9,7 @@ import {
   references,
 } from "./detect.js";
 import { kvsItem, sameSite } from "./kvsitem.js";
+import { createLinkLoop } from "./links.js";
 import { createLock } from "./lock.js";
 import { takeOver } from "./takeover.js";
 import { backgroundCheck, dropStaleUpdate, reloadIfOutdated } from "./update.js";
@@ -273,6 +274,123 @@ const lock = createLock();
 const acquireLock = lock.acquire;
 const releaseLock = lock.release;
 
+// --- page-link jobs: the app waits for a file link per video; the browser finds it on demand
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const originOf = (u) => {
+  try {
+    return new URL(u).origin;
+  } catch {
+    return "";
+  }
+};
+
+/** Tabs this extension opened (inactive, on a site's home page) to read video pages from. */
+async function ownTabs() {
+  return (await chrome.storage.session.get("linkTabs")).linkTabs ?? {};
+}
+
+async function waitComplete(tabId, ms = 30000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab) return false;
+    if (tab.status === "complete") return true;
+    await sleep(300);
+  }
+  return false;
+}
+
+/** Ask a tab to resolve a video page; retried while its content script is still loading. */
+async function askTab(tabId, job, tries = 5) {
+  for (let i = 0; i < tries; i++) {
+    try {
+      const reply = await chrome.tabs.sendMessage(tabId, { type: "kvsResolveLink", url: job.page_url, title: job.title });
+      if (reply) return reply;
+    } catch {}
+    await sleep(1000);
+  }
+  return null;
+}
+
+/** The link of one waiting video: an open tab on its site first, else an inactive tab we open. */
+async function resolveJob(job) {
+  const origin = originOf(job.page_url);
+  if (!origin) throw new Error("Not a web address.");
+  const host = new URL(origin).hostname;
+  const tabs = (await chrome.tabs.query({ url: [`*://${host}/*`] }).catch(() => []))
+    .filter((t) => originOf(t.url) === origin && !t.discarded && t.id >= 0)
+    .sort((a, b) => (b.status === "complete") - (a.status === "complete"));
+  let reply = null;
+  let tabId = -1;
+  for (const tab of tabs) {
+    reply = await askTab(tab.id, job, 1);
+    if (reply) {
+      tabId = tab.id;
+      break;
+    }
+  }
+  if (!reply) {
+    const tab = await chrome.tabs.create({ url: `${origin}/`, active: false });
+    const own = await ownTabs();
+    await chrome.storage.session.set({ linkTabs: { ...own, [tab.id]: origin } });
+    await waitComplete(tab.id);
+    tabId = tab.id;
+    reply = await askTab(tab.id, job);
+  }
+  if (!reply) throw new Error("The site's page could not be read in the browser.");
+  if (reply.error) throw new Error(reply.error);
+  const item = await kvsItem(
+    { url: reply.url, pageUrl: job.page_url, title: reply.title, filename: reply.filename },
+    (u) => cookiesFor(u, tabId),
+    navigator.userAgent,
+  );
+  if (!item) throw new Error("Not a web address.");
+  return item;
+}
+
+async function closeOwnTabs() {
+  const own = await ownTabs();
+  await chrome.storage.session.remove("linkTabs");
+  for (const id of Object.keys(own)) chrome.tabs.remove(Number(id)).catch(() => {});
+}
+
+const links = createLinkLoop({
+  ask: askApp,
+  resolve: resolveJob,
+  deliver: (id, item) => askApp(linkMessage(id, item)),
+  sleep,
+  onIdle: async () => {
+    await chrome.storage.local.remove("linksActive");
+    chrome.alarms.clear("links-poll");
+    await closeOwnTabs();
+  },
+});
+
+async function startLinks() {
+  await chrome.storage.local.set({ linksActive: true });
+  chrome.alarms.create("links-poll", { delayInMinutes: 0.5, periodInMinutes: 0.5 });
+  links.run().catch((error) => console.warn("[grabbit]", error));
+}
+
+// the service worker may have been stopped while jobs waited: pick the loop up again
+chrome.storage.local.get("linksActive").then((v) => v.linksActive && startLinks());
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === "links-poll" && !links.running) startLinks();
+});
+
+/** Queue the listed videos in the app at once; the loop then fetches each link when needed. */
+async function queueMany(sender, entries) {
+  const origin = originOf(sender.tab.url);
+  const items = entries
+    .slice(0, 100)
+    .filter((e) => originOf(e?.url) === origin)
+    .map(pageJob);
+  const reply = await sendMany(items);
+  if (reply.ok) startLinks();
+  return reply;
+}
+
 async function handle(message, sender) {
   // only our own pages (the popup) may name a tab; content scripts act on their own
   const ours = sender.url?.startsWith(chrome.runtime.getURL(""));
@@ -298,6 +416,14 @@ async function handle(message, sender) {
       else (failed++, (error ||= reply.error ?? ""));
     }
     return { ok: sent > 0, sent, failed, error };
+  }
+  if (message.type === "kvsCanQueue" && !ours && sender.tab) {
+    // a newer app can queue page-link jobs; an older one answers "Unknown request."
+    const reply = await askApp({ type: "links_wanted", peek: true });
+    return { ok: reply.ok, queue: reply.ok, legacy: reply.error === "Unknown request.", error: reply.error };
+  }
+  if (message.type === "kvsQueueMany" && !ours && sender.tab && Array.isArray(message.items)) {
+    return queueMany(sender, message.items);
   }
   if (message.type === "kvsAdd" && !ours && sender.tab) {
     // one video of a list, its link just resolved by the tab; the reply carries the job id

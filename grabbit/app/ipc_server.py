@@ -32,6 +32,7 @@ from .service import AppService
 
 LIMIT = 8 << 20  # escaping can make a request several times the browser message's size
 READ_TIMEOUT = 10
+MAX_BATCH = 200
 
 
 def claim() -> IO | None:
@@ -115,6 +116,32 @@ def _answer(service: AppService, show, playlist, line: bytes) -> dict:
             ):
                 return {"ok": True, "skipped": "already downloaded"}
             return {"ok": True, "id": _add(service, message)}
+        if kind == "add_many":  # a whole playlist at once: one answer per video, in order
+            items = message.get("items")
+            if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+                raise ValueError("items must be a list of objects")
+            results = [
+                _answer(service, show, playlist, json.dumps({**item, "type": "add"}).encode())
+                for item in items[:MAX_BATCH]
+            ]
+            return {"ok": True, "results": results}
+        if kind == "links_wanted":  # jobs waiting for the browser to find their file's link
+            manager = service.manager
+            jobs = [] if message.get("peek") is True else manager.links_wanted()
+            return {
+                "ok": True,
+                "waiting": manager.links_waiting(),
+                "jobs": [
+                    {"id": j.id, "page_url": j.page_url or j.url, "title": j.title or ""}
+                    for j in jobs
+                ],
+            }
+        if kind == "link":
+            _link(service, message)
+            return {"ok": True}
+        if kind == "link_failed":
+            service.manager.link_failed(_job_id(message), _text(message, "error"))
+            return {"ok": True}
         if kind == "status":  # how a job is doing, so the extension can add the next video after it
             return _status(service, message)
         if kind == "playlist":  # only opens the dialog: the user still picks and confirms
@@ -133,10 +160,27 @@ def _answer(service: AppService, show, playlist, line: bytes) -> dict:
         return {"ok": False, "error": str(error)[:500]}
 
 
-def _status(service: AppService, message: dict) -> dict:
+def _job_id(message: dict) -> int:
     job_id = message.get("id")
     if not isinstance(job_id, int) or isinstance(job_id, bool):
         raise ValueError("id must be a number")
+    return job_id
+
+
+def _link(service: AppService, message: dict) -> None:
+    headers = {}
+    for name, field in (
+        ("Cookie", "cookies"),
+        ("Referer", "referer"),
+        ("User-Agent", "user_agent"),
+    ):
+        if value := _text(message, field):
+            headers[name] = value
+    service.manager.attach_link(_job_id(message), _text(message, "url"), headers)
+
+
+def _status(service: AppService, message: dict) -> dict:
+    job_id = _job_id(message)
     try:
         job = service.manager.get(job_id)
     except KeyError:  # removed by the user, or never there
@@ -155,6 +199,16 @@ def _add(service: AppService, message: dict) -> int:
             raise ValueError("No downloadable stream found on this page. Install yt-dlp to try it.")
         return service.add_download(
             url, kind="ytdlp", page_url=url, title=title_name(_text(message, "title")) or None
+        )
+    if message.get("needs_link") is True:  # a video page: the browser sends the file's link later
+        return service.add_download(
+            url,
+            None,
+            _file_name(_text(message, "title"), "x.mp4", False),
+            page_url=_text(message, "page_url") or url,
+            title=title_name(_text(message, "title")) or None,
+            dedupe=message.get("dedupe") is True,
+            needs_link=True,
         )
     stream = _text(message, "kind") in ("hls", "dash")
     headers = message.get("headers") or {}

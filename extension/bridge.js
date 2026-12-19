@@ -84,3 +84,40 @@ export async function jobStatus(id) {
     return { ok: false, error: error.message };
   }
 }
+
+/** A video page the app queues without a file link: the browser finds the link when it is needed. */
+export const pageJob = ({ url, title }) => ({
+  url,
+  page_url: url,
+  title: String(title ?? "").slice(0, 200),
+  dedupe: true,
+  needs_link: true,
+});
+
+/** Several video pages in one native message (one answer per page). */
+export async function sendMany(items) {
+  try {
+    const reply = await chrome.runtime.sendNativeMessage(HOST, { type: "add_many", items });
+    return reply?.ok ? reply : { ok: false, error: reply?.error || "Grabbit sent no answer." };
+  } catch (error) {
+    return { ok: false, error: `Could not reach Grabbit: ${error.message}` };
+  }
+}
+
+/** Ask the app, without starting it unless `start`; {ok:false, error} on any failure. */
+export async function askApp(message) {
+  try {
+    const reply = await chrome.runtime.sendNativeMessage(HOST, message);
+    return reply?.ok ? reply : { ok: false, error: reply?.error || "Grabbit sent no answer." };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+}
+
+/** The file's link for a waiting job, as the app wants it (Referer = the video page). */
+export function linkMessage(id, item) {
+  const { url, referer, user_agent, cookies } = toMessage(item);
+  return Object.fromEntries(
+    Object.entries({ type: "link", id, url, referer, user_agent, cookies }).filter(([, v]) => v),
+  );
+}

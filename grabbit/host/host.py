@@ -153,9 +153,14 @@ def _handle(body: bytes) -> dict:
         return {"ok": True}
     if kind == "version":
         return {"ok": True, "extension": extension_version()}
-    if kind in ("add", "playlist"):
+    if kind in ("add", "add_many", "playlist") or (kind == "links_wanted" and message.get("peek")):
         return forward(message)
-    if kind == "status":  # a poll: never worth starting the app for
+    if kind in (
+        "status",
+        "links_wanted",
+        "link",
+        "link_failed",
+    ):  # a poll: never worth starting the app for
         try:
             return request(message)
         except NOT_RUNNING:
