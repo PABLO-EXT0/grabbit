@@ -2,6 +2,7 @@
 
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -252,3 +253,85 @@ async def test_other_pages_are_left_alone(site):
     site.pages["/de/creators/plain/"] = lambda q, h: (200, "text/html", "<p>hi</p>")
     async with httpx.AsyncClient() as client:
         assert await kvs.resolve(site.base + "/de/creators/plain/", client) is None
+
+
+# --- real pages (kvs-demo.com and a browser-check page), saved as fixtures -----------------------
+
+REAL = Path(__file__).parent / "fixtures" / "kvs"
+DEMO = "https://www.kvs-demo.com"
+ASYNC = (
+    f"{DEMO}/playlists/78/pop2/?mode=async&function=get_block"
+    "&block_id=playlist_view_playlist_view&sort_by=added2fav_date&from=2"
+)
+
+
+def real(name: str) -> str:
+    return (REAL / f"real_{name}.html").read_text(encoding="utf8")
+
+
+def test_real_video_page_with_a_random_flashvars_name():
+    html = real("kd_video")
+    assert "var flashvars" not in html
+    url = f"{DEMO}/video/2188/easy/"
+    assert kvs.classify(200, html, url) == "video"
+    found = kvs.parse_video(html, url)
+    assert found is not None
+    assert [h for h, _, _ in found.variants] == [480, 720, 1080]
+    assert found.title == "Easy"
+    assert all("/get_file/" in u for _, u, _ in found.variants)
+
+
+def test_real_playlist_page_has_real_titles_and_a_pager():
+    html = real("kd_playlist")
+    url = f"{DEMO}/playlists/78/pop2/"
+    assert kvs.classify(200, html, url) == "listing"
+    links = kvs.video_links(html, url)
+    assert links
+    assert dict(links)[f"{DEMO}/video/2188/easy/"] == "Easy"
+    assert not {t.lower() for _, t in links} & kvs.GENERIC_ALT
+    pages = kvs.next_pages(html, url, url)
+    assert len(pages) == 1
+    assert parse_qs(urlsplit(pages[0]).query)["from"] == ["2"]
+
+
+def test_real_second_fragment_has_no_duplicates_or_back_links():
+    html = real("kd_playlist_p2")
+    url = f"{DEMO}/playlists/78/pop2/"
+    assert len(kvs.video_links(html, url)) == 3
+    assert kvs.next_pages(html, url, ASYNC) == []  # from 1 and 01 are behind page 2
+    # a page that does link on gives each parameter once, even from an ajax address
+    ahead = html.replace("from:1", "from:3").replace("from:01", "from:03")
+    (address,) = kvs.next_pages(ahead, url, ASYNC)
+    query = parse_qs(urlsplit(address).query)
+    assert query["from"] == ["3"]
+    assert all(len(v) == 1 for v in query.values())
+
+
+def test_real_model_page_links_and_titles():
+    html = real("kd_model")
+    url = f"{DEMO}/models/beyonce/"
+    assert kvs.classify(200, html, url) == "listing"
+    links = kvs.video_links(html, url)
+    assert len(links) == 9
+    assert all(title and title.lower() not in kvs.GENERIC_ALT for _, title in links)
+    assert kvs.next_pages(html, url, url) == []
+
+
+def test_real_challenge_page_is_detected():
+    html = real("pb_model")
+    url = "https://pimpbunny.com/models/flexylover/"
+    assert kvs.classify(403, html, url) == "challenge"
+    assert "extension's Download button" in kvs.CHALLENGE
+
+
+def test_login_links_are_not_pagers():
+    html = '<div class="pagination"><a href="/login-required/">2</a><a href="/x/?p=2">3</a></div>'
+    pages = kvs.next_pages(html, "https://s.test/de/creators/a/", "https://s.test/de/creators/a/")
+    assert pages == ["https://s.test/x/?p=2"]
+
+
+def test_a_video_page_without_readable_settings_is_not_a_listing():
+    html = "<script>kt_player('a','b','1','1',x);</script>" + "".join(
+        f'<a href="/videos/{n}/v/">v</a>' for n in range(3)
+    )
+    assert kvs.classify(200, html, "https://s.test/videos/9/x/") is None

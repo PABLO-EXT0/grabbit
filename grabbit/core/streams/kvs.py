@@ -20,8 +20,8 @@ from ..probe import fetch as open_page
 from .base import StreamError
 
 CHALLENGE = (
-    "This site checks your browser first. Open the page in your browser (or GrabBit's browser"
-    " on Android) and use the Download button there."
+    "This site checks your browser first, so Grabbit can't read the page itself. Open the page"
+    " in your browser and use the Grabbit browser extension's Download button there."
 )
 PREFIX = "function/0/"
 MAX_BYTES = 5_000_000
@@ -39,6 +39,12 @@ CHALLENGE_MARKERS = re.compile(
     r"bunny|shield|challenge|cf-chl|just a moment|checking your browser|ddos-guard", re.I
 )
 BLOCKED = (403, 429, 503)
+# links of a page's chrome that are never another page of the list
+NOT_A_PAGE = re.compile(
+    r"^(?:/[a-z]{2})?/(?:login-required|members|signup|login|register|logout)(?:/|$)", re.I
+)
+GENERIC_ALT = {"", "image", "img", "thumb", "thumbnail", "picture", "photo", "preview", "video"}
+TITLE_CLASSES = {"card-title", "title"}
 HEIGHT = re.compile(r"(\d{3,4})\s*p|\b(\d{3,4})\b", re.IGNORECASE)
 URL_HEIGHT = re.compile(r"[_.-](\d{3,4})p?\.(?:mp4|webm|m4v)", re.IGNORECASE)
 AGENT = "Mozilla/5.0 (compatible; Grabbit)"
@@ -91,13 +97,31 @@ def real_url(video_url: str, license_code: str) -> str:
 # --- a video page -------------------------------------------------------------------------------
 
 
+def _flashvars_start(html: str) -> re.Match | None:
+    """Where the player's settings object starts. Its variable name is random on real sites:
+    the last argument of the `kt_player(` call names it, `flashvars` is the usual fallback, and
+    last of all any object literal that holds a `video_url`."""
+    call = re.search(r"\bkt_player\s*\(([^)]*)\)", html)
+    names = []
+    if call and (last := call[1].split(",")[-1].strip()).isidentifier():
+        names.append(last)
+    names.append("flashvars")
+    for name in names:
+        if start := re.search(rf"\b{re.escape(name)}\s*=\s*\{{", html):
+            return start
+    for start in re.finditer(r"=\s*\{", html):
+        if re.search(r"\bvideo_url['\"]?\s*:", html[start.end() : start.end() + 20000]):
+            return start
+    return None
+
+
 def parse_flashvars(html: str) -> dict[str, str]:
-    """The string values of the page's `flashvars` object."""
-    start = re.search(r"\bflashvars\s*=\s*\{", html)
+    """The string values of the page's player settings object."""
+    start = _flashvars_start(html)
     if not start:
         return {}
-    block = html[start.end() :]
-    block = block.split("</script", 1)[0]
+    block = html[start.end() :].split("</script", 1)[0]
+    block = re.split(r"\}\s*;", block, maxsplit=1)[0]
     found: dict[str, str] = {}
     for match in re.finditer(r"""['"]?(\w+)['"]?\s*:\s*(['"])((?:\\.|(?!\2).)*)\2""", block, re.S):
         found.setdefault(
@@ -165,6 +189,7 @@ class _Links(HTMLParser):
         self._in_title = False
         self._pager = ""
         self._depth = 0
+        self._caption = ""  # the tag of a title element inside the current link
         if html:
             self.feed(html)
             self.close()
@@ -193,7 +218,7 @@ class _Links(HTMLParser):
             self._href = attrs.get("href", "").strip()
             if self._href:
                 found = self.anchors.setdefault(
-                    self._href, {"title": "", "text": "", "alt": "", "image": False}
+                    self._href, {"title": "", "card": "", "text": "", "alt": "", "image": False}
                 )
                 found["title"] = found["title"] or attrs.get("title", "").strip()
         elif tag == "img" and self._href:
@@ -202,22 +227,34 @@ class _Links(HTMLParser):
             found["alt"] = found["alt"] or attrs.get("alt", "").strip()
         elif tag == "title" and not self.title:
             self._in_title = True
+        elif self._href and not self._caption and TITLE_CLASSES & set(classes):
+            self._caption = tag
 
     def handle_endtag(self, tag):
         if self._depth and tag == self._pager:
             self._depth -= 1
         if tag == "a":
-            self._href = ""
+            self._href = self._caption = ""
+        elif tag == self._caption:
+            self._caption = ""
         elif tag == "title":
             self._in_title = False
 
     def handle_data(self, data):
         if self._in_title:
             self.title += data
+        elif self._href and self._caption:
+            card = self.anchors[self._href]
+            card["card"] = " ".join((card["card"] + " " + data).split())
         elif self._href and len(text := " ".join(data.split())) > len(
             self.anchors[self._href]["text"]
         ):
             self.anchors[self._href]["text"] = text
+
+
+def _words(text: str) -> str:
+    """The text of a link, or nothing if it is only a duration or a count."""
+    return "" if re.fullmatch(r"[\d:.,%\sKMkm]*", text) else text
 
 
 def _from(parameters: str) -> int | None:
@@ -259,7 +296,8 @@ def _videos(links: _Links, base: str) -> list[tuple[str, str]]:
         if not (address and _same_site(address, base) and (number := video_id(address))):
             continue
         slug = (urlsplit(address).path.rstrip("/").rpartition("/")[2] or "").replace("-", " ")
-        title = info["title"] or info["alt"] or info["text"]
+        alt = "" if info["alt"].strip().lower() in GENERIC_ALT else info["alt"]
+        title = info["title"] or info["card"] or _words(info["text"]) or alt
         if number in found:
             found[number][1] = found[number][1] or title
         else:
@@ -267,27 +305,57 @@ def _videos(links: _Links, base: str) -> list[tuple[str, str]]:
     return [(address, title) for address, title in found.values()]
 
 
+AJAX_KEYS = {"mode", "function", "block_id"}
+
+
+def _page_number(query: str) -> int:
+    """The `from` (or `from_xxx`) page number of a query; 1 if it has none."""
+    for key, value in parse_qsl(query, keep_blank_values=True):
+        if key.startswith("from") and value.strip().isdigit():
+            return int(value)
+    return 1
+
+
 def next_pages(html: str, base: str, listing: str) -> list[str]:
     """Where the page says more of the list is: rel=next and pager links, then ajax pages."""
     return _pages(_Links(html), base, listing)
 
 
-def _pages(links: _Links, base: str, listing: str) -> list[str]:
+def _pages(links: _Links, base: str, listing: str, current: int | None = None) -> list[str]:
+    """Pager addresses further on than page `current` (the `from` of `listing` if not given)."""
+    parts = urlsplit(listing)
+    if current is None:
+        current = _page_number(parts.query)
     found = []
     for href in links.pages:
         address = _join(base, href)
-        if address and _same_site(address, base):
-            found.append(address)
-    ajax = sorted(set(links.ajax))
-    parts = urlsplit(listing)
-    for _, block, parameters in ajax:
-        query = parse_qsl(parts.query, keep_blank_values=True)
-        query += [("mode", "async"), ("function", "get_block"), ("block_id", block)]
+        if not (address and _same_site(address, base)):
+            continue
+        path = urlsplit(address).path
+        if NOT_A_PAGE.match(path) and not NOT_A_PAGE.match(parts.path):
+            continue
+        found.append(address)
+    plain = [
+        (k, v)
+        for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        if k not in AJAX_KEYS and not k.startswith("from")
+    ]
+    seen = set()
+    for number, block, parameters in sorted(set(links.ajax)):
+        if number <= current:
+            continue
+        given = {}
         for part in re.split(r"[;+]", parameters):
             key, _, value = part.partition(":")
             if key.strip():
-                query.append((key.strip(), value.strip()))
-        found.append(parts._replace(query=urlencode(query), fragment="").geturl())
+                given[key.strip()] = str(int(value)) if value.strip().isdigit() else value.strip()
+        query = [(k, v) for k, v in plain if k not in given]
+        query += [("mode", "async"), ("function", "get_block"), ("block_id", block)]
+        query += list(given.items())
+        address = parts._replace(query=urlencode(query), fragment="").geturl()
+        if address not in seen:
+            seen.add(address)
+            found.append(address)
     return found
 
 
@@ -295,6 +363,11 @@ def worth_trying(url: str) -> bool:
     """Whether the address looks like one of a KVS video or list: the page is then read."""
     path = urlsplit(url).path
     return bool(VIDEO_PATH.match(path) or LISTING_PATH.match(path))
+
+
+def cookie_domain(url: str) -> str:
+    """The site whose browser cookies a page of `url` gets: its host without `www.`."""
+    return (urlsplit(url).hostname or "").removeprefix("www.")
 
 
 def is_listing_url(url: str) -> bool:
@@ -321,6 +394,8 @@ def classify(status: int, html: str, url: str) -> str | None:
     """ "video", "listing", "challenge" or None for a page that is not a KVS page."""
     if is_video_page(html):
         return "video"
+    if video_id(url) and "kt_player" in html:
+        return None  # a video page whose player settings we can't read is not a listing
     if video_links(html, url) and FINGERPRINT.search(html):
         return "listing"
     return "challenge" if is_challenge(status, html) else None
@@ -380,6 +455,7 @@ async def list_listing(
     queue: deque[str] = deque()
     note = ""
     pages = 0
+    current = _page_number(urlsplit(url).query)
     while True:
         links = _Links(html)
         before = len(videos)
@@ -387,7 +463,7 @@ async def list_listing(
             videos.setdefault(video_id(address), (address, name))
         if len(videos) == before or len(videos) > limit:
             break
-        queue.extend(a for a in _pages(links, final, url) if a not in queue)
+        queue.extend(a for a in _pages(links, final, url, current) if a not in queue)
         while queue and queue[0] in seen:
             queue.popleft()
         if not queue:
@@ -398,6 +474,7 @@ async def list_listing(
         await asyncio.sleep(PAUSE)
         target = queue.popleft()
         seen.add(target)
+        current = _page_number(urlsplit(target).query)
         try:
             status, html, address = await load(client, target, headers)
         except StreamError as error:

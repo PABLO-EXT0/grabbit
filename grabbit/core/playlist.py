@@ -22,6 +22,7 @@ from .probe import filename_from, safe_name
 from .streams import kvs
 from .streams.base import DRM_MESSAGE, StreamError, best
 from .streams.facebook import LOGIN_REQUIRED, is_login_error, resolve
+from .streams.firefox import site_cookie
 from .streams.ytdlp import SIGN_IN, cookie_options
 
 LIMIT = 200  # listed unless the user asks for more
@@ -147,7 +148,7 @@ async def list_playlist(
         async with asyncio.timeout(timeout):
             blocked = None
             try:
-                if found := await _kvs(url, limit):
+                if found := await _kvs(url, limit, browser):
                     return found
             except kvs.Challenge as error:
                 blocked = error  # yt-dlp may still get through; if not, say why
@@ -164,13 +165,16 @@ async def list_playlist(
         raise PlaylistError("Listing this page took too long.") from None
 
 
-async def _kvs(url: str, limit: int) -> Playlist | None:
+async def _kvs(url: str, limit: int, browser: str = "") -> Playlist | None:
     """The page as a KVS video or listing; None if it is anything else or can't be read."""
     if not kvs.worth_trying(url):
         return None
+    headers = {}
+    if cookie := await site_cookie(browser, kvs.cookie_domain(url)):
+        headers["Cookie"] = cookie  # sent to this site only, as the yt-dlp path does
     async with httpx.AsyncClient(timeout=30) as client:
         try:
-            status, html, final = await kvs.load(client, url)
+            status, html, final = await kvs.load(client, url, headers)
         except StreamError:
             return None  # the old path asks again
         kind = kvs.classify(status, html, final)
@@ -184,7 +188,7 @@ async def _kvs(url: str, limit: int) -> Playlist | None:
             entry = replace(entry, url=address, ext=ext)
             return Playlist(entry.title, [entry], False, single=True)
         if kind == "listing":
-            found = await kvs.list_listing(url, limit, client, first=(status, html, final))
+            found = await kvs.list_listing(url, limit, client, headers, first=(status, html, final))
             return found if found.entries else None
     return None
 
