@@ -248,6 +248,66 @@
     return x === y;
   }
 
+  /** fetch with a deadline (the page's own signal still aborts it too). */
+  async function fetchTimed(d, url, init, ms) {
+    var ctl = new AbortController();
+    var timer = setTimeout(function () { ctl.abort(); }, ms || 25000);
+    var onAbort = function () { ctl.abort(); };
+    if (d.signal) { if (d.signal.aborted) ctl.abort(); else d.signal.addEventListener('abort', onAbort); }
+    try {
+      var opts = {};
+      for (var k in init) opts[k] = init[k];
+      opts.signal = ctl.signal;
+      return await d.fetch(url, opts);
+    } catch (e) {
+      if (ctl.signal.aborted && !(d.signal && d.signal.aborted)) throw new Error('timed out after ' + Math.round((ms || 25000) / 1000) + ' s');
+      throw e;
+    } finally {
+      clearTimeout(timer);
+      if (d.signal) d.signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  function stageNote(d, text) { try { if (d.bridge && d.bridge.stage) d.bridge.stage(text); } catch (e) { /* none */ } }
+
+  /** Re-reads the video page and returns the fresh same-origin media URL (signed, short-lived). */
+  async function mintFresh(d, o, res, pageHref, base) {
+    res.stage = 'page';
+    stageNote(d, 'fetching video page');
+    var r = await fetchTimed(d, pageHref, { credentials: 'include' }, 25000);
+    res.status = r.status;
+    var html = await r.text();
+    if (!r.ok) throw new Error('page HTTP ' + r.status);
+    if (K.isChallenge(html, r.status)) throw new Error('bot check');
+    stageNote(d, 'reading video page');
+    var item = itemFromHtml(html, pageHref, '');
+    if (!item) item = mediaFromHtml(html, pageHref, '');
+    var pick = item && pickFresh(item.variants, o.maxHeight);
+    if (!pick) throw new Error('no video found on the page');
+    var u = new URL(pick.url, pageHref);
+    if (!/^https?:$/.test(u.protocol) || u.origin !== base.origin) throw new Error('media is not same-origin');
+    res.stage = 'media';
+    stageNote(d, 'found video link');
+    return u.href;
+  }
+
+  /** Resolve only: the fresh media link goes to bridge.resolved(url, error); nothing is downloaded. */
+  async function resolveInPage(d) {
+    var o = d.opts;
+    var res = { ok: false, status: 0, stage: '', error: '', chunks: 0, bytes: 0 };
+    try {
+      var base = new URL(d.origin);
+      var pageUrl = new URL(o.pageUrl);
+      if (!/^https?:$/.test(pageUrl.protocol) || !sameSiteHost(pageUrl.hostname, base.hostname)) throw new Error('not on this site');
+      var pageHref = base.origin + pageUrl.pathname + pageUrl.search;
+      var url = await mintFresh(d, o, res, pageHref, base);
+      d.bridge.resolved(url, '');
+    } catch (e) {
+      var msg = String(e && e.message || e).slice(0, 160);
+      try { d.bridge.resolved('', res.status >= 400 ? 'HTTP ' + res.status + ': ' + msg : msg); } catch (e2) { /* bridge gone */ }
+    }
+  }
+
   /**
    * The download itself. d = {opts, fetch, origin, signal, bridge:{begin(info)->'ok'|'restart', chunk(offset,u8,total,done)->Promise, end(result)}}.
    * Same-origin only. The result {ok,status,stage,error,chunks,bytes} always goes to bridge.end.
@@ -260,23 +320,9 @@
       var pageUrl = new URL(o.pageUrl);
       if (!/^https?:$/.test(pageUrl.protocol) || !sameSiteHost(pageUrl.hostname, base.hostname)) throw new Error('not on this site');
       var pageHref = base.origin + pageUrl.pathname + pageUrl.search;
-      var mint = async function () {
-        res.stage = 'page';
-        var r = await d.fetch(pageHref, { credentials: 'include', signal: d.signal });
-        res.status = r.status;
-        var html = await r.text();
-        if (!r.ok) throw new Error('page HTTP ' + r.status);
-        if (K.isChallenge(html, r.status)) throw new Error('bot check');
-        var item = itemFromHtml(html, pageHref, '');
-        if (!item) item = mediaFromHtml(html, pageHref, '');
-        var pick = item && pickFresh(item.variants, o.maxHeight);
-        if (!pick) throw new Error('no video found on the page');
-        var u = new URL(pick.url, pageHref);
-        if (!/^https?:$/.test(u.protocol) || u.origin !== base.origin) throw new Error('media is not same-origin');
-        res.stage = 'media';
-        return u.href;
-      };
+      var mint = function () { return mintFresh(d, o, res, pageHref, base); };
       var url = await mint();
+      stageNote(d, 'downloading');
       var offset = o.offset > 0 ? o.offset : 0;
       var chunk = o.chunk > 0 ? o.chunk : 2 * 1024 * 1024;
       var total = -1;
@@ -293,7 +339,7 @@
       };
       for (;;) {
         if (d.signal && d.signal.aborted) throw new Error('aborted');
-        var r = await d.fetch(url, { credentials: 'include', headers: { Range: rangeHeader(offset, chunk, total) }, signal: d.signal });
+        var r = await fetchTimed(d, url, { credentials: 'include', headers: { Range: rangeHeader(offset, chunk, total) } }, 60000);
         res.status = r.status;
         if (r.status === 416 && total > 0 && offset >= total) break;
         if ((r.status === 403 || r.status === 410) && offset > 0 && remint < 2) { remint++; url = await mint(); continue; }
@@ -350,7 +396,7 @@
     return res;
   }
 
-  var api = { downloadInPage: downloadInPage, bytesToBase64: bytesToBase64, rangeHeader: rangeHeader, parseContentRange: parseContentRange, pickFresh: pickFresh, itemFromHtml: itemFromHtml, openPlayerNote: openPlayerNote, looksLikeKvs: looksLikeKvs, kvsMarkers: kvsMarkers, listingEarned: listingEarned, mediaFromHtml: mediaFromHtml, pathShaped: pathShaped, liveFlashvars: liveFlashvars, singlePayload: singlePayload, crawlListing: crawlListing };
+  var api = { downloadInPage: downloadInPage, resolveInPage: resolveInPage, fetchTimed: fetchTimed, bytesToBase64: bytesToBase64, rangeHeader: rangeHeader, parseContentRange: parseContentRange, pickFresh: pickFresh, itemFromHtml: itemFromHtml, openPlayerNote: openPlayerNote, looksLikeKvs: looksLikeKvs, kvsMarkers: kvsMarkers, listingEarned: listingEarned, mediaFromHtml: mediaFromHtml, pathShaped: pathShaped, liveFlashvars: liveFlashvars, singlePayload: singlePayload, crawlListing: crawlListing };
   if (typeof module !== 'undefined' && module.exports) { module.exports = api; return; }
   if (!K || root.__grabbitKvsPage) return;
   root.__grabbitKvsPage = api;
@@ -359,6 +405,14 @@
   // ---- in-browser download glue (browser only) ----
   var dlJobs = {};
   var dlAcks = {};
+  var dlTrig = {};
+  function dlUntrigger(jobId) {
+    var t = dlTrig[jobId];
+    if (!t) return;
+    delete dlTrig[jobId];
+    try { t.el.removeAttribute('src'); t.el.load(); t.el.remove(); } catch (e) { /* none */ }
+    (t.paused || []).forEach(function (m) { try { var p = m.play(); if (p && p.catch) p.catch(function () {}); } catch (e) { /* none */ } });
+  }
   function newAckId() {
     var id;
     do {
@@ -385,11 +439,47 @@
               try { b.dlChunk(opts.jobId, opts.nonce, off, bytesToBase64(u8), total, !!done, id); } catch (e) { reject(e); }
             });
           },
+          stage: function (t) { b.dlStage(opts.jobId, opts.nonce, t); },
           end: function (r) { b.dlEnd(opts.jobId, opts.nonce, r.status, r.stage, r.error, r.chunks, r.bytes); }
         }
       }).then(function () { if (dlJobs[opts.jobId] === ctl) delete dlJobs[opts.jobId]; });
       return true;
     },
+    resolve: function (opts) {
+      if (!opts || typeof opts.jobId !== 'number' || typeof opts.nonce !== 'string') return false;
+      var b = bridge();
+      resolveInPage({
+        opts: opts, fetch: root.fetch.bind(root), origin: String(root.location.origin), signal: null,
+        bridge: {
+          stage: function (t) { b.dlStage(opts.jobId, opts.nonce, t); },
+          resolved: function (url, err) { b.dlResolved(opts.jobId, opts.nonce, url, err); }
+        }
+      });
+      return true;
+    },
+    // Makes the browser itself request the signed link: a hidden muted <video preload=metadata>. The app reads
+    // the redirect target (the storage host) from the WebView's request callbacks.
+    trigger: function (jobId, url) {
+      try {
+        dlUntrigger(jobId);
+        var main = doc && doc.getElementById('videoplayer');
+        var paused = [];
+        if (main && !main.paused) { main.pause(); paused.push(main); } // keep the page's own request out of the capture
+        var v = doc.createElement('video');
+        v.muted = true; v.preload = 'metadata'; v.setAttribute('playsinline', ''); v.setAttribute('aria-hidden', 'true');
+        v.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0;pointer-events:none';
+        v.src = url;
+        (doc.body || doc.documentElement).appendChild(v);
+        try { v.load(); } catch (e) { /* none */ }
+        dlTrig[jobId] = { el: v, paused: paused };
+        return true;
+      } catch (e) { report('trigger failed ' + String(e && e.message || e).slice(0, 80)); return false; }
+    },
+    nudge: function (jobId, url) {
+      try { root.fetch(url, { credentials: 'include', redirect: 'manual', headers: { Range: 'bytes=0-0' } }).catch(function () { /* opaque or blocked: only the request matters */ }); } catch (e) { /* none */ }
+      return true;
+    },
+    untrigger: function (jobId) { dlUntrigger(jobId); return true; },
     ack: function (id, ok) { var f = dlAcks[id]; if (f) f.fn(!!ok); },
     abort: function (jobId) {
       var c = dlJobs[jobId];

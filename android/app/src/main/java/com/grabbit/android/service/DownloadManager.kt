@@ -295,6 +295,7 @@ class DownloadManager(
                 JobKind.WEBVIEW -> {
                     InBrowserDownloader.download(
                         context = context,
+                        httpClient = httpClient,
                         dao = dao,
                         job = job,
                         onProgress = { downloaded, total, percent, speed ->

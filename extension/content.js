@@ -68,6 +68,41 @@
     }
   }
 
+  // The background asks the page to request a /get_video/ link, so webRequest can read where the browser is sent.
+  let probe; // the hidden <video> of the fallback
+  chrome.runtime.onMessage.addListener((message) => {
+    if (message?.type !== "kvsTrigger" || window !== top) return;
+    probe?.remove();
+    probe = undefined;
+    if (message.mode === "fetch") {
+      // same-origin from the page: its Referer and cookies; one byte is enough to be redirected
+      fetch(message.url, { credentials: "include", redirect: "manual", headers: { Range: "bytes=0-0" } })
+        .then((r) => r.body?.cancel())
+        .catch(() => {});
+    } else if (message.mode === "video") {
+      probe = document.createElement("video");
+      probe.muted = true;
+      probe.preload = "metadata";
+      probe.style.cssText = "position:fixed;left:-9999px;top:0;width:2px;height:2px;opacity:0;pointer-events:none;";
+      probe.src = message.url;
+      document.documentElement.append(probe);
+    }
+  });
+
+  /** The item with its link swapped for the storage link the browser is redirected to (if any). */
+  async function withStorageLink(item) {
+    const K = globalThis.GrabbitKVS;
+    const ask = async (url) => {
+      try {
+        return (await chrome.runtime.sendMessage({ type: "kvsResolveRedirect", url, pageUrl: item.pageUrl }))?.url ?? "";
+      } catch {
+        return "";
+      }
+    };
+    const found = await K.storageLink(item.url, item.pageUrl, ask);
+    return { ...item, url: found.url, direct: !found.redirected };
+  }
+
   // "Download all videos" on KVS listing pages (profiles, playlists, categories, search)
   let allHost;
   function makeAllControl() {
@@ -142,7 +177,9 @@
       const best = info.variants[0];
       if (!best) return null;
       const title = (info.via === "flashvars" && info.title) || link.title || info.title;
-      return { url: best.url, pageUrl: link.url, title, filename: K.fileName(title) };
+      const item = await withStorageLink({ url: best.url, pageUrl: link.url, title, filename: K.fileName(title) });
+      if (item.direct) direct++;
+      return item;
     }
     const ask = async (message) => {
       try {
@@ -151,7 +188,9 @@
         return { ok: false, error: "Reload the page and try again." };
       }
     };
+    let direct = 0; // videos sent with the front-door link because no redirect was seen
     async function download(links) {
+      direct = 0;
       const result = await K.runBatch(links, {
         resolve: resolveFresh,
         send: (item) => ask({ type: "kvsAdd", item }),
@@ -164,7 +203,8 @@
       if (!result.sent && !result.stopped) throw new Error(result.error || "No videos could be read from this list.");
       say(
         `${result.stopped ? "Stopped. " : ""}Sent ${result.sent} of ${links.length} to Grabbit.` +
-          (result.failed + result.skipped ? ` ${result.failed + result.skipped} skipped${result.error ? `: ${result.error}` : ""}.` : ""),
+          (result.failed + result.skipped ? ` ${result.failed + result.skipped} skipped${result.error ? `: ${result.error}` : ""}.` : "") +
+          (direct ? ` ${direct} sent without a storage link (no redirect seen).` : ""),
       );
     }
     let stopping = false;
@@ -266,7 +306,9 @@
       button.textContent = "Sending…";
       let reply;
       try {
-        reply = await chrome.runtime.sendMessage({ type: "downloadVideo", src: video.currentSrc, kvs: kvsVideo() });
+        let kvs = kvsVideo();
+        if (kvs) kvs = await withStorageLink({ ...kvs, pageUrl: location.href });
+        reply = await chrome.runtime.sendMessage({ type: "downloadVideo", src: video.currentSrc, kvs });
       } catch {
         // the extension was reloaded or removed under this page
         reply = { ok: false, error: "Reload the page and try again." };
