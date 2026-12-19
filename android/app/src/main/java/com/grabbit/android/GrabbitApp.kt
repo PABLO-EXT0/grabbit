@@ -84,6 +84,7 @@ class GrabbitApp : Application() {
             httpClient = httpClient,
             settingsRepository = settingsRepository,
             scope = appScope,
+            memory = com.grabbit.android.data.prefs.DownloadMemory(applicationContext),
             awaitEngine = ::awaitEngine
         )
 

@@ -42,6 +42,9 @@ interface JobDao {
     @Query("SELECT url FROM jobs")
     suspend fun getAllUrls(): List<String>
 
+    @Query("SELECT * FROM jobs")
+    suspend fun getAll(): List<DownloadJob>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(job: DownloadJob): Long
 

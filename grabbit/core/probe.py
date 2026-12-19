@@ -1,6 +1,7 @@
 """Find out what a URL points at: size, Range support, file name, validators."""
 
 import re
+import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from urllib.parse import unquote
@@ -15,9 +16,17 @@ MAX_NAME_BYTES = 200  # leaves room under the usual 255 for " (n)" and ".part"
 
 
 class FetchError(Exception):
-    def __init__(self, message: str, status: int | None = None):
+    def __init__(
+        self,
+        message: str,
+        status: int | None = None,
+        retry_after: float | None = None,
+        challenge: bool = False,
+    ):
         super().__init__(message)
         self.status = status
+        self.retry_after = retry_after  # seconds the server asked us to wait, if it said
+        self.challenge = challenge  # a 403 that looks like a limit or bot check, not a bad link
 
     @property
     def retryable(self) -> bool:
@@ -89,7 +98,42 @@ def _may_share_secrets(origin: httpx.URL, target: httpx.URL) -> bool:
 def check_status(response: httpx.Response) -> None:
     if not response.is_success:
         status = response.status_code
-        raise FetchError(f"HTTP {status} {response.reason_phrase}", status)
+        raise FetchError(
+            f"HTTP {status} {response.reason_phrase}",
+            status,
+            parse_retry_after(response.headers.get("retry-after")),
+            looks_like_challenge(response),
+        )
+
+
+def parse_retry_after(value: str | None) -> float | None:
+    """Seconds from a Retry-After header (a number, or an HTTP date); None if absent or bad."""
+    if not value:
+        return None
+    value = value.strip()
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+    try:
+        from email.utils import parsedate_to_datetime
+
+        when = parsedate_to_datetime(value)
+        return max(0.0, when.timestamp() - time.time())
+    except (TypeError, ValueError):
+        return None
+
+
+def looks_like_challenge(response: httpx.Response) -> bool:
+    """A 403 that is a rate limit or bot check (Retry-After, or a challenge header)."""
+    if response.status_code != 403:
+        return False
+    headers = response.headers
+    return bool(
+        headers.get("retry-after")
+        or headers.get("cf-mitigated")
+        or headers.get("x-ratelimit-remaining") == "0"
+    )
 
 
 async def probe(client: httpx.AsyncClient, url: str, headers: dict[str, str]) -> Info:

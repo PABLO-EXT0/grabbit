@@ -6,6 +6,7 @@ A 'running' job whose lock is free belongs to a dead process and is queued again
 """
 
 import asyncio
+import json
 import logging
 import os
 import shutil
@@ -15,6 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -23,7 +25,7 @@ from .compress import compress_video, output_suffix
 from .db import Database, Job
 from .errors import describe
 from .osutil import find_tool, replace, try_lock
-from .probe import FetchError, safe_name
+from .probe import FetchError, parse_retry_after, safe_name
 from .ratelimit import TokenBucket
 from .schedule import is_active
 from .segmenter import download, part_path, parts_dir, unique_path
@@ -37,6 +39,39 @@ POLL = 0.25  # how quickly changes made by other processes are noticed
 SITE_JOBS = 2  # page downloads (yt-dlp) at once: more soon meets a site's request limit
 FINISHED = {"done", "cancelled"}
 UNFINISHED = {"queued", "running", "paused"}
+WAITING_LINK = ("need", "asked")  # a job's link_state while it can't start yet
+LINK_ASK_TIMEOUT = 120.0  # seconds before a link nobody delivered is asked for again
+LINK_TRIES = 3
+EXPIRED = (401, 403, 404, 410)  # a signed link that stopped working
+LIMITED = (429, 503)  # the site asks us to slow down
+COOL_START = 30.0  # seconds a site is left alone after its first limit
+COOL_MAX = 600.0
+GENTLE_FOR = 120.0  # after a cooldown, starts are spaced this long...
+GENTLE_GAP = 5.0  # ...by at least this many seconds
+LIMIT_CAP = 200  # a job given up on only after this many limits in a row
+
+
+def site_of(job: Job) -> str:
+    """The site a job belongs to: its page's host, else its file's."""
+    return (urlsplit(job.page_url or job.url).hostname or "").lower()
+
+
+def rate_limit_of(error: Exception) -> tuple[bool, float | None]:
+    """Whether this error is the site asking us to slow down, and its Retry-After if any."""
+    status = getattr(error, "status", None)
+    retry = getattr(error, "retry_after", None)
+    challenge = getattr(error, "challenge", False)
+    if isinstance(error, httpx.HTTPStatusError):
+        status = error.response.status_code
+        retry = parse_retry_after(error.response.headers.get("retry-after"))
+        challenge = status == 403 and bool(retry)
+    if status in LIMITED or (status == 403 and challenge):
+        return True, retry
+    if isinstance(error, StreamError) and status is None:
+        text = str(error)
+        if "HTTP Error 429" in text or "Too Many Requests" in text:
+            return True, None
+    return False, None
 
 
 def quality_capable(job: Job) -> bool:
@@ -109,6 +144,12 @@ class JobQueue:
         self.queue_subscribers: set[asyncio.Queue] = set()
         self._site_started = float("-inf")
         self.tasks: dict[int, asyncio.Task] = {}
+        self._asked_at: dict[int, float] = {}
+        self._cool_until: dict[str, float] = {}  # site -> loop time its cooldown ends
+        self._cool_delay: dict[str, float] = {}  # site -> the next cooldown's length
+        self._gentle_until: dict[str, float] = {}  # site -> until when starts are spaced out
+        self._site_last: dict[str, float] = {}  # site -> loop time of its last start
+        self._limited: dict[int, int] = {}  # job -> limits met in a row
         self.subscribers: set[asyncio.Queue] = set()
         self._wake = asyncio.Event()
         self._scheduler: asyncio.Task | None = None
@@ -395,14 +436,166 @@ class JobQueue:
             sites = sum(job.kind == "ytdlp" for job in running)
             site_free = sites < SITE_JOBS and now - self._site_started >= self.site_gap
             for job in self.db.list("queued"):
+                if job.link_state in WAITING_LINK:
+                    continue
                 if job.kind == "ytdlp" and not site_free:
+                    continue
+                site = site_of(job)
+                if not self._site_ready(site, now):
                     continue
                 if job.id not in self.tasks and (lock := self._lock(job.id)):
                     self.db.update(job.id, status="running", error=None)
+                    self._site_last[site] = now
                     if job.kind == "ytdlp":
                         self._site_started = now
                     return job, lock
         return None
+
+    # --- sites that ask us to slow down
+
+    @staticmethod
+    def _time() -> float:
+        return asyncio.get_running_loop().time()
+
+    def cooldown_left(self, site: str) -> float:
+        """Seconds until this site may be asked for anything again (0 when it isn't cooling)."""
+        try:
+            return max(0.0, self._cool_until.get(site, 0.0) - self._time())
+        except RuntimeError:  # no loop running
+            return 0.0
+
+    def site_limited(self, site: str, retry_after: float | None = None) -> float:
+        """The site said to slow down: wait Retry-After, else 30 s doubling to 10 min."""
+        now = self._time()
+        delay = self._cool_delay.get(site, COOL_START)
+        wait = min(max(retry_after, 1.0), COOL_MAX * 6) if retry_after else delay
+        self._cool_until[site] = max(self._cool_until.get(site, 0.0), now + wait)
+        self._cool_delay[site] = min(max(delay, wait) * 2, COOL_MAX)
+        self._gentle_until[site] = self._cool_until[site] + GENTLE_FOR
+        log.warning("site %s is rate-limiting: pausing %.0f s", site, wait)
+        return wait
+
+    def site_ok(self, site: str) -> None:
+        """A download from this site worked: the next limit starts from the short wait again."""
+        self._cool_delay.pop(site, None)
+
+    def _site_ready(self, site: str, now: float) -> bool:
+        if now < self._cool_until.get(site, 0.0):
+            return False
+        if now < self._gentle_until.get(site, 0.0):
+            return now - self._site_last.get(site, float("-inf")) >= GENTLE_GAP
+        return True
+
+    # --- links the browser finds at download time
+
+    def links_wanted(self) -> list[Job]:
+        """The waiting jobs the browser is to find a link for: the ones already asked and as many
+        more as there are free slots (running + asked + linked-but-not-started <= max_jobs)."""
+        if self.blocked:
+            return []
+        now = asyncio.get_running_loop().time()
+        with self.db.transaction():
+            queued = self.db.list("queued")
+            running = len(self.db.list("running"))
+            asked = []
+            for job in queued:
+                if job.link_state != "asked":
+                    continue
+                if self.cooldown_left(site_of(job)):  # leave the site alone; ask again later
+                    self.db.update(job.id, link_state="need")
+                    self._asked_at.pop(job.id, None)
+                    continue
+                if now - self._asked_at.get(job.id, float("-inf")) > LINK_ASK_TIMEOUT:
+                    self.db.update(job.id, status="queued", link_state="need")
+                    self._asked_at.pop(job.id, None)
+                    job.link_state = "need"
+                else:
+                    asked.append(job)
+            ready = sum(j.link_state == "have" and j.id not in self.tasks for j in queued)
+            free = self.max_jobs - running - len(asked) - ready
+            need = [
+                j for j in queued if j.link_state == "need" and self._site_ready(site_of(j), now)
+            ]
+            for job in need[: max(0, free)]:
+                self.db.update(job.id, link_state="asked")
+                self._asked_at[job.id] = now
+                asked.append(job)
+        for job in asked:
+            self.emit(job.id)
+        return asked
+
+    def attach_link(self, job_id: int, url: str, headers: dict[str, str]) -> None:
+        with self.db.transaction():
+            job = self.db.get(job_id)
+            if job.link_state not in WAITING_LINK:
+                raise ValueError(f"job {job_id} is not waiting for a link")
+            self.db.update(
+                job_id, url=url, headers=json.dumps({**job.headers, **headers}), link_state="have"
+            )
+            self._asked_at.pop(job_id, None)
+        self.emit(job_id)
+        self._wake.set()
+
+    def link_failed(
+        self,
+        job_id: int,
+        error: str,
+        *,
+        rate_limited: bool = False,
+        retry_after: float | None = None,
+    ) -> None:
+        with self.db.transaction():
+            job = self.db.get(job_id)
+            if job.link_state not in WAITING_LINK:
+                return
+            if rate_limited:  # the site is busy, not the link bad: wait, don't count a failure
+                self._asked_at.pop(job_id, None)
+                self.site_limited(site_of(job), retry_after)
+                self.db.update(job_id, link_state="need")
+                self.emit(job_id)
+                return
+            tries = job.link_tries + 1
+            self._asked_at.pop(job_id, None)
+            if tries >= LINK_TRIES:
+                message = describe_link(error)
+                self.db.update(
+                    job_id, link_state="", link_tries=tries, status="failed", error=message
+                )
+            else:
+                self.db.update(job_id, link_state="need", link_tries=tries)
+        self.emit(job_id)
+
+    def _link_expired(self, job: Job, error: Exception) -> bool:
+        """Put a browser-linked job back to waiting when its link stopped working."""
+        status = getattr(error, "status", None)
+        if isinstance(error, httpx.HTTPStatusError):
+            status = error.response.status_code
+        if job.link_state != "have" or status not in EXPIRED or job.link_tries >= LINK_TRIES:
+            return False
+        self.db.update(
+            job.id,
+            only_if="running",
+            status="queued",
+            link_state="need",
+            link_tries=job.link_tries + 1,
+            error=None,
+        )
+        log.info("job %s: link expired (HTTP %s), asking the browser again", job.id, status)
+        return True
+
+    def _requeue_limited(self, job: Job, error: Exception) -> bool:
+        """The site is rate-limiting: queue the job again after a cooldown instead of failing it."""
+        limited, retry = rate_limit_of(error)
+        if not limited:
+            return False
+        count = self._limited.get(job.id, 0) + 1
+        if count > LIMIT_CAP:
+            return False
+        self._limited[job.id] = count
+        self.site_limited(site_of(job), retry)
+        fields = {"link_state": "need"} if job.link_state == "have" else {}
+        self.db.update(job.id, only_if="running", status="queued", error=None, **fields)
+        return True
 
     async def _run(self, job: Job, lock) -> None:
         log.info("job %s started (%s)", job.id, job.kind)
@@ -434,6 +627,12 @@ class JobQueue:
             expected = isinstance(error, (httpx.HTTPError, FetchError, StreamError, OSError))
             log.warning("job %s failed: %r", job.id, error, exc_info=not expected)
             current = self.db.get(job.id)  # the engine may have chosen the file by now
+            if self._requeue_limited(current, error):
+                self.emit(job.id)
+                return
+            if self._link_expired(current, error):
+                self.emit(job.id)
+                return
             folder = os.path.dirname(current.path or current.dest)
             message = describe(error, folder)
             self.db.update(job.id, only_if="running", status="failed", error=message)
@@ -502,6 +701,8 @@ class JobQueue:
             if job.dedupe:  # only jobs added with dedupe are remembered as finished
                 self.db.mark_finished(job.page_url)
         log.info("job %s done: %s", job_id, path)
+        self.site_ok(site_of(job))
+        self._limited.pop(job_id, None)
         self._ran = True
         _remove_parts(job)
 
@@ -565,3 +766,7 @@ def _remove_parts(job: Job) -> None:
     # Only stream jobs own such a folder; next to a plain file it would be the user's.
     if job.kind != "file":
         shutil.rmtree(parts_dir(job.path), ignore_errors=True)
+
+
+def describe_link(error: str) -> str:
+    return ("The browser could not get this video's link" + (f": {error}" if error else ""))[:300]

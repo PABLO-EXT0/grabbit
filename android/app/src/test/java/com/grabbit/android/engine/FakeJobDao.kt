@@ -26,6 +26,7 @@ class FakeJobDao : JobDao {
     override suspend fun getById(id: Long): DownloadJob? = null
     override suspend fun getPendingJobs() = emptyList<DownloadJob>()
     override suspend fun getAllUrls() = emptyList<String>()
+    override suspend fun getAll() = emptyList<DownloadJob>()
     override suspend fun insert(job: DownloadJob) = job.id
     override suspend fun updateStatus(id: Long, status: JobStatus, error: String?) {}
 

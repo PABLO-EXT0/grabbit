@@ -153,6 +153,7 @@ class AppService:
         categorize: bool | None = None,
         title: str | None = None,
         dedupe: bool = False,
+        needs_link: bool = False,
     ) -> int:
         """Queue a download and return its id. Raises ValueError for bad input.
 
@@ -173,6 +174,7 @@ class AppService:
             categorize=self.settings.categorize if categorize is None else categorize,
             title=title,
             dedupe=dedupe,
+            needs_link=needs_link,
         )
 
     def add_entry(

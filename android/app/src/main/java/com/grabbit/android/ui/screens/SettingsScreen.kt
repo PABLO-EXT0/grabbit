@@ -176,7 +176,7 @@ fun SettingsScreen(
             SettingCard(title = "Compress after download", visible = show("compress", "encode", "size", "shrink", "video")) {
                 var expanded by remember { mutableStateOf(false) }
                 Text(
-                    "Re-encodes videos to save space. Uses battery.",
+                    "Off = compress later only (Downloads menu → Compress videos). Otherwise re-encodes right after each download. Uses battery.",
                     style = MaterialTheme.typography.labelSmall,
                     color = GrabbitColors.Muted
                 )

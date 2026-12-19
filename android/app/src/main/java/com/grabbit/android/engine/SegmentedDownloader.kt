@@ -1,5 +1,6 @@
 package com.grabbit.android.engine
 
+import com.grabbit.android.core.InBrowser
 import android.content.Context
 import com.grabbit.android.core.BrowserSession
 import com.grabbit.android.core.Categories
@@ -198,7 +199,7 @@ object SegmentedDownloader {
             val response = opened.response
             if (!response.isSuccessful) {
                 // Overload answers are worth another try.
-                if (response.code == 429 || response.code >= 500) throw IOException("HTTP ${response.code} ${response.message}".trim())
+                if (response.code == 429 || response.code >= 500) throw IOException("HTTP ${response.code} ${response.message}${InBrowser.retryAfterSuffix(response.header("Retry-After"))}".trim())
                 opened.recordFailure()
                 // Several connections at once can be what the server refuses; one connection is tried next.
                 if (response.code == 403 && segmentCount > 1) throw ConnectionRefused()
@@ -344,7 +345,7 @@ object SegmentedDownloader {
                 net.open("GET", job.url, headers, "bytes=$offset-").use { opened ->
                     val resp = opened.response
                     if (!resp.isSuccessful) {
-                        if (resp.code == 429 || resp.code >= 500) throw IOException("HTTP ${resp.code}")
+                        if (resp.code == 429 || resp.code >= 500) throw IOException("HTTP ${resp.code}${InBrowser.retryAfterSuffix(resp.header("Retry-After"))}")
                         opened.recordFailure()
                         // 403 after a ranged GET with Referer, cookies and user agent: the signed link is spent.
                         error(if (resp.code == 403) KvsResolver.LINK_EXPIRED else refusal(resp.code))

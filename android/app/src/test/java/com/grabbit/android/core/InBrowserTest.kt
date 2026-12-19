@@ -32,12 +32,12 @@ class InBrowserTest {
         assertEquals(JobKind.YTDLP, DownloadManager.kindFor("https://x.test/v", JobKind.YTDLP, null, page))
     }
 
-    @Test fun onlyOneWebviewJobStartsAtATime() {
+    @Test fun webviewJobsRunInParallelUpToSlots() {
         val a = job(media, JobKind.WEBVIEW).copy(id = 1)
         val b = job(media, JobKind.WEBVIEW).copy(id = 2)
         val c = job("https://x.test/a.zip", JobKind.FILE).copy(id = 3)
-        assertEquals(listOf(1L, 3L), DownloadManager.pickStarts(listOf(a, b, c), emptySet(), 5).map { it.id })
-        assertEquals(listOf(3L), DownloadManager.pickStarts(listOf(a, b, c), setOf(1L), 5).map { it.id })
+        assertEquals(listOf(1L, 2L, 3L), DownloadManager.pickStarts(listOf(a, b, c), emptySet(), 5).map { it.id })
+        assertEquals(listOf(2L, 3L), DownloadManager.pickStarts(listOf(a, b, c), setOf(1L), 5).map { it.id })
     }
 
     @Test fun chunksAssembleInOrderWithOffsets() {
@@ -161,7 +161,15 @@ class InBrowserTest {
         assertTrue(InBrowser.isRateLimited("HTTP 403: page HTTP 403"))
         assertTrue(InBrowser.isRateLimited("HTTP 429: page HTTP 429"))
         assertTrue(InBrowser.isRateLimited("bot check"))
+        assertTrue(InBrowser.isRateLimited("HTTP 503: page HTTP 503"))
         assertFalse(InBrowser.isRateLimited("HTTP 404: page HTTP 404"))
+        assertEquals(7_000L, InBrowser.rateWaitMs(0, "HTTP 429 (retry-after 7)"))
+        assertEquals(30_000L, InBrowser.rateWaitMs(0, "HTTP 429"))
+        assertEquals(300_000L, InBrowser.rateWaitMs(99))
+        assertEquals(" (retry-after 5)", InBrowser.retryAfterSuffix("5"))
+        assertEquals("", InBrowser.retryAfterSuffix("Wed, 21 Oct 2026"))
+        assertTrue(InBrowser.isStorageLimited("HTTP 429 Too Many Requests"))
+        assertFalse(InBrowser.isStorageLimited("HTTP 404"))
         assertFalse(InBrowser.isRateLimited("no video found on the page"))
     }
 }
