@@ -30,3 +30,14 @@ Suites: `node --test extension/tests/*.test.js`, `.venv/bin/python -m pytest -q`
 ## Release
 Next version 1.5.10 (bump grabbit/__init__.py + extension/manifest.json; Android derives from it). Tag push v* needs PABLO's PC (Ryoku).
 Rules: never solve/bypass Bunny Shield.
+
+## Resolved (1.5.10)
+- **Hypothesis "app reuses a job by storage URL" is NOT true:** `ipc_server._answer` already dedupes only on `page_key(page_url)`
+  (`api.already_have`) and `db.add` never reuses a row by URL; a test now pins this (two pages sharing one file URL → two jobs).
+  `redirectOf` listeners are already filtered by `tabId`.
+- **Fixes anyway:** cross-tab lock (`extension/lock.js`, `kvsLock/kvsUnlock` in background.js; content.js `resolveFresh`)
+  so only one video page is read at a time across tabs (concurrent runs hit the site's challenge → resolve failures);
+  `sendAll` retries 4x with growing pause; `K.summary` shows "sent / already had / failed"; `page_key` unquotes (%-encoded
+  permalinks matched plain ones). Android `downloadKvsFromPage` skips permalinks already in the jobs table.
+- **Repro** (real Chromium + extension, 3 profiles at once 136/138/48 distinct videos): 322 ok adds → 322 jobs; re-run → 322 `skipped: already downloaded`, 0 new jobs.
+- Tests: node (lock, summary, retries), pytest (dedupe by page, shared URL, %-encoding).
