@@ -12,7 +12,9 @@ import com.grabbit.android.data.db.JobDao
 import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.model.JobKind
 import com.grabbit.android.data.model.JobStatus
+import com.grabbit.android.data.prefs.CompressMode
 import com.grabbit.android.data.prefs.SettingsRepository
+import com.grabbit.android.engine.VideoCompressor
 import com.grabbit.android.engine.InBrowserDownloader
 import com.grabbit.android.engine.SegmentedDownloader
 import com.grabbit.android.engine.YtDlpEngine
@@ -334,12 +336,18 @@ class DownloadManager(
                 }
             }
 
-            val finalName = exportedPath.substringAfterLast('/')
-            dao.updateFileInfo(job.id, exportedPath, finalName.ifBlank { job.title })
+            val compressMode = settingsRepository.settings.first().compress
+            val finalPath = if (compressMode != CompressMode.OFF) {
+                runCatching { DownloadService.update(context, activeTasks.size.coerceAtLeast(1), 100, "Compressing… ${job.title}") }
+                VideoCompressor.compress(context, exportedPath, compressMode)
+            } else exportedPath
+
+            val finalName = finalPath.substringAfterLast('/')
+            dao.updateFileInfo(job.id, finalPath, finalName.ifBlank { job.title })
             val size = (dao.getById(job.id)?.totalBytes ?: job.totalBytes).coerceAtLeast(1L)
             dao.updateProgress(job.id, size, size, 100f, 0L)
             dao.updateStatus(job.id, JobStatus.DONE, null)
-            runCatching { Alerts.finished(context, job.id, finalName.ifBlank { job.title }, exportedPath) }
+            runCatching { Alerts.finished(context, job.id, finalName.ifBlank { job.title }, finalPath) }
         } catch (_: CancellationException) {
             // Pause or cancel already updated status
         } catch (e: Throwable) {
