@@ -9,6 +9,7 @@ import {
   references,
 } from "./detect.js";
 import { kvsItem, sameSite } from "./kvsitem.js";
+import { createLock } from "./lock.js";
 import { takeOver } from "./takeover.js";
 import { backgroundCheck, dropStaleUpdate, reloadIfOutdated } from "./update.js";
 
@@ -268,6 +269,10 @@ async function redirectOf(tabId, url, pageUrl) {
   return found;
 }
 
+const lock = createLock();
+const acquireLock = lock.acquire;
+const releaseLock = lock.release;
+
 async function handle(message, sender) {
   // only our own pages (the popup) may name a tab; content scripts act on their own
   const ours = sender.url?.startsWith(chrome.runtime.getURL(""));
@@ -309,6 +314,8 @@ async function handle(message, sender) {
     } catch {}
     return { ok: true, url: same ? await redirectOf(tabId, message.url, sender.tab.url) : "" };
   }
+  if (message.type === "kvsLock" && !ours && sender.tab) return { ok: true, token: await acquireLock() };
+  if (message.type === "kvsUnlock" && !ours && sender.tab) return (releaseLock(message.token), { ok: true });
   if (message.type === "kvsStatus" && !ours && sender.tab) return jobStatus(message.id);
   if (message.type === "kvsVideo" && !ours && sender.tab) return sendKvs(tabId, message.item ?? {});
   const items = await getItems(tabId);
