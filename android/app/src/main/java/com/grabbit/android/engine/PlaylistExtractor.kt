@@ -89,9 +89,22 @@ object PlaylistExtractor {
             return@withContext fallback
         }
         // yt-dlp's own message (sign-in, DRM, unsupported) stays unless it reads like being blocked
-        if (blocked && KvsResolver.looksBlocked(failure?.message)) throw IllegalStateException(KvsResolver.CHALLENGE)
+        sheetBlockMessage(url, blocked, failure?.message)?.let { throw IllegalStateException(it) }
         throw ytResult.exceptionOrNull()
             ?: IllegalStateException("No playlist or videos found on this page.")
+    }
+
+    /**
+     * The sheet's own message instead of yt-dlp's, or null to keep yt-dlp's. [blocked]: the pre-fetch met a browser
+     * check. A KVS-shaped address that was blocked, or that yt-dlp calls "Unsupported URL" (what it says when a
+     * check hides the page), points the user to the Browser tab, where "Download all videos" runs in the loaded page.
+     */
+    internal fun sheetBlockMessage(url: String, blocked: Boolean, ytError: String?): String? {
+        val shaped = KvsResolver.isListingUrl(url) || KvsResolver.isVideoUrl(url)
+        val unsupported = ytError?.contains("Unsupported URL", ignoreCase = true) == true
+        if (shaped && (blocked || (unsupported && KvsResolver.isListingUrl(url)))) return KvsResolver.PLAYLIST_CHALLENGE
+        if (blocked && KvsResolver.looksBlocked(ytError)) return KvsResolver.CHALLENGE
+        return null
     }
 
     /**

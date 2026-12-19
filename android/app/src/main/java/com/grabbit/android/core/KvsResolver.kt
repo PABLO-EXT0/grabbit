@@ -15,6 +15,8 @@ import java.util.Locale
 object KvsResolver {
     const val CHALLENGE = "This site checks your browser first. Open the page in GrabBit's Browser tab " +
         "and use the Download button there."
+    const val PLAYLIST_CHALLENGE = "This site checks your browser first. Open this page in GrabBit's Browser tab " +
+        "and tap \u201cDownload all videos\u201d."
     const val USER_AGENT = FacebookResolver.USER_AGENT
     const val DEFAULT_LIMIT = 200
     const val MAX_PAGES = 100
@@ -46,6 +48,8 @@ object KvsResolver {
         "^(/[a-z]{2})?/(creators|models|pornstars|channels|members|playlists|categories|tags|sites|search)(/|$)",
         RegexOption.IGNORE_CASE
     )
+    // /playlists/<id>/<slug>/ : its videos are the same path with ?video=<slug>
+    private val PLAYLIST_PATH = Regex("^((/[a-z]{2})?/playlists/[^/]+/[^/]+)/?$", RegexOption.IGNORE_CASE)
     private val PAIR = Regex("([A-Za-z_]\\w*)\\s*:\\s*(['\"])((?:\\\\.|(?!\\2).)*)\\2", RegexOption.DOT_MATCHES_ALL)
     private val URL_KEY = Regex("^video_(alt_)?url\\d*$")
     private val HEIGHT = Regex("(\\d{3,4})\\s*p?", RegexOption.IGNORE_CASE)
@@ -186,8 +190,16 @@ object KvsResolver {
 
     // ---- listings ---------------------------------------------------------------------------------------
 
+    /** The `video=<slug>` of a /playlists/<id>/<slug>/ address, else null. */
+    fun playlistVideo(url: String): String? {
+        val parsed = url.toHttpUrlOrNull() ?: return null
+        if (!PLAYLIST_PATH.matches(parsed.encodedPath)) return null
+        return parsed.queryParameter("video")?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
     fun isVideoUrl(url: String): Boolean {
         val path = url.toHttpUrlOrNull()?.encodedPath ?: return false
+        if (playlistVideo(url) != null) return true
         if (VIDEO_PATH.containsMatchIn(path)) return true
         val slug = SLUG_VIDEO_PATH.find(path)?.groupValues?.get(2)?.lowercase() ?: return false
         return slug !in LISTING_WORDS && !slug.all(Char::isDigit) && !path.trimEnd('/').substringAfter("/$slug").startsWith("/page")
@@ -200,14 +212,31 @@ object KvsResolver {
 
     /** Video page links of a listing, in page order, once per video id. */
     fun videoLinks(html: String, baseUrl: String): List<Entry> {
-        val host = baseUrl.toHttpUrlOrNull()?.host
+        val base = baseUrl.toHttpUrlOrNull()
+        val host = base?.host
+        val listKey = base?.let { PLAYLIST_PATH.find(it.encodedPath)?.groupValues?.get(1)?.lowercase(Locale.ROOT) }
         val doc = Jsoup.parse(html, baseUrl)
         val seen = HashSet<String>()
         val out = ArrayList<Entry>()
         for (a in doc.select("a[href]")) {
             val link = a.absUrl("href").substringBefore('#').toHttpUrlOrNull() ?: continue
             if (link.host != host) continue
-            val m = VIDEO_PATH.find(link.encodedPath) ?: continue
+            val m = VIDEO_PATH.find(link.encodedPath)
+            if (m == null) {
+                val chosen = playlistVideo(link.toString())
+                val samePlaylist = listKey != null && PLAYLIST_PATH.find(link.encodedPath)
+                    ?.groupValues?.get(1)?.lowercase(Locale.ROOT) == listKey
+                if (chosen == null || !samePlaylist || !seen.add("pl:$chosen")) continue
+                val target = link.newBuilder().query(null).addQueryParameter("video", chosen).build()
+                val slugTitle = chosen.replace(Regex("[-_]+"), " ").trim()
+                val name = a.attr("title").trim()
+                    .ifBlank { a.selectFirst(".card-title, .title, strong.title")?.text().orEmpty().trim() }
+                    .ifBlank { a.text().trim() }
+                    .ifBlank { a.selectFirst("img")?.attr("alt").orEmpty().trim().takeUnless { it.lowercase(Locale.ROOT) in GENERIC_ALT }.orEmpty() }
+                    .ifBlank { slugTitle }
+                out += Entry(target.toString(), Categories.safeFileName(name.trim()))
+                continue
+            }
             if (!seen.add(m.groupValues[2])) continue
             val slug = link.pathSegments.filter { it.isNotEmpty() && !it.all(Char::isDigit) && it != "videos" && it != "video" }
                 .lastOrNull()?.replace('-', ' ').orEmpty()
@@ -236,6 +265,7 @@ object KvsResolver {
             val href = el.absUrl("href").substringBefore('#')
             val url = href.toHttpUrlOrNull() ?: continue
             if (url.host != listing.host || SKIP_PATH.containsMatchIn(url.encodedPath)) continue
+            if (url.queryParameter("video") != null) continue  // a video of the playlist, not another page
             if (href.trim().lowercase(Locale.ROOT).startsWith("javascript:")) continue
             out += Pager(href, null)
         }
@@ -243,7 +273,7 @@ object KvsResolver {
             ?.text()?.trim()?.toIntOrNull() ?: 1
         val base = listing.newBuilder().apply {
             for (name in listing.queryParameterNames.toList()) {
-                if (name == "mode" || name == "function" || name == "block_id" || name == "from" || name.startsWith("from_")) {
+                if (name == "mode" || name == "function" || name == "block_id" || name == "video" || name == "from" || name.startsWith("from_")) {
                     removeAllQueryParameters(name)
                 }
             }

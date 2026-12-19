@@ -43,3 +43,17 @@ test("listing crawl: pages, videos, failures skipped", async () => {
   });
   assert.deepEqual(out.items.map((i) => i.title), ["Clip 1", "Clip 3"]);
 });
+
+test("playlist ?video= page: the crawl reads each selected video's flashvars", async () => {
+  const list = "https://s.test/playlists/1/mix/";
+  const html = `<a href="/playlists/1/mix/?video=one" title="One">1</a><a href="/playlists/1/mix/?video=two" title="Two">2</a>`;
+  const out = await page.crawlListing({
+    html,
+    pageUrl: `${list}?video=one`,
+    fetchText: async (u) => ({ [`${list}?video=one`]: player("a1"), [`${list}?video=two`]: player("a2") })[u] ?? Promise.reject(new Error("404")),
+    sleep: async () => {},
+    progress: () => {},
+  });
+  assert.deepEqual(out.items.map((i) => i.title), ["One", "Two"]);
+  assert.equal(out.items[1].referer, `${list}?video=two`);
+});

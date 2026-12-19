@@ -285,4 +285,34 @@ class KvsResolverTest {
         assertFalse(KvsResolver.looksBlocked("ERROR: Unsupported URL: https://x.test/videos/1/"))
         assertFalse(KvsResolver.looksBlocked(null))
     }
+
+    private val playlistUrl = "https://pb.test/playlists/60376/some-list/"
+    private val playlistPage = """
+        <html><a href="/playlists/60376/some-list/?video=first-clip" title="First clip"><img alt="x"></a>
+        <a href="https://pb.test/playlists/60376/some-list/?video=second-clip&utm=1"><strong class="title">Second clip</strong></a>
+        <a href="/playlists/60376/some-list/?video=first-clip">again</a>
+        <a href="/playlists/999/other/?video=elsewhere">other playlist</a>
+        <a href="/playlists/60376/some-list/?page=2" rel="next">next</a>
+        <a href="/playlists/60376/some-list/?video=third-clip" class="next"></a>
+        <div class="pagination"><a href="/playlists/60376/some-list/?page=3">3</a></div></html>
+    """
+
+    @Test fun playlistVideoQueryIsAVideoPageAndPlainPlaylistIsAListing() {
+        assertTrue(KvsResolver.isVideoUrl("${playlistUrl}?video=first-clip"))
+        assertFalse(KvsResolver.isVideoUrl(playlistUrl))
+        assertFalse(KvsResolver.isVideoUrl("${playlistUrl}?page=2"))
+        assertTrue(KvsResolver.isListingUrl("${playlistUrl}?video=first-clip"))
+        assertTrue(KvsResolver.isListingUrl(playlistUrl))
+    }
+
+    @Test fun playlistVideoLinksAreVideosNotPagers() {
+        val links = KvsResolver.videoLinks(playlistPage, "${playlistUrl}?video=first-clip")
+        assertEquals(
+            listOf("${playlistUrl}?video=first-clip", "${playlistUrl}?video=second-clip", "${playlistUrl}?video=third-clip"),
+            links.map { it.url }
+        )
+        assertEquals(listOf("First clip", "Second clip", "third clip"), links.map { it.title })
+        val pagers = KvsResolver.pagers(playlistPage, "${playlistUrl}?video=first-clip").map { it.url }
+        assertEquals(listOf("${playlistUrl}?page=2"), pagers)
+    }
 }

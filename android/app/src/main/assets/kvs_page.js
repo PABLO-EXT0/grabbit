@@ -1,6 +1,6 @@
 // KVS (kt_player) support inside GrabBit's Android browser. Needs kvs.js (globalThis.GrabbitKVS) first.
 // Reads the page the WebView already loaded: it never refetches through a bot check and never solves one.
-// Single video: a "Download video" pill. Listing with 2+ videos: "Download all videos" (crawl in-page, same origin).
+// Player on the page: a "Download video" pill. 2+ video links: "Download all videos" (crawl in-page, same origin). Both can show.
 (function (root) {
   'use strict';
   var K = root.GrabbitKVS;
@@ -112,9 +112,7 @@
   // ---- UI (browser only) ----
   var doc = root.document;
   var host = null;
-  var label = null;
-  var state = '';
-  var busy = false;
+    var busy = false;
   var lastKey = '';
 
   function bridge() { return root.GrabbitBridge; }
@@ -140,15 +138,18 @@
     return send(payload);
   };
 
-  function build() {
-    host = doc.createElement('div');
-    host.style.cssText = 'all:initial;position:fixed;right:8px;bottom:80px;z-index:2147483647;display:none;touch-action:manipulation;';
-    var shadow = host.attachShadow({ mode: 'closed' });
+  var BUTTONS = [
+    { kind: 'video', text: 'Download video' },
+    { kind: 'listing', text: 'Download all videos' }
+  ];
+  var buttons = {};
+
+  function makeButton(def, shadow) {
     var btn = doc.createElement('button');
     btn.type = 'button';
-    btn.style.cssText = 'display:block;white-space:nowrap;cursor:pointer;border:0;border-radius:16px;padding:8px 14px;' +
+    btn.textContent = def.text;
+    btn.style.cssText = 'display:none;white-space:nowrap;cursor:pointer;border:0;border-radius:16px;padding:8px 14px;margin-top:6px;' +
       'font:600 13px sans-serif;background:#d4af37;color:#000;box-shadow:0 1px 4px rgba(0,0,0,.6);';
-    label = btn;
     var last = 0;
     function fire(e) {
       e.stopPropagation();
@@ -156,23 +157,43 @@
       var now = Date.now();
       if (now - last < 600 || busy) return;
       last = now;
-      onTap();
+      onTap(def.kind);
     }
     ['pointerdown', 'touchstart', 'mousedown'].forEach(function (t) {
       btn.addEventListener(t, function (e) { e.stopPropagation(); }, { capture: true, passive: true });
     });
     ['click', 'touchend'].forEach(function (t) { btn.addEventListener(t, fire, { capture: true, passive: false }); });
     shadow.appendChild(btn);
+    buttons[def.kind] = btn;
+  }
+
+  function build() {
+    host = doc.createElement('div');
+    host.style.cssText = 'all:initial;position:fixed;right:8px;bottom:80px;z-index:2147483647;display:none;touch-action:manipulation;';
+    var shadow = host.attachShadow({ mode: 'closed' });
+    var column = doc.createElement('div');
+    column.style.cssText = 'display:flex;flex-direction:column;align-items:flex-end;';
+    shadow.appendChild(column);
+    BUTTONS.forEach(function (def) { makeButton(def, column); });
     doc.documentElement.appendChild(host);
   }
 
-  async function onTap() {
-    if (state === 'video') {
-      if (!root.__grabbitKvsTap()) setText('No video found', 2000);
-      else setText('Sent', 1500);
+  function reset(kind) {
+    var def = BUTTONS.filter(function (d) { return d.kind === kind; })[0];
+    if (!busy && buttons[kind]) buttons[kind].textContent = def.text;
+  }
+
+  function setText(kind, text, ms) {
+    buttons[kind].textContent = text;
+    setTimeout(function () { reset(kind); }, ms);
+  }
+
+  async function onTap(kind) {
+    if (kind === 'video') {
+      if (!root.__grabbitKvsTap()) setText('video', 'No video found', 2000);
+      else setText('video', 'Sent', 1500);
       return;
     }
-    if (state !== 'listing') return;
     busy = true;
     try {
       var payload = await crawlListing({
@@ -185,37 +206,36 @@
           return t;
         },
         sleep: function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); },
-        progress: function (t) { label.textContent = t; }
+        progress: function (t) { buttons.listing.textContent = t; }
       });
-      if (send(payload)) setText('Sent ' + payload.items.length + ' videos', 3000);
-      else setText('No videos found', 3000);
+      busy = false;
+      if (send(payload)) setText('listing', 'Sent ' + payload.items.length + ' videos', 3000);
+      else setText('listing', 'No videos found', 3000);
     } catch (e) {
+      busy = false;
       report('crawl error ' + e);
-      setText('Failed', 3000);
+      setText('listing', 'Failed', 3000);
     } finally {
       busy = false;
     }
   }
 
-  function setText(text, ms) {
-    label.textContent = text;
-    setTimeout(function () { if (!busy) label.textContent = state === 'listing' ? 'Download all videos' : 'Download video'; }, ms);
-  }
-
+  /** Which buttons a page earns: the player's own video, and/or the list of videos it links to. */
   function evaluate() {
     var key = root.location.href + '|' + doc.getElementsByTagName('script').length + '|' + doc.getElementsByTagName('a').length;
     if (busy || key === lastKey) return;
     lastKey = key;
-    var next = '';
+    var video = false;
+    var listing = false;
     try {
-      if (liveFlashvars(root, doc)) next = 'video';
-      else if (K.videoLinks(doc.documentElement.outerHTML, String(root.location.href)).length >= 2) next = 'listing';
-    } catch (e) { next = ''; }
-    state = next;
-    if (!next) { if (host) host.style.display = 'none'; return; }
+      video = !!liveFlashvars(root, doc);
+      listing = K.videoLinks(doc.documentElement.outerHTML, String(root.location.href)).length >= 2;
+    } catch (e) { video = false; listing = false; }
+    if (!video && !listing) { if (host) host.style.display = 'none'; return; }
     if (!host) build();
     if (!host.isConnected) doc.documentElement.appendChild(host);
-    label.textContent = next === 'listing' ? 'Download all videos' : 'Download video';
+    buttons.video.style.display = video ? 'block' : 'none';
+    buttons.listing.style.display = listing ? 'block' : 'none';
     host.style.display = 'block';
   }
 

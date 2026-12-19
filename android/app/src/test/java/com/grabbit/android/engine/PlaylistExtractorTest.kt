@@ -117,4 +117,18 @@ class PlaylistExtractorTest {
         """.trimIndent()
         assertEquals(listOf("https://example.com/clear.mp4"), parse(json).entries.map { it.url })
     }
+
+    @Test
+    fun sheetShowsBrowserTabMessageForBlockedKvsPlaylists() {
+        val list = "https://pb.test/playlists/60376/some-list/"
+        val msg = com.grabbit.android.core.KvsResolver.PLAYLIST_CHALLENGE
+        // the pre-fetch met a check
+        assertEquals(msg, PlaylistExtractor.sheetBlockMessage(list, true, "ERROR: Unsupported URL: $list"))
+        // yt-dlp alone says Unsupported URL for a KVS listing path
+        assertEquals(msg, PlaylistExtractor.sheetBlockMessage(list, false, "ERROR: Unsupported URL: $list"))
+        // not KVS-shaped: yt-dlp's message stays
+        assertEquals(null, PlaylistExtractor.sheetBlockMessage("https://x.test/some/page", false, "ERROR: Unsupported URL: x"))
+        assertEquals(null, PlaylistExtractor.sheetBlockMessage(list, false, "ERROR: Sign in to confirm"))
+        assertEquals(true, msg.contains("tap \u201cDownload all videos\u201d."))
+    }
 }
