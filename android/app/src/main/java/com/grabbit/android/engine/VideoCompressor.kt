@@ -20,6 +20,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import kotlin.coroutines.resume
 
@@ -42,19 +43,20 @@ object VideoCompressor {
         val tmp = File(src.parentFile, ".${src.nameWithoutExtension}.grabbit-compress.mp4")
         try {
             val bitrate = withContext(Dispatchers.IO) { probeBitrate(src, mode) } ?: return path
-            tmp.delete()
-            val ok = withContext(Dispatchers.Main) { transcode(context, src, tmp, bitrate) }
+            tmp.delete() // a leftover from an interrupted run of the same file
+            val limitMs = maxOf(10 * 60_000L, 3 * probeDurationMs(src))
+            val ok = withContext(Dispatchers.Main) {
+                withTimeoutOrNull(limitMs) { transcode(context, src, tmp, bitrate) } ?: false
+            }
             if (!ok || !tmp.isFile || tmp.length() <= 0L || tmp.length() >= src.length()) {
                 tmp.delete()
                 return path
             }
             val dest = File(src.parentFile, src.nameWithoutExtension + ".mp4")
             if (dest != src && dest.exists()) { tmp.delete(); return path }
-            if (!src.delete()) { tmp.delete(); return path }
-            if (!tmp.renameTo(dest)) {
-                // Keep the compressed result rather than lose both.
-                tmp.copyTo(dest, overwrite = true); tmp.delete()
-            }
+            // renameTo replaces an existing dest atomically, so the original is never left missing.
+            if (!tmp.renameTo(dest)) { tmp.delete(); return path }
+            if (dest != src) src.delete()
             return dest.absolutePath
         } catch (e: CancellationException) {
             tmp.delete()
@@ -63,6 +65,18 @@ object VideoCompressor {
             Log.w(TAG, "compression failed for $path", e)
             tmp.delete()
             return path
+        }
+    }
+
+    private fun probeDurationMs(src: File): Long {
+        val r = MediaMetadataRetriever()
+        return try {
+            r.setDataSource(src.absolutePath)
+            r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } catch (e: Exception) {
+            0L
+        } finally {
+            runCatching { r.release() }
         }
     }
 
