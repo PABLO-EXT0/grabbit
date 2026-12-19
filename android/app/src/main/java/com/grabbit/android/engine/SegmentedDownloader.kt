@@ -46,7 +46,11 @@ object SegmentedDownloader {
     ): String {
         StorageHelper.requireDownloadsAccess(context)
         val workDir = File(StorageHelper.stagingDir(context), "job_${job.id}")
-        val finished = fetch(httpClient, dao, job, workDir, onProgress = onProgress)
+        val finished = withFreshLink(
+            job,
+            resolve = { old -> freshLink(old, httpClient) },
+            discard = { dao.deleteSegments(job.id); workDir.deleteRecursively() }
+        ) { current -> fetch(httpClient, dao, current, workDir, onProgress = onProgress) }
         val subFolder = job.destDir.takeIf { it.isNotBlank() && it != "Downloads/Grabbit" }
         val exported = StorageHelper.exportToDownloads(
             context = context,
@@ -56,6 +60,46 @@ object SegmentedDownloader {
         )
         workDir.deleteRecursively()
         return exported
+    }
+
+    const val RELINK_TRIES = 2
+
+    /**
+     * A link that stopped working ("Link expired") is read again from the video page, at most [RELINK_TRIES]
+     * times. [resolve] returns the job with a new link, or null when the page has none; a bot check is never retried.
+     */
+    internal suspend fun <T> withFreshLink(
+        job: DownloadJob,
+        resolve: suspend (DownloadJob) -> DownloadJob?,
+        discard: suspend () -> Unit = {},
+        run: suspend (DownloadJob) -> T
+    ): T {
+        var current = job
+        var relinks = 0
+        while (true) {
+            try {
+                return run(current)
+            } catch (e: IllegalStateException) {
+                currentCoroutineContext().ensureActive()
+                if (relinks >= RELINK_TRIES || job.pageUrl.isNullOrBlank() || e.message != KvsResolver.LINK_EXPIRED) throw e
+                relinks++
+                current = resolve(current) ?: throw e
+                discard()  // the partial file belongs to the old link
+            }
+        }
+    }
+
+    /** The page's current link for [job], read with the in-app browser's session if the job came from there. */
+    private suspend fun freshLink(job: DownloadJob, httpClient: OkHttpClient): DownloadJob? = withContext(Dispatchers.IO) {
+        val page = job.pageUrl ?: return@withContext null
+        val headers = parseHeaders(job.headersJson)
+        val cookie = if (BrowserSession.HEADER in headers) browserCookies(page) else null
+        val resolved = try {
+            KvsResolver.resolveWithCookies(page, cookie, headers["User-Agent"], httpClient)
+        } catch (e: KvsResolver.NoVideoException) {
+            return@withContext null
+        }  // a ChallengeException passes up: the bot check is reported, not solved
+        KvsResolver.pick(resolved.variants, job.maxHeight)?.let { job.copy(url = it.url) }
     }
 
     /** Downloads job.url into workDir and returns the file only if every byte arrived. */

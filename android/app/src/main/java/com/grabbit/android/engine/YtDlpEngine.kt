@@ -212,8 +212,15 @@ object YtDlpEngine {
         return exportedPath to size
     }
 
+    /** A link that answers "410 Gone" or "403 Forbidden" (signed link spent); a sign-in or bot check is not one. */
+    internal fun isDeadLink(message: String): Boolean {
+        val text = message.lowercase()
+        if ("not a bot" in text || "sign in" in text || "log in" in text) return false
+        return "HTTP Error 410" in message || "HTTP Error 403" in message
+    }
+
     /**
-     * Some sites now and then hand out media links that already answer "410 Gone".
+     * Some sites now and then hand out media links that already answer "410 Gone" or "403 Forbidden".
      * Running yt-dlp again reads the page again and gets new ones.
      */
     internal suspend fun <T> retryDeadLinks(pauseMs: Long = 5_000, beforeRetry: () -> Unit, attempt: suspend () -> T): T {
@@ -223,7 +230,7 @@ object YtDlpEngine {
             } catch (e: Exception) {
                 // Pausing kills yt-dlp, which throws: that must not start another try.
                 currentCoroutineContext().ensureActive()
-                if ("HTTP Error 410" !in errorMessage(e.message)) throw e
+                if (!isDeadLink(errorMessage(e.message))) throw e
             }
             delay(pauseMs)
             beforeRetry()
