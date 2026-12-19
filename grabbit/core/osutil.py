@@ -40,6 +40,7 @@ def data_dir() -> Path:
     return Path(base) / "grabbit"
 
 
+BELOW_NORMAL = 0x00004000  # BELOW_NORMAL_PRIORITY_CLASS
 MARKER_LIFE = 600.0  # seconds; a helper that died must not block Grabbit for good
 
 
@@ -105,6 +106,18 @@ def replace(source: Path, target: Path) -> None:
 def quiet() -> dict:
     """Popen arguments that keep a console program from opening a window on Windows."""
     return {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
+
+
+def low_priority() -> dict:
+    """Popen arguments that start a CPU-hungry child below normal priority (Windows)."""
+    return {"creationflags": subprocess.CREATE_NO_WINDOW | BELOW_NORMAL} if WINDOWS else {}
+
+
+def lower_priority(pid: int) -> None:
+    """Nice a freshly spawned child (POSIX; Windows uses `low_priority()` at spawn)."""
+    if not WINDOWS:
+        with suppress(OSError, AttributeError):
+            os.setpriority(os.PRIO_PROCESS, pid, 15)
 
 
 def own_session() -> dict:

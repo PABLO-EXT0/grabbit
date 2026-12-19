@@ -13,17 +13,27 @@ from pathlib import Path
 import httpx
 
 from .categories import category
+from .compressq import CompressEvent, CompressQueue
 from .db import Database, Job
 from .osutil import data_dir, find_tool
 from .probe import filename_from
 from .queue import Event, JobQueue, QueueEvent, quality_capable
 from .rules import SiteRule, find_rule
 from .schedule import is_active
+from .settings import COMPRESS, Settings
 from .settings import KEY as SETTINGS_KEY
-from .settings import Settings
 from .streams.ytdlp import BROWSERS, usable
 
-__all__ = ["Event", "HistoryPage", "Job", "Manager", "QueueEvent", "Settings", "link_kind"]
+__all__ = [
+    "CompressEvent",
+    "Event",
+    "HistoryPage",
+    "Job",
+    "Manager",
+    "QueueEvent",
+    "Settings",
+    "link_kind",
+]
 
 DEFAULT_SEGMENTS = 8
 MAX_SEGMENTS = 32
@@ -79,6 +89,7 @@ class Manager:
             site_gap=site_gap,
         )
         self._queue.refresh_settings()
+        self._compress = CompressQueue(self._db, self._queue._lock)
 
     async def __aenter__(self):
         self.start()
@@ -91,7 +102,30 @@ class Manager:
         self._queue.start()
 
     async def close(self) -> None:
+        await self._compress.close()
         await self._queue.close()
+
+    # --- compressing finished downloads later
+
+    def compress_later(self, job_ids: list[int], preset: str) -> list[int]:
+        """Queue finished videos for compression, one at a time; returns the accepted ids."""
+        if preset not in COMPRESS or preset == "off":
+            raise ValueError("pick a compression preset")
+        return self._compress.enqueue(list(job_ids), preset)
+
+    async def cancel_compress(self) -> None:
+        """Stop the running compression (the file stays as it was) and clear the queue."""
+        await self._compress.cancel()
+
+    @property
+    def compressing(self) -> bool:
+        return self._compress.busy
+
+    def subscribe_compress(self, maxsize: int = 1000) -> asyncio.Queue[CompressEvent]:
+        return self._compress.subscribe(maxsize)
+
+    def unsubscribe_compress(self, queue: asyncio.Queue) -> None:
+        self._compress.unsubscribe(queue)
 
     async def wait_idle(self) -> None:
         await self._queue.wait_idle()

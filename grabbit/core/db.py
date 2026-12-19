@@ -48,6 +48,7 @@ ADDED_COLUMNS = {
     "categorize": "INTEGER NOT NULL DEFAULT 0",  # sort into a subfolder by file type
     "title": "TEXT",  # the page's title: a fallback name for a yt-dlp page download
     "speed_profile": "TEXT",  # a profile's name, from a site rule: an extra cap for this job
+    "compressed_from": "INTEGER",  # size before a later compression; NULL or 0: never compressed
 }
 
 
@@ -72,6 +73,7 @@ class Job:
     categorize: int
     title: str | None = None
     speed_profile: str | None = None
+    compressed_from: int | None = None
 
 
 @dataclass

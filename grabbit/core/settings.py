@@ -35,7 +35,8 @@ class Settings:
     site_rules: list[SiteRule] = field(default_factory=list)  # the first match wins
     takeover_min_bytes: int = 10 * MIB  # browser downloads smaller than this are left alone
     theme: str = "auto"
-    compress: str = "off"  # re-encode finished videos to H.265; one of COMPRESS
+    compress: str = "off"  # re-encode finished videos to H.265; one of COMPRESS: the default preset
+    compress_after_download: bool = False  # re-encode right after each download (else on demand)
 
     def validate(self) -> None:
         names = [p.name for p in self.profiles]
@@ -59,6 +60,9 @@ class Settings:
             raise ValueError(f"theme must be one of {', '.join(THEMES)}")
         if self.compress not in COMPRESS:
             raise ValueError(f"compress must be one of {', '.join(COMPRESS)}")
+
+        if not isinstance(self.compress_after_download, bool):
+            raise ValueError("compress_after_download must be true or false")
 
     def profile(self, name: str | None = None) -> SpeedProfile:
         """The named profile (default: the active one); unknown names mean unlimited."""
