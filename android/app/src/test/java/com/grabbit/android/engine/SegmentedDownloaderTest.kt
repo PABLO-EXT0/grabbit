@@ -108,4 +108,33 @@ class SegmentedDownloaderTest {
         runBlocking { dao.insertSegments(listOf(SegmentEntity(1, 0, 0, body.size.toLong(), body.size.toLong()))) }
         assertArrayEquals(body, fetch(job()).readBytes())
     }
+
+    private fun relink(job: DownloadJob, resolved: DownloadJob?, failures: Int, error: String = com.grabbit.android.core.KvsResolver.LINK_EXPIRED): Pair<Int, String> {
+        var calls = 0
+        val result = runBlocking {
+            runCatching {
+                SegmentedDownloader.withFreshLink(job, resolve = { resolved }) { j ->
+                    if (++calls <= failures) error(error)
+                    j.url
+                }
+            }.getOrElse { "failed" }
+        }
+        return calls to result
+    }
+
+    @Test fun anExpiredFileLinkIsReadAgainFromItsPage() {
+        val page = job().copy(pageUrl = "https://site.test/v/")
+        assertEquals(2 to "https://new/", relink(page, page.copy(url = "https://new/"), 1))
+    }
+
+    @Test fun readingTheLinkAgainStopsAtTheCap() {
+        val page = job().copy(pageUrl = "https://site.test/v/")
+        assertEquals(3 to "failed", relink(page, page, 9))
+    }
+
+    @Test fun withoutAPageOrForOtherErrorsNothingIsRead() {
+        assertEquals(1 to "failed", relink(job(), job(), 9))
+        val page = job().copy(pageUrl = "https://site.test/v/")
+        assertEquals(1 to "failed", relink(page, page, 9, "The server sent a web page instead of the file"))
+    }
 }
