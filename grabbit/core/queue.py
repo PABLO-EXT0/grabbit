@@ -9,6 +9,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import sqlite3
 from contextlib import suppress
@@ -54,6 +55,16 @@ LIMIT_CAP = 200  # a job given up on only after this many limits in a row
 def site_of(job: Job) -> str:
     """The site a job belongs to: its page's host, else its file's."""
     return (urlsplit(job.page_url or job.url).hostname or "").lower()
+
+
+def _has_page(job: Job) -> bool:
+    """A job whose link the browser never sent but whose page it can open again for a new one."""
+    return (
+        job.link_state == ""
+        and job.kind in ("file", "stream")
+        and bool(job.page_url)
+        and job.page_url != job.url
+    )
 
 
 def rate_limit_of(error: Exception) -> tuple[bool, float | None]:
@@ -570,7 +581,12 @@ class JobQueue:
         status = getattr(error, "status", None)
         if isinstance(error, httpx.HTTPStatusError):
             status = error.response.status_code
-        if job.link_state != "have" or status not in EXPIRED or job.link_tries >= LINK_TRIES:
+        if status is None and isinstance(error, StreamError):  # a stream tool names it in words
+            found = re.search(r"HTTP(?: Error)? (\d{3})", str(error))
+            status = int(found.group(1)) if found else None
+        if status not in EXPIRED or job.link_tries >= LINK_TRIES:
+            return False
+        if job.link_state != "have" and not _has_page(job):
             return False
         self.db.update(
             job.id,
