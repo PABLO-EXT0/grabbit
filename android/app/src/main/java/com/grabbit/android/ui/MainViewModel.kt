@@ -44,7 +44,8 @@ data class SniffedMedia(
     val title: String,
     val kind: JobKind,
     val headersJson: String,
-    val detectedAtMs: Long = System.currentTimeMillis()
+    val detectedAtMs: Long = System.currentTimeMillis(),
+    val fromPrimaryView: Boolean = true,
 )
 
 data class PlaylistUiState(
@@ -411,11 +412,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     is BrowserCompat.VideoTapPlan.Unresolved ->
                         "Couldn't tell which video this is. Tap the video to open it, then try again."
                     is BrowserCompat.VideoTapPlan.Page -> {
-                        downloadManager.enqueue(
-                            url = plan.url,
-                            title = pageTitle,
-                            headersJson = sessionHeaders(plan.url)
+                        val now = System.currentTimeMillis()
+                        val observed = BrowserCompat.observedForTap(
+                            plan, pageUrl,
+                            _sniffedMedia.value.filter {
+                                it.fromPrimaryView && now - it.detectedAtMs in 0L..120_000L
+                            },
+                            SniffedMedia::url, SniffedMedia::pageUrl,
                         )
+                        if (observed != null) {
+                            // Identical destination, kind, and headers to an explicit Sniffer download.
+                            downloadManager.enqueue(
+                                url = observed.url,
+                                title = pageTitle.ifBlank { observed.title },
+                                kind = observed.kind,
+                                headersJson = observed.headersJson,
+                                pageUrl = observed.pageUrl,
+                            )
+                        } else {
+                            downloadManager.enqueue(
+                                url = plan.url,
+                                title = pageTitle,
+                                headersJson = sessionHeaders(plan.url)
+                            )
+                        }
                         "Added to downloads"
                     }
                     is BrowserCompat.VideoTapPlan.Direct -> {
@@ -444,11 +464,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pageTitle: String,
         cookies: String?,
         userAgent: String?,
-        requestHeaders: Map<String, String> = emptyMap()
+        requestHeaders: Map<String, String> = emptyMap(),
+        fromPrimaryView: Boolean = true,
     ) {
         val cleanUrl = mediaUrl.trim()
-        val existing = _sniffedMedia.value
-        if (SniffFilter.isJunk(cleanUrl) || existing.any { it.url == cleanUrl }) return
+        if (SniffFilter.isJunk(cleanUrl)) return
 
         val kind = mediaKind(cleanUrl)
         val headers = mediaHeaders(cookies, userAgent, pageUrl, requestHeaders)
@@ -457,9 +477,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             cleanUrl.substringBefore('?').substringAfterLast('/', "video")
         }
 
-        val found = SniffedMedia(url = cleanUrl, pageUrl = pageUrl, title = title, kind = kind, headersJson = headers)
-        // Requests are intercepted on several threads at once.
-        _sniffedMedia.update { list -> if (list.any { it.url == cleanUrl }) list else listOf(found) + list.take(49) }
+        val found = SniffedMedia(
+            url = cleanUrl, pageUrl = pageUrl, title = title, kind = kind, headersJson = headers,
+            fromPrimaryView = fromPrimaryView,
+        )
+        // Refresh repeat requests, without adding duplicate rows or mistaking a popup for this page.
+        _sniffedMedia.update { list -> listOf(found) + list.filterNot { it.url == cleanUrl }.take(49) }
     }
 
     fun clearSniffedMedia() {

@@ -370,7 +370,7 @@ fun BrowserSnifferScreen(
     currentTitle: String,
     sniffedMedia: List<SniffedMedia>,
     onPageChanged: (url: String, title: String?) -> Unit,
-    onMediaSniffed: (mediaUrl: String, pageUrl: String, pageTitle: String, cookies: String?, ua: String?, headers: Map<String, String>) -> Unit,
+    onMediaSniffed: (mediaUrl: String, pageUrl: String, pageTitle: String, cookies: String?, ua: String?, headers: Map<String, String>, fromPrimaryView: Boolean) -> Unit,
     onDownloadSniffed: (SniffedMedia) -> Unit,
     onDownloadCurrentPage: (url: String, title: String) -> Unit,
     onDownloadVideo: (plan: BrowserCompat.VideoTapPlan, pageUrl: String, pageTitle: String, ua: String?, onResult: (String) -> Unit) -> Unit,
@@ -698,7 +698,7 @@ fun BrowserSnifferScreen(
                                                 val cookies = runCatching {
                                                     CookieManager.getInstance().getCookie(reqUrl)
                                                 }.getOrNull()
-                                                onMediaSniffed(reqUrl, pageUrl, pageTitle, cookies, currentUa, req.requestHeaders.orEmpty())
+                                                onMediaSniffed(reqUrl, pageUrl, pageTitle, cookies, currentUa, req.requestHeaders.orEmpty(), false)
                                             }
                                             return super.shouldInterceptRequest(v, req)
                                         }
@@ -826,7 +826,7 @@ fun BrowserSnifferScreen(
                                     val cookies = runCatching {
                                         CookieManager.getInstance().getCookie(reqUrl)
                                     }.getOrNull()
-                                    onMediaSniffed(reqUrl, pageUrl, pageTitle, cookies, currentUa, request.requestHeaders.orEmpty())
+                                    onMediaSniffed(reqUrl, pageUrl, pageTitle, cookies, currentUa, request.requestHeaders.orEmpty(), true)
                                 }
                                 return super.shouldInterceptRequest(view, request)
                             }

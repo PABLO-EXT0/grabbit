@@ -49,7 +49,7 @@ object BrowserCompat {
     /** What the per-video Download button should do. */
     sealed class VideoTapPlan {
         /** Enqueue the page URL (yt-dlp resolves it). */
-        data class Page(val url: String, val reason: String) : VideoTapPlan()
+        data class Page(val url: String, val reason: String, val tryObserved: Boolean = false) : VideoTapPlan()
 
         /** Enqueue the plain media file with the browser's cookies. */
         data class Direct(val url: String) : VideoTapPlan()
@@ -61,8 +61,8 @@ object BrowserCompat {
     }
 
     /**
-     * Facebook and any blob:/MSE/non-file source always go through the page URL; the first of [permalink], [candidates] and
-     * the page URL that carries a Facebook video id wins; with none, the plan is [VideoTapPlan.Unresolved].
+     * For Facebook, the first link with a video ID wins. For a blob player, the caller can
+     * use a matching observed request before falling back to the page URL.
      */
     fun planVideoTap(
         src: String?,
@@ -87,7 +87,22 @@ object BrowserCompat {
             cleaned.startsWith("blob:") -> "blob source, page download"
             else -> "not a media file, page download"
         }
-        return VideoTapPlan.Page(target, reason)
+        return VideoTapPlan.Page(target, reason, tryObserved = !facebook && cleaned?.startsWith("blob:") == true)
+    }
+
+    /** Reuse one recent, non-fragment media request from this exact page. Never guess among videos. */
+    internal fun <T> observedForTap(
+        plan: VideoTapPlan.Page,
+        pageUrl: String,
+        candidates: Iterable<T>,
+        urlOf: (T) -> String,
+        pageOf: (T) -> String,
+    ): T? {
+        if (!plan.tryObserved || plan.url != pageUrl) return null
+        return candidates.asSequence().filter {
+            pageOf(it) == pageUrl && VideoBridge.directMediaUrl(urlOf(it)) != null &&
+                !SniffFilter.isJunk(urlOf(it))
+        }.distinctBy(urlOf).take(2).toList().singleOrNull()
     }
 
     /** Desktop pages are laid out on a wide viewport and zoomed out to fit the phone; mobile pages are not. */
