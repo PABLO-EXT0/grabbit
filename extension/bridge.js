@@ -37,14 +37,16 @@ export function toMessage(item) {
     );
   }
   const stream = item.kind === "hls" || item.kind === "dash";
+  // KVS: the video page is the Referer (hotlink check) and lets the app re-resolve an expired link
+  const kvs = !!item.kvs;
   const message = {
     type: "add",
     url: item.url,
     kind: item.kind,
     title: item.tabTitle,
     filename: item.filename,
-    referer: referer(item.pageUrl ?? "", item.url),
-    page_url: stream ? pageAddress(item.pageUrl ?? "") : "",
+    referer: kvs ? pageAddress(item.pageUrl ?? "") : referer(item.pageUrl ?? "", item.url),
+    page_url: stream || kvs ? pageAddress(item.pageUrl ?? "") : "",
     user_agent: item.userAgent?.replace(UNSENDABLE, ""),
     cookies: item.cookies
       .map((c) => (c.name ? `${c.name}=${c.value}` : c.value))

@@ -128,3 +128,9 @@ test("an app too old for playlists is told apart", async () => {
   assert.equal(reply.ok, false);
   assert.match(reply.error, /update the Grabbit app/i);
 });
+
+test("a KVS video keeps the full video page as Referer and page_url", () => {
+  const msg = toMessage(item({ kvs: true, pageUrl: "https://kvs.example/videos/1/x/?a=1#h", url: "https://cdn.example/v.mp4" }));
+  assert.equal(msg.referer, "https://kvs.example/videos/1/x/?a=1");
+  assert.equal(msg.page_url, "https://kvs.example/videos/1/x/?a=1");
+});

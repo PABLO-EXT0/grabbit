@@ -12,13 +12,17 @@ from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from urllib.parse import unquote
 
+import httpx
+
 from . import pagelinks
 from .api import _web_url
 from .osutil import find_tool, kill_group, own_session
 from .pagelinks import MANIFEST_SUFFIXES, MEDIA_SUFFIXES
 from .probe import filename_from, safe_name
+from .streams import kvs
 from .streams.base import DRM_MESSAGE, StreamError, best
 from .streams.facebook import LOGIN_REQUIRED, is_login_error, resolve
+from .streams.firefox import site_cookie
 from .streams.ytdlp import SIGN_IN, cookie_options
 
 LIMIT = 200  # listed unless the user asks for more
@@ -31,6 +35,14 @@ GENERIC = set(
     page""".split()
 )
 LOGIN = r"private (video|playlist)|sign.?in\b|\blog.?in\b|registered users|members.only|--cookies"
+
+
+PREFETCH_BYTES = 2_000_000
+_BLOCKED = re.compile(
+    r"\b(?:403|429|503)\b|forbidden|too many requests|unable to download|blocked|cloudflare"
+    r"|challenge|nothing readable",
+    re.I,
+)
 
 
 class PlaylistError(ValueError):
@@ -142,12 +154,53 @@ async def list_playlist(
     timeout = timeout or 120 + max(0, limit - LIMIT) / 5
     try:
         async with asyncio.timeout(timeout):
+            blocked = None
             try:
-                return parse(await _ask_ytdlp(url, limit, browser), url, limit=limit)
-            except _Unlisted as unlisted:
-                return await _read_links(url, limit, str(unlisted))
+                if found := await _kvs(url, limit, browser):
+                    return found
+            except kvs.Challenge as error:
+                blocked = error  # yt-dlp may still get through; if not, say why
+            try:
+                try:
+                    return parse(await _ask_ytdlp(url, limit, browser), url, limit=limit)
+                except _Unlisted as unlisted:
+                    return await _read_links(url, limit, str(unlisted))
+            except PlaylistError as error:
+                # only a failure that looks like being blocked is put down to the browser check;
+                # yt-dlp's own sign-in, DRM or unsupported-site message stays
+                if blocked and _BLOCKED.search(str(error)):
+                    raise PlaylistError(str(blocked)) from None
+                raise
     except TimeoutError:
         raise PlaylistError("Listing this page took too long.") from None
+
+
+async def _kvs(url: str, limit: int, browser: str = "") -> Playlist | None:
+    """The page as a KVS video or listing; None if it is anything else or can't be read."""
+    if not kvs.worth_trying(url):
+        return None
+    headers = {}
+    if cookie := await site_cookie(browser, kvs.cookie_domain(url)):
+        headers["Cookie"] = cookie  # sent to this site only, as the yt-dlp path does
+    async with httpx.AsyncClient(timeout=30) as client:
+        try:
+            status, html, final = await kvs.load(client, url, headers, PREFETCH_BYTES)
+        except StreamError:
+            return None  # the old path asks again
+        kind = kvs.classify(status, html, final)
+        if kind == "challenge":
+            raise kvs.Challenge(kvs.CHALLENGE)
+        if kind == "video" and (video := kvs.parse_video(html, final)):
+            entry = Entry(
+                "", "file", _title(video.title), 1, None, "", final, variants=video.variants
+            )
+            address, ext = choose(entry, None)
+            entry = replace(entry, url=address, ext=ext)
+            return Playlist(entry.title, [entry], False, single=True)
+        if kind == "listing":
+            found = await kvs.list_listing(url, limit, client, headers, first=(status, html, final))
+            return found if found.entries else None
+    return None
 
 
 async def _read_links(url: str, limit: int, otherwise: str) -> Playlist:

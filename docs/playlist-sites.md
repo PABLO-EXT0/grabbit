@@ -39,3 +39,15 @@ If an extractor cannot list a page, Grabbit can also read public media links and
 HTML players on the listing. Direct files and HLS/DASH manifests use their normal download
 engines. A playlist generated only in the browser may still need the sniffer;
 this fallback does not unlock private or DRM-protected media.
+
+## KVS sites (Kernel Video Sharing)
+
+Grabbit reads KVS sites itself, without yt-dlp. A video page (`/videos/<id>/<slug>/`, optional
+`/xx/` prefix) is recognised by its `kt_player` and `flashvars`; the MP4 links (plain or
+`function/0/` scrambled with the licence code) become quality choices, and the MP4 is fetched with
+the page as Referer. Listing pages (`creators`, `models`, `playlists`, `categories`, `tags`,
+`search`, ...) are followed through `rel="next"`, pagination links and KVS ajax pagers
+(`data-block-id` / `data-parameters="...;from:N"`), up to the requested limit and 100 pages.
+Pages that put a browser check in the way are reported, never solved: open the page in your
+browser and use the Download button there. Only addresses shaped like KVS video or list pages are
+read this way; everything else goes to yt-dlp as before.
