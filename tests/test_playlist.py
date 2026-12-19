@@ -7,7 +7,9 @@ import sys
 
 import pytest
 
+from grabbit.app.service import AppService, Settings
 from grabbit.core import pagelinks, playlist
+from grabbit.core.api import Manager
 from grabbit.core.playlist import PlaylistError, file_name, folder_name, parse
 from grabbit.core.streams import DRM_MESSAGE
 from tests.helpers import until
@@ -356,3 +358,56 @@ def test_bundled_ytdlp_is_found_without_path(monkeypatch):
     monkeypatch.setattr(osutil.shutil, "which", lambda *a, **k: None)
     program = osutil.find_tool("yt-dlp")
     assert program and Path(program).stem == "yt-dlp" and Path(program).is_file()
+
+
+async def test_fallback_routes_public_files_manifests_and_pages_separately(fake, file_server):
+    fake(UNSUPPORTED)
+    file_server.files = {
+        "list/": b'<a href="/clip.webm?download=1">File</a>'
+        b'<a href="/video.m3u8">HLS</a>'
+        b'<a href="/video.mpd">DASH</a>'
+        b'<video title="Player"><source src="/player.mp4"><source src="/alternate.webm"></video>'
+        b'<a href="/watch?v=7"><img src="t.jpg">Page</a>',
+    }
+    file_server.types = {"list/": "text/html"}
+    result = await playlist.list_playlist(file_server.url("list/"))
+    assert [(e.kind, e.ext, e.title) for e in result.entries] == [
+        ("file", ".webm", "File"),
+        ("stream", ".mp4", "HLS"),
+        ("stream", ".mp4", "DASH"),
+        ("file", ".mp4", "Player"),
+        ("ytdlp", ".mp4", "Page"),
+    ]
+    assert result.entries[0].url.endswith("/clip.webm?download=1")
+
+
+async def test_unusable_flat_entries_fall_back_to_public_page_links(fake, file_server):
+    fake(f"print({json.dumps(listing(flat('a-bare-id')))!r})\n")
+    file_server.files = {"list/": b'<a href="/clip.mp4">Clip</a>'}
+    file_server.types = {"list/": "text/html"}
+    result = await playlist.list_playlist(file_server.url("list/"))
+    assert result.guessed and result.entries[0].kind == "file"
+
+
+@pytest.mark.parametrize("route", ["de/playlists/123/weekly/", "de/creators/studio/videos/"])
+async def test_public_fallback_playlist_downloads_through_the_queue(
+    fake, file_server, tmp_path, route
+):
+    fake(UNSUPPORTED)
+    payload = b"media payload from the local test server" * 100
+    file_server.files = {
+        route: b'<title>Weekly clips</title><video title="Demo" src="/demo.webm"></video>',
+        "demo.webm": payload,
+    }
+    file_server.types = {route: "text/html", "demo.webm": "video/webm"}
+    settings = Settings(tmp_path / "playlist.ini")
+    folder = tmp_path / "downloads"
+    result = await playlist.list_playlist(file_server.url(route))
+    async with Manager(tmp_path / "jobs.db", interval=0.05) as manager:
+        service = AppService(manager, settings)
+        job_id = service.add_entry(result.entries[0], result.title, folder, None)
+        await asyncio.wait_for(manager.wait_idle(), timeout=10)
+        job = manager.get(job_id)
+    assert job.status == "done", job.error
+    assert job.path.name == "01 - Demo.webm"
+    assert job.path.read_bytes() == payload
