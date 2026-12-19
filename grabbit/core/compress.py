@@ -1,0 +1,156 @@
+"""Re-encode a finished video to H.265 (or H.264 when ffmpeg lacks libx265) to save space.
+
+`compress_video` writes a smaller sibling `<name>.compress.tmp` and leaves the original alone;
+the caller swaps it in as the very last step (`Result.output`), so an error, a cancel or a
+crash never costs the user the download.
+"""
+
+import asyncio
+import contextlib
+import json
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+
+from .osutil import find_tool, quiet
+
+log = logging.getLogger(__name__)
+
+PRESETS = ("off", "light", "balanced", "small")
+CRF = {"light": 24, "balanced": 28, "small": 32}
+CRF_X264 = {"light": 23, "balanced": 26, "small": 29}
+AUDIO_ONLY = {".mp3", ".m4a", ".aac", ".flac", ".wav", ".ogg", ".opus", ".wma", ".mka"}
+_TEXT_SUBS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
+TMP_SUFFIX = ".compress.tmp"
+_encoders: dict[str, bool] = {}
+
+
+@dataclass
+class Result:
+    status: str  # "compressed", "skipped" or "failed"
+    reason: str = ""
+    before: int = 0
+    after: int = 0
+    output: Path | None = None  # the finished temp file when status == "compressed"
+
+
+async def _run(*command: str) -> tuple[int, bytes]:
+    process = await asyncio.create_subprocess_exec(
+        *command,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        **quiet(),
+    )
+    try:
+        out, _ = await process.communicate()
+    except BaseException:  # cancelled: don't leave ffmpeg running
+        with contextlib.suppress(ProcessLookupError):
+            process.kill()
+        await process.wait()
+        raise
+    return process.returncode, out
+
+
+async def has_x265(ffmpeg: str) -> bool:
+    if ffmpeg not in _encoders:
+        try:
+            code, out = await _run(ffmpeg, "-hide_banner", "-encoders")
+            _encoders[ffmpeg] = code == 0 and b"libx265" in out
+        except OSError:
+            return False
+    return _encoders[ffmpeg]
+
+
+async def _probe(ffprobe: str, src: Path) -> list[dict]:
+    code, out = await _run(
+        ffprobe, "-v", "error", "-of", "json", str(src),
+        "-show_entries", "stream=index,codec_type,codec_name:stream_disposition=attached_pic",
+    )  # fmt: skip
+    if code != 0:
+        raise ValueError("unreadable")
+    return json.loads(out).get("streams", [])
+
+
+def _size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def _final_suffix(src: Path) -> str:
+    name = src.name.removesuffix(".part")
+    return Path(name).suffix.lower()
+
+
+def remove_stale_tmp(src: Path) -> None:
+    """Delete a leftover temp file from an interrupted compression of `src`."""
+    with contextlib.suppress(OSError):
+        src.with_name(src.name + TMP_SUFFIX).unlink()
+
+
+async def compress_video(src: Path, preset: str, ffmpeg: str, ffprobe: str | None = None) -> Result:
+    """Compress `src` (maybe a `.part` file) into a sibling temp file; `src` is never touched."""
+    if preset not in CRF:
+        return Result("skipped", "off")
+    suffix = _final_suffix(src)
+    if suffix in AUDIO_ONLY:
+        return Result("skipped", "audio file")
+    if suffix == ".webm":
+        return Result("skipped", "webm cannot hold H.265")
+    tmp = src.with_name(src.name + TMP_SUFFIX)
+    keep = False
+    remove_stale_tmp(src)
+    try:
+        before = (await asyncio.to_thread(src.stat)).st_size
+        ffprobe = ffprobe or find_tool("ffprobe")
+        if not ffprobe:
+            return Result("failed", "ffprobe is not installed", before)
+        streams = await _probe(ffprobe, src)
+        videos = [
+            s
+            for s in streams
+            if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")
+        ]
+        if not videos:
+            return Result("skipped", "no video", before)
+        if videos[0].get("codec_name") in ("hevc", "av1"):
+            return Result("skipped", "already efficient", before)
+        audios = [s for s in streams if s.get("codec_type") == "audio"]
+        subs = [s for s in streams if s.get("codec_type") == "subtitle"]
+        mkv = suffix == ".mkv"
+        if not mkv and any(s.get("codec_name") not in _TEXT_SUBS for s in subs):
+            return Result("skipped", "image subtitles", before)
+        x265 = await has_x265(ffmpeg)
+        command = [ffmpeg, "-v", "error", "-y", "-i", str(src)]
+        for s in videos + audios + subs:  # cover art and data streams are left out
+            command += ["-map", f"0:{s['index']}"]
+        command += ["-c:v", "libx265" if x265 else "libx264", "-preset", "medium"]
+        command += ["-crf", str((CRF if x265 else CRF_X264)[preset]), "-pix_fmt", "yuv420p"]
+        if x265 and not mkv:
+            command += ["-tag:v", "hvc1"]
+        for n, s in enumerate(audios):
+            if s.get("codec_name") == "aac":
+                command += [f"-c:a:{n}", "copy"]
+            else:
+                command += [f"-c:a:{n}", "aac", f"-b:a:{n}", "128k"]
+        if subs:
+            command += ["-c:s", "copy" if mkv else "mov_text"]
+        if not mkv:
+            command += ["-movflags", "+faststart"]
+        command += ["-f", "matroska" if mkv else "mp4", str(tmp)]
+        code, _ = await _run(*command)
+        after = await asyncio.to_thread(_size, tmp)
+        if code != 0 or after == 0:
+            return Result("failed", f"ffmpeg exited {code}", before)
+        if after >= before:
+            return Result("skipped", "no smaller", before, after)
+        keep = True
+        return Result("compressed", "", before, after, tmp)
+    except (OSError, ValueError) as error:
+        return Result("failed", repr(error))
+    finally:
+        if not keep:
+            with contextlib.suppress(OSError):
+                tmp.unlink()

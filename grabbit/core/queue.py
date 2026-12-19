@@ -19,9 +19,10 @@ from pathlib import Path
 import httpx
 
 from .categories import category
+from .compress import compress_video
 from .db import Database, Job
 from .errors import describe
-from .osutil import replace, try_lock
+from .osutil import find_tool, replace, try_lock
 from .probe import FetchError, safe_name
 from .ratelimit import TokenBucket
 from .schedule import is_active
@@ -99,6 +100,7 @@ class JobQueue:
         self.held = False
         self.now = datetime.now  # replaceable in tests
         self.settings = Settings()
+        self._compressed: dict[int, Path] = {}  # finished compress temp files awaiting the swap
         self._raw: str | None = None
         self.bucket = TokenBucket()  # the active profile's cap, for every job
         self.profile_buckets: dict[str, TokenBucket] = {}  # caps a site rule gave some jobs
@@ -425,8 +427,10 @@ class JobQueue:
                     report=partial(self._progress, job.id, job.kind),
                     **extra,
                 )
+            await self._compress(job.id)
             self._complete(job.id)
-        except Exception as error:  # whatever went wrong, the job must not stay 'running'
+        except Exception as error:
+            self._drop_compressed(job.id)  # whatever went wrong, the job must not stay 'running'
             expected = isinstance(error, (httpx.HTTPError, FetchError, StreamError, OSError))
             log.warning("job %s failed: %r", job.id, error, exc_info=not expected)
             current = self.db.get(job.id)  # the engine may have chosen the file by now
@@ -437,6 +441,42 @@ class JobQueue:
         if self.db.get(job.id).status in ("done", "failed"):
             lock.close()
 
+    async def _compress(self, job_id: int) -> None:
+        """Shrink the finished file before it is renamed; never fails the download."""
+        preset = self.settings.compress
+        if preset == "off":
+            return
+        try:
+            job = self.db.get(job_id)
+            if job.status != "running" or not job.path:
+                return
+            ffmpeg = find_tool(os.environ.get("GRABBIT_FFMPEG", "ffmpeg"))
+            if not ffmpeg:
+                return
+            src = part_path(job.path)
+            if not src.is_file():
+                return
+            log.info("job %s compressing (%s): %s", job_id, preset, job.path)
+            result = await compress_video(src, preset, ffmpeg)
+            if result.status == "failed":
+                log.warning(
+                    "job %s: compression failed, kept the original: %s", job_id, result.reason
+                )
+            else:
+                log.info("job %s compression %s: %s", job_id, result.status, result)
+                if result.output:
+                    self._compressed[job_id] = result.output
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            log.warning("job %s: compression error, kept the original: %r", job_id, error)
+
+    def _drop_compressed(self, job_id: int) -> None:
+        smaller = self._compressed.pop(job_id, None)
+        if smaller:
+            with suppress(OSError):
+                smaller.unlink()
+
     def _complete(self, job_id: int) -> None:
         with self.db.transaction():
             job = self.db.get(job_id)
@@ -445,7 +485,14 @@ class JobQueue:
             path = job.path
             if os.path.lexists(path):  # appeared while we were downloading
                 path = unique_path(path, self.db.claimed_paths(job_id))
-            replace(part_path(job.path), path)
+            part = part_path(job.path)
+            smaller = self._compressed.pop(job_id, None)
+            if smaller and smaller.is_file():
+                replace(smaller, part)  # the swap: the original is untouched until here
+                if job.kind == "file":  # streams count segments, not bytes
+                    size = part.stat().st_size
+                    self.db.update(job_id, size=size, downloaded=size)
+            replace(part, path)
             self.db.update(job_id, status="done", path=path)
         log.info("job %s done: %s", job_id, path)
         self._ran = True
@@ -460,6 +507,7 @@ class JobQueue:
                 self._discard(job_id)
             self.emit(job_id)
         finally:
+            self._drop_compressed(job_id)
             lock.close()
             del self.tasks[job_id]
             self._wake.set()

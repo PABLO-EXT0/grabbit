@@ -19,6 +19,14 @@ internal val Context.dataStore: DataStore<Preferences> by preferencesDataStore(n
 
 enum class ThemeMode { AUTO, DARK, LIGHT }
 
+/** Re-encode finished videos; [bitsPerPixel] sets the target bitrate (0 = off). */
+enum class CompressMode(val label: String, val bitsPerPixel: Double) {
+    OFF("Off", 0.0),
+    LIGHT("Light", 0.10),
+    BALANCED("Balanced", 0.07),
+    SMALL("Small", 0.045)
+}
+
 data class GrabbitSettings(
     val segments: Int = 8,
     val maxConcurrent: Int = 3,
@@ -28,7 +36,8 @@ data class GrabbitSettings(
     val playlistLimit: Int = 200,
     val wifiOnly: Boolean = false,
     val checkUpdates: Boolean = true,
-    val themeMode: ThemeMode = ThemeMode.AUTO
+    val themeMode: ThemeMode = ThemeMode.AUTO,
+    val compress: CompressMode = CompressMode.OFF
 )
 
 class SettingsRepository(private val context: Context) {
@@ -41,6 +50,7 @@ class SettingsRepository(private val context: Context) {
         val PLAYLIST_LIMIT = intPreferencesKey("playlist_limit")
         val WIFI_ONLY = booleanPreferencesKey("wifi_only")
         val CHECK_UPDATES = booleanPreferencesKey("check_updates")
+        val COMPRESS = stringPreferencesKey("compress")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val LIST_STATUS = stringPreferencesKey("list_status")
         val LIST_TYPE = stringPreferencesKey("list_type")
@@ -65,7 +75,8 @@ class SettingsRepository(private val context: Context) {
             playlistLimit = prefs[Keys.PLAYLIST_LIMIT] ?: 200,
             wifiOnly = prefs[Keys.WIFI_ONLY] ?: false,
             checkUpdates = prefs[Keys.CHECK_UPDATES] ?: true,
-            themeMode = ThemeMode.entries.firstOrNull { it.name == prefs[Keys.THEME_MODE] } ?: ThemeMode.AUTO
+            themeMode = ThemeMode.entries.firstOrNull { it.name == prefs[Keys.THEME_MODE] } ?: ThemeMode.AUTO,
+            compress = CompressMode.entries.firstOrNull { it.name == prefs[Keys.COMPRESS] } ?: CompressMode.OFF
         )
     }
 
@@ -93,6 +104,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setThemeMode(mode: ThemeMode) {
         context.dataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setCompress(mode: CompressMode) {
+        context.dataStore.edit { it[Keys.COMPRESS] = mode.name }
     }
 
     suspend fun setWifiOnly(enabled: Boolean) {
