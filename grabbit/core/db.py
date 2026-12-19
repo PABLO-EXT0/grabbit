@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from .categories import category
 
@@ -310,8 +310,8 @@ def page_key(url: str | None) -> str:
     parts = urlsplit(url.strip())
     if not parts.netloc:
         return ""
-    keep = [p for p in parts.query.split("&") if p.startswith("video=")]
-    path = parts.path.rstrip("/")
+    keep = [unquote(p) for p in parts.query.split("&") if p.startswith("video=")]
+    path = unquote(parts.path).rstrip("/")
     query = f"?{keep[0]}" if keep else (f"?{parts.query}" if parts.query else "")
     return f"{(parts.hostname or '').lower()}{path}{query}"
 

@@ -171,6 +171,18 @@
     }
     /** Resolve one video page right now: signed links are minted per page load and expire. */
     async function resolveFresh(link) {
+      // one video page at a time over every tab of the browser (see background.js)
+      let token = null;
+      try {
+        token = (await chrome.runtime.sendMessage({ type: "kvsLock" }))?.token ?? null;
+      } catch {}
+      try {
+        return await resolveLocked(link);
+      } finally {
+        if (token != null) chrome.runtime.sendMessage({ type: "kvsUnlock", token }).catch(() => {});
+      }
+    }
+    async function resolveLocked(link) {
       await pause();
       const page = await get(link.url);
       const info = K.resolve(page, link.url);
@@ -202,13 +214,12 @@
       });
       const handled = result.sent + result.skipped;
       if (!handled && !result.stopped) throw new Error(result.error || "No videos could be read from this list.");
-      const skipped = result.skipped ? `, skipped ${result.skipped} already downloaded` : "";
-      const bad = result.failed ? ` ${result.failed} could not be sent${result.error ? `: ${result.error}` : ""}.` : "";
+      const summary = K.summary(result, links.length);
       say(
         result.stopped
-          ? `Stopped. Sent ${result.sent}${skipped} of ${links.length}.${bad}`
+          ? `Stopped. ${summary}`
           : result.failed || result.skipped
-            ? `Sent ${result.sent}${skipped}.${bad} You can close this tab.`
+            ? `${summary} You can close this tab.`
             : `All ${result.sent} sent to Grabbit - you can close this tab.` +
               (direct ? ` ${direct} sent without a storage link (no redirect seen).` : ""),
       );

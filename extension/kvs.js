@@ -703,8 +703,8 @@
         break;
       }
       let done = false;
-      for (let attempt = 0; attempt < 2 && !done; attempt++) {
-        if (attempt) await o.sleep(gapMs); // a failed resolve/send: give the site a moment before the retry
+      for (let attempt = 0; attempt < (o.attempts ?? 4) && !done; attempt++) {
+        if (attempt) await o.sleep(gapMs * attempt); // a failed resolve/send: a growing pause before the retry
         o.progress?.({ index: i + 1, total: links.length, title: link.title ?? "", state: attempt ? "retrying" : "resolving" });
         let item = null;
         try {
@@ -730,8 +730,16 @@
     return out;
   }
 
+  /** "Sent 90, already had 40, failed 6 (of 136): reason." */
+  function summary(r, total) {
+    const parts = [`sent ${r.sent}`, `already had ${r.skipped}`, `failed ${r.failed}`];
+    const text = `${parts.join(", ")} (of ${total})`;
+    return text[0].toUpperCase() + text.slice(1) + (r.failed && r.error ? `: ${r.error}` : "") + ".";
+  }
+
   globalThis.GrabbitKVS = {
     sendAll,
+    summary,
     runBatch,
     parseFlashvars,
     decodeUrl,

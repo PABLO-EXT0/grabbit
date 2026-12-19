@@ -364,3 +364,31 @@ async def test_a_finished_video_is_skipped_even_after_its_job_is_removed(server,
     service.manager._db.mark_finished("https://site.test/videos/a/")
     assert await send(kvs_add("a")) == {"ok": True, "skipped": "already downloaded"}
     assert (await send(add(page_url="https://site.test/videos/a/")))["ok"]  # no dedupe flag: added
+
+
+async def test_two_videos_with_the_same_storage_link_are_both_queued(server, service):
+    """Dedupe keys on the video's page, never on the (possibly shared or reused) file URL."""
+    same = "http://127.0.0.1:1/shared.mp4"
+    assert (await send(add(url=same, page_url="https://site.test/videos/a/", dedupe=True)))[
+        "id"
+    ] == 1
+    reply = await send(add(url=same, page_url="https://site.test/videos/b/", dedupe=True))
+    assert reply["ok"] and reply.get("id") == 2 and "skipped" not in reply
+    assert len(service.manager.list()) == 2
+    # a different URL for a page already queued is still the same video
+    assert (
+        await send(
+            add(
+                url="http://127.0.0.1:1/other.mp4",
+                page_url="https://site.test/videos/a/",
+                dedupe=True,
+            )
+        )
+    )["skipped"]
+
+
+async def test_percent_encoded_page_urls_match_the_plain_ones(server, service):
+    first = kvs_add("caf\u00e9", page_url="https://site.test/videos/caf%C3%A9/")
+    assert (await send(first))["id"] == 1
+    reply = await send(kvs_add("x", page_url="https://site.test/videos/caf\u00e9"))
+    assert reply == {"ok": True, "skipped": "already downloaded"}

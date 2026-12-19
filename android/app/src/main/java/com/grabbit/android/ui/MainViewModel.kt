@@ -478,8 +478,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun downloadKvsFromPage(items: List<KvsPage.Item>, pageUrl: String, pageTitle: String, userAgent: String?) {
         viewModelScope.launch {
             val message = try {
-                val chosen = KvsPage.choose(items, settings.value.maxHeight)
-                if (chosen.isEmpty()) "No downloadable video found on this page." else {
+                val all = KvsPage.choose(items, settings.value.maxHeight)
+                // a video page already queued or downloaded (same permalink) is not added again
+                val have = app.database.jobDao().getAllUrls().toSet()
+                val chosen = all.filter { !(it.permalink && it.url in have) }
+                val already = all.size - chosen.size
+                if (all.isEmpty()) "No downloadable video found on this page."
+                else if (chosen.isEmpty()) "All $already videos were already added." else {
                     val batch = chosen.map { c ->
                         // Permalink-only: the in-browser job opens the video page itself and resolves the link then.
                         if (c.permalink) return@map BatchItem(
@@ -495,7 +500,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     val folder = if (batch.size > 1) Categories.safeFileName(pageTitle.ifBlank { "KVS videos" }, "KVS videos") else ""
                     downloadManager.enqueueBatch(batch, destSubFolder = folder.ifBlank { "Downloads/Grabbit" })
-                    if (batch.size == 1) "Added to downloads" else "Added ${batch.size} videos to downloads"
+                    val extra = if (already > 0) " ($already already added)" else ""
+                    (if (batch.size == 1) "Added to downloads" else "Added ${batch.size} videos to downloads") + extra
                 }
             } catch (e: Exception) {
                 "Download failed: ${e.message ?: e::class.simpleName}"
