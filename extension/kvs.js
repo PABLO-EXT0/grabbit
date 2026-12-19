@@ -567,14 +567,17 @@
   }
 
   /**
-   * Send a list of videos to the app one at a time: each link is resolved just before it is sent
-   * (signed links expire, and a newer one can cancel older ones) and the next one waits until the
-   * app says the job is over. Everything with side effects is passed in, so tests can fake it.
+   * Send a list of videos to the app through a bounded pipeline. Each link is resolved just before
+   * it is sent (signed links expire, and a newer one can cancel older ones), one resolve at a time
+   * (the redirect capture uses the tab). The next one is resolved and sent as soon as fewer than
+   * `concurrency` (default 3) jobs are active and the previously sent one has started downloading
+   * (or is done). If a job fails while newer links were minted after it, the rest of the batch runs
+   * one at a time. Everything with side effects is passed in, so tests can fake it.
    *   resolve(link) -> item | null (throws to skip), send(item) -> {ok, id?, error?},
    *   status(id) -> {ok, status?, downloaded?, error?}, sleep(ms), now(), stopped() -> bool,
    *   progress({index, total, title, state}).
    * An app that answers "Unknown request." to a status query is an old one: its next video is sent
-   * after a fixed gap instead.
+   * after a fixed gap instead, one at a time.
    */
   async function runBatch(links, o) {
     const pollMs = o.pollMs ?? 2000;
@@ -582,55 +585,88 @@
     const gapMs = o.gapMs ?? 5000;
     const now = o.now ?? Date.now;
     const out = { sent: 0, failed: 0, skipped: 0, stopped: false, legacy: false, error: "" };
-    /** "done" or "failed" once the job is over. */
-    async function wait(id) {
-      if (!out.legacy && id == null) out.legacy = true;
-      if (out.legacy) return (await o.sleep(gapMs), "done");
-      let last = -1;
-      let since = now();
-      let misses = 0;
-      for (;;) {
-        await o.sleep(pollMs);
-        const r = await o.status(id);
-        if (!r?.ok) {
-          if (r?.error === "Unknown request.") return ((out.legacy = true), await o.sleep(gapMs), "done");
-          if (++misses >= 5) return (await o.sleep(gapMs), "done"); // cannot tell: do not stall the rest
-          continue;
-        }
-        misses = 0;
-        if (r.status === "done") return "done";
-        if (["failed", "cancelled", "gone"].includes(r.status)) return ((out.error ||= r.error ?? ""), "failed");
-        if (r.downloaded !== last) (last = r.downloaded, (since = now()));
-        else if (now() - since > idleMs) return ((out.error ||= "The download stalled."), "failed");
-      }
-    }
-    for (let i = 0; i < links.length; i++) {
-      if (o.stopped?.()) return ((out.stopped = true), out);
-      const link = links[i];
-      const tell = (state) => o.progress?.({ index: i + 1, total: links.length, title: link.title ?? "", state });
-      let result = "failed";
-      let resolved = false;
-      for (let attempt = 0; attempt < 2 && result === "failed"; attempt++) {
-        tell(attempt ? "retrying" : "resolving");
+    let cap = Math.max(1, Math.floor(o.concurrency ?? 3));
+    const pending = links.map((link, i) => ({ i, link, attempt: 0, resolved: false }));
+    const active = [];
+    let seq = 0;
+    let lastSent = null;
+    const tell = (t, state) => o.progress?.({ index: t.i + 1, total: links.length, title: t.link.title ?? "", state });
+    const finish = (t, result) => {
+      if (result === "done") out.sent++;
+      else if (t.resolved) out.failed++;
+      else out.skipped++;
+    };
+    /** Resolve and send one task; it joins `active`, or is finished/queued for a retry. */
+    async function start(t) {
+      for (; t.attempt < 2; t.attempt++) {
+        tell(t, t.attempt ? "retrying" : "resolving");
         let item = null;
         try {
-          item = await o.resolve(link); // a fresh link every time
+          item = await o.resolve(t.link); // a fresh link every time
         } catch (error) {
           out.error ||= error?.message ?? "";
         }
         if (!item) continue;
-        resolved = true;
-        tell("downloading");
+        t.resolved = true;
+        tell(t, "downloading");
         const reply = await o.send(item);
         if (!reply?.ok) {
           out.error ||= reply?.error ?? "";
           continue;
         }
-        result = await wait(reply.id);
+        if (!out.legacy && reply.id == null) out.legacy = true;
+        if (out.legacy) return (await o.sleep(gapMs), finish(t, "done"));
+        t.id = reply.id;
+        t.seq = ++seq;
+        t.started = false;
+        t.last = -1;
+        t.since = now();
+        t.misses = 0;
+        active.push(t);
+        lastSent = t;
+        return;
       }
-      if (result === "done") out.sent++;
-      else if (resolved) out.failed++;
-      else out.skipped++;
+      finish(t, "failed");
+    }
+    /** "running", "done" or "failed" for one active job. */
+    async function poll(t) {
+      const r = await o.status(t.id);
+      if (!r?.ok) {
+        if (r?.error === "Unknown request.") return ((out.legacy = true), await o.sleep(gapMs), "done");
+        if (++t.misses >= 5) return (await o.sleep(gapMs), "done"); // cannot tell: do not stall the rest
+        return "running";
+      }
+      t.misses = 0;
+      if (r.status === "done") return "done";
+      if (["failed", "cancelled", "gone"].includes(r.status)) return ((out.error ||= r.error ?? ""), "failed");
+      if (r.status === "running" && r.downloaded > 0) t.started = true;
+      if (r.downloaded !== t.last) (t.last = r.downloaded, (t.since = now()));
+      else if (now() - t.since > idleMs) return ((out.error ||= "The download stalled."), "failed");
+      return "running";
+    }
+    for (;;) {
+      if (o.stopped?.()) out.stopped = true;
+      if (!out.stopped && pending.length && active.length < (out.legacy ? 1 : cap) && !(lastSent && active.includes(lastSent) && !lastSent.started)) {
+        await start(pending.shift());
+        continue;
+      }
+      if (!active.length) {
+        if (out.stopped || !pending.length) break;
+        continue;
+      }
+      await o.sleep(pollMs);
+      for (const t of [...active]) {
+        const result = await poll(t);
+        if (result === "running") continue;
+        active.splice(active.indexOf(t), 1);
+        if (result === "done") finish(t, "done");
+        else {
+          // a newer link was minted after this one: it may have cancelled it, so go one at a time
+          if (active.some((a) => a.seq > t.seq)) cap = 1;
+          if (t.attempt < 1 && !out.stopped) (t.attempt++, pending.unshift(t));
+          else finish(t, "failed");
+        }
+      }
     }
     return out;
   }
