@@ -135,3 +135,20 @@ async def test_a_bot_check_is_not_taken_for_an_expired_link(manager, tmp_path):
     assert not manager._queue._requeue_limited(job, StreamError("unrelated"))
     assert manager._queue._requeue_limited(job, challenge)  # ...waited out, never re-asked
     assert manager.get(job.id).link_tries == 0
+
+
+async def test_a_challenge_past_the_cap_fails_without_asking_again(manager, tmp_path):
+    job = running_job(manager, tmp_path, "stream")
+    challenge = FetchError("HTTP 403", 403, 30, True)
+    manager._queue._limited[job.id] = queue.LIMIT_CAP
+    assert not manager._queue._requeue_limited(job, challenge)
+    assert not manager._queue._link_expired(job, challenge)
+    assert manager.get(job.id).link_tries == 0
+    assert manager.get(job.id).link_state != "need"
+
+
+async def test_a_ytdlp_sign_in_check_is_never_asked_again(manager, tmp_path):
+    job = running_job(manager, tmp_path, "stream")
+    error = StreamError("ERROR: HTTP Error 403: Sign in to confirm you're not a bot")
+    assert not manager._queue._link_expired(job, error)
+    assert manager.get(job.id).link_tries == 0

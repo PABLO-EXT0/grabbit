@@ -578,6 +578,11 @@ class JobQueue:
 
     def _link_expired(self, job: Job, error: Exception) -> bool:
         """Put a browser-linked job back to waiting when its link stopped working."""
+        text = str(error).lower()
+        if rate_limit_of(error)[0] or any(
+            word in text for word in ("not a bot", "sign in", "log in", "captcha", "challenge")
+        ):
+            return False  # a bot check is never cured by asking the browser again
         status = getattr(error, "status", None)
         if isinstance(error, httpx.HTTPStatusError):
             status = error.response.status_code
