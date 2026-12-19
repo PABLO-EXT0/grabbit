@@ -240,7 +240,7 @@ async function handle(message, sender) {
   }
   if (message.type === "downloadVideo") {
     if (message.kvs && !ours) return sendKvs(tabId, { ...message.kvs, pageUrl: sender.tab.url });
-    const item = pickItem(items, message.src);
+    const item = pickItem(items, message.src, sender.tab?.url);
     if (item) return download(tabId, item);
     // no stream seen (blob:/MSE player): let the app try the page itself
     const { url, title } = sender.tab;

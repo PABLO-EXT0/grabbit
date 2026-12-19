@@ -202,3 +202,85 @@ test("playlist ?video= links are videos, ?page= and video= are never mixed up", 
   assert.equal(globalThis.GrabbitKVS.playlistVideo(base), "first-clip");
   assert.equal(globalThis.GrabbitKVS.playlistVideo("https://pb.test/playlists/60376/some-list/"), "");
 });
+
+// ---- Astro OpenPlayer pages (synthetic fixtures mirroring pimpbunny's structure) ----------------------
+
+const PB = "https://pb.example.com/de/playlists/21297/example-list/";
+
+test("openPlayerSources decodes Astro tuples and HTML escapes, best first, never the vast link", () => {
+  const found = K.openPlayerSources(fixture("openplayer_video.html"), PB);
+  assert.deepEqual(found.map((v) => v.height), [1080, 720, 480, 360]);
+  assert.deepEqual(found.map((v) => v.label), ["1080p", "720p", "480p", "360p"]);
+  assert.ok(found.every((v) => v.url.startsWith("https://pb.example.com/get_video/28/")));
+  assert.ok(found.every((v) => !/vast|vesexihutunujo/.test(v.url)));
+  assert.match(found[0].url, /484231_1080p\.mp4\/\?v-acctoken=FAKE1080&v-exp=1$/); // &amp; unescaped
+  assert.match(found[2].url, /\/484231\.mp4\//); // bare name: height from the label
+});
+
+test("openPlayerSources falls back to initialSource, ignores other islands and bad JSON", () => {
+  const props = JSON.stringify({ initialSource: [0, "https://pb.example.com/get_video/1/a/b/c/c_720p.mp4/?t=1"], vastUrl: [0, "https://x.vesexihutunujo.com/v"] });
+  const tag = (name, p) => `<astro-island component-url="/_astro/${name}.js" props='${p}'></astro-island>`;
+  assert.deepEqual(K.openPlayerSources(tag("OpenPlayer.x", props)).map((v) => v.height), [720]);
+  assert.deepEqual(K.openPlayerSources(tag("Other.x", props)), []);
+  assert.deepEqual(K.openPlayerSources(tag("OpenPlayer.x", "{not json")), []);
+  const onlyVast = JSON.stringify({ sources: [1, [[0, { src: [0, "https://ads.vesexihutunujo.com/a.mp4"] }]]] });
+  assert.deepEqual(K.openPlayerSources(tag("OpenPlayer.x", onlyVast)), []);
+});
+
+test("resolve: flashvars first, then OpenPlayer, then the <video> tag", () => {
+  const op = K.resolve(fixture("openplayer_video.html"), PB);
+  assert.equal(op.via, "openplayer");
+  assert.equal(op.title, "Example Clip & More");
+  assert.equal(op.variants.length, 4);
+  const flash = K.resolve(fixture("video.html"), "https://site.test/videos/2/x/");
+  assert.equal(flash.via, "flashvars");
+  const tag = K.resolve(`<video id="videoplayer" src="https://pb.example.com/get_video/1/a/b/c/c_480p.mp4/?t=1"></video>
+    <video src="https://ads.vesexihutunujo.com/ad.mp4"></video>`, PB);
+  assert.equal(tag.via, "videotag");
+  assert.deepEqual(tag.variants.map((v) => v.height), [480]);
+  assert.equal(K.resolve("<html></html>", PB).variants.length, 0);
+});
+
+test("isVideoPage accepts an OpenPlayer ?video= page; the playlist is also a listing", () => {
+  const html = fixture("openplayer_playlist.html");
+  assert.equal(K.isVideoPage(`${PB}?video=clip-1`, html), true);
+  assert.equal(K.isListing(`${PB}?video=clip-1`, html), true);
+  assert.equal(K.isVideoPage("https://pb.example.com/de/models/x/", "<html></html>"), false);
+});
+
+test("isMainMedia: same site and /get_video/, /get_file/ or .mp4 only; ad hosts never", () => {
+  const page = "https://www.pb.example.com/de/playlists/1/x/";
+  assert.equal(K.isMainMedia("https://pb.example.com/get_video/1/a/b/c/c.mp4/?t=1", page), true);
+  assert.equal(K.isMainMedia("https://cdn.pb.example.com/get_file/1/a/b.mp4", page), true);
+  assert.equal(K.isMainMedia("https://pb.example.com/files/clip.mp4", page), true);
+  assert.equal(K.isMainMedia("https://pb.example.com/files/clip.jpg", page), false);
+  assert.equal(K.isMainMedia("https://other.test/get_video/1/a.mp4", page), false);
+  assert.equal(K.isMainMedia("https://vesexihutunujo.com/get_video/a.mp4", page), false);
+  assert.equal(K.siteOf("https://a.b.example.co.uk/x"), "example.co.uk");
+});
+
+test("videoLinks on an Astro playlist: all 12 items incl. the active one, titles from span or img alt", () => {
+  const html = fixture("openplayer_playlist.html");
+  const links = K.videoLinks(html, `${PB}?video=clip-1`);
+  assert.equal(links.length, 12);
+  assert.equal(links[0].url, `https://pb.example.com/de/playlists/21297/example-list/?video=clip-1`);
+  assert.equal(links[0].title, "Example Clip 1");
+  assert.equal(links[11].title, "Example Clip 12");
+  // the same list under another locale prefix is still the same playlist
+  assert.equal(K.videoLinks(html, "https://pb.example.com/playlists/21297/example-list/").length, 12);
+  const alt = K.videoLinks(`<a href="/playlists/1/x/?video=s"><img alt="From alt"></a>`, "https://pb.example.com/playlists/1/x/");
+  assert.equal(alt[0].title, "From alt");
+});
+
+test("pagers: Go to page N links go forward only, keep per_page, drop ?video=", () => {
+  const html = fixture("openplayer_playlist.html");
+  const url = `${PB}?video=clip-1`;
+  assert.deepEqual(K.pagers(html, url, url), [
+    `${PB}?page=2&per_page=12`,
+    `${PB}?page=3&per_page=12`,
+  ]);
+  // on page 2, page 2 itself and earlier are not followed
+  const p2 = `${PB}?page=2&per_page=12`;
+  assert.deepEqual(K.pagers(html, p2, p2), [`${PB}?page=3&per_page=12`]);
+  assert.ok(K.pagers(html, url, url).every((u) => !u.includes("video=")));
+});

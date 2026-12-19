@@ -128,6 +128,10 @@ object PlaylistExtractor {
         val title = Jsoup.parse(page.html).title()
         val flashvars = KvsResolver.parseFlashvars(page.html)
         if (flashvars.isNotEmpty() && KvsResolver.isVideoPage(page.html)) return singleKvs(url, page.html, title, existingUrls)
+        // OpenPlayer (Astro) page of one video: /videos/<slug>/ or a playlist ?video=<slug> address
+        if (KvsResolver.isVideoUrl(url) && KvsResolver.openPlayerSources(page.html, page.url).isNotEmpty()) {
+            return singleKvs(url, page.html, title, existingUrls)
+        }
         val links = KvsResolver.videoLinks(page.html, page.url)
         val looksLikeKvs = links.isNotEmpty() && !KvsResolver.isVideoUrl(url) && (
             KvsResolver.isListingUrl(url) || KvsResolver.pagers(page.html, page.url).any { it.page != null } ||
@@ -154,7 +158,8 @@ object PlaylistExtractor {
     }
 
     private fun singleKvs(url: String, html: String, title: String, existingUrls: Set<String>): PlaylistResult {
-        val name = KvsResolver.parseFlashvars(html)["video_title"]?.takeIf { it.isNotBlank() } ?: title.ifBlank { "Video" }
+        val name = KvsResolver.parseFlashvars(html)["video_title"]?.takeIf { it.isNotBlank() }
+            ?: KvsResolver.openPlayerTitle(html) ?: title.ifBlank { "Video" }
         val safe = Categories.safeFileName(name, "Video")
         return PlaylistResult(
             title = safe,

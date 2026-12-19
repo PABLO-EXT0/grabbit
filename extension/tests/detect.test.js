@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addItem, classify, fileName, formatSize, groupSegment, pickItem } from "../detect.js";
+import { addItem, classify, fileName, formatSize, groupSegment, mainCandidates, pickItem } from "../detect.js";
 
 const response = (url, headers = {}, extra = {}) => ({
   url,
@@ -161,4 +161,29 @@ test("googlevideo: SABR streams, live segments and non-media are not items", () 
   assert.deepEqual(ump, { sabr: true });
   assert.equal(classify(response(`${GV}&live=1&sq=5`, {})), null);
   assert.equal(classify(response("https://rr5---sn-x.googlevideo.com/videoplayback?itag=18", {})), null);
+});
+
+test("a KVS-style /get_video/…_720p.mp4/?token link is a video", () => {
+  const found = classify(response("https://pb.test/get_video/28/abc/484000/484231/484231_720p.mp4/?v-acctoken=x", { "content-type": "video/mp4", ...BIG }));
+  assert.equal(found.kind, "video");
+  const noType = classify(response("https://pb.test/get_video/28/abc/484000/484231/484231_720p.mp4/?v-acctoken=x", BIG));
+  assert.equal(noType?.kind, "video");
+});
+
+test("pickItem: ad media never wins, a same-site video file beats another site's", () => {
+  const item = (url, size) => ({ url, kind: "video", contentType: "video/mp4", size });
+  const own = item("https://pb.test/get_video/1/a/b/c_720p.mp4/?t=1", 5_000_000);
+  const ad = item("https://vesexihutunujo.com/ad.mp4", 9_000_000);
+  const cdn = item("https://cdn.other.test/clip.mp4", 8_000_000);
+  assert.equal(pickItem([ad, cdn, own], undefined, "https://pb.test/de/playlists/1/x/?video=y"), own);
+  assert.equal(pickItem([ad, cdn], undefined, "https://pb.test/de/playlists/1/x/"), cdn);
+  assert.equal(pickItem([ad, own], undefined), own);
+});
+
+test("mainCandidates: a same-site mp4 doesn't hide an HLS stream", () => {
+  const hls = { url: "https://cdn.other.test/v/index.m3u8", kind: "hls" };
+  const mp4 = { url: "https://pb.test/clip.mp4", kind: "video" };
+  assert.deepEqual(mainCandidates([hls, mp4], "https://pb.test/watch/1"), [hls, mp4]);
+  const own = { url: "https://pb.test/get_video/1/a/b/c_720p.mp4/?t=1", kind: "video" };
+  assert.deepEqual(mainCandidates([hls, mp4, own], "https://pb.test/watch/1"), [mp4, own]);
 });

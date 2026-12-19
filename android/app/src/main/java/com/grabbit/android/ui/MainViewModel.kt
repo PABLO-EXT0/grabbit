@@ -375,8 +375,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _playlistState.value = PlaylistUiState()
     }
 
+    /** A file name that keeps the media extension ("…/get_file/…/12_720p.mp4/" has none in its last segment). */
+    private fun directTitle(pageTitle: String, url: String): String {
+        val ext = SniffFilter.extOf(url).takeIf { it in VideoBridge.MEDIA_EXTENSIONS } ?: "mp4"
+        val base = pageTitle.ifBlank { url.substringBefore('?').trimEnd('/').substringAfterLast('/', "video") }
+        return if (mediaKind(url) == JobKind.FILE) Categories.withExtension(base, ext) else base
+    }
+
     private fun mediaKind(url: String): JobKind {
-        val ext = url.substringBefore('?').substringBefore('#').substringAfterLast('.', "").lowercase()
+        val ext = SniffFilter.extOf(url)
         return if (ext == "m3u8" || ext == "mpd") JobKind.STREAM else JobKind.FILE
     }
 
@@ -444,7 +451,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val direct = plan.url
                         downloadManager.enqueue(
                             url = direct,
-                            title = pageTitle.ifBlank { direct.substringBefore('?').substringAfterLast('/', "video") },
+                            title = directTitle(pageTitle, direct),
                             kind = mediaKind(direct),
                             headersJson = mediaHeaders(browserCookies(direct), userAgent, pageUrl),
                             pageUrl = pageUrl

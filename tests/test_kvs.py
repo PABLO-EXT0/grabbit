@@ -429,3 +429,72 @@ def test_playlist_video_query_links_are_videos_not_pagers():
     assert kvs.next_pages(html, base, base) == ["https://pb.test/playlists/60376/some-list/?page=2"]
     assert kvs.playlist_video(base) == "first-clip"
     assert kvs.playlist_video("https://pb.test/playlists/60376/some-list/") == ""
+
+
+# --- Astro "OpenPlayer" pages (synthetic fixtures mirroring pimpbunny) --------------------------
+
+PB = "https://pb.example.com/de/playlists/21297/example-list/"
+
+
+def synthetic(name: str) -> str:
+    return (REAL / f"openplayer_{name}.html").read_text(encoding="utf8")
+
+
+def test_open_player_sources_decode_tuples_and_never_the_ad():
+    found = kvs.open_player_sources(synthetic("video"), PB)
+    assert [h for h, _, _ in found] == [360, 480, 720, 1080]
+    assert all(u.startswith("https://pb.example.com/get_video/28/") for _, u, _ in found)
+    assert not any("vesexihutunujo" in u or "vast" in u for _, u, _ in found)
+    assert found[-1][1].endswith("484231_1080p.mp4/?v-acctoken=FAKE1080&v-exp=1")
+    assert "/484231.mp4/" in found[1][1]
+    assert all(ext == ".mp4" for _, _, ext in found)
+
+
+def test_open_player_fallbacks_and_filters():
+    def island(name, props):
+        return f"<astro-island component-url='/_astro/{name}.js' props='{props}'></astro-island>"
+
+    initial = (
+        '{"initialSource":[0,"https://pb.example.com/get_video/1/a/b/c/c_720p.mp4/?t=1"],'
+        '"vastUrl":[0,"https://x.vesexihutunujo.com/v"]}'
+    )
+    assert [h for h, _, _ in kvs.open_player_sources(island("OpenPlayer.x", initial))] == [720]
+    assert kvs.open_player_sources(island("Other.x", initial)) == ()
+    assert kvs.open_player_sources(island("OpenPlayer.x", "{not json")) == ()
+    ad = '{"sources":[1,[[0,{"src":[0,"https://ads.vesexihutunujo.com/a.mp4"]}]]]}'
+    assert kvs.open_player_sources(island("OpenPlayer.x", ad)) == ()
+    tag = (
+        '<video id="videoplayer" src="https://pb.example.com/get_video/1/a/b/c/c_480p.mp4/?t=1">'
+        '</video><video src="https://ads.vesexihutunujo.com/ad.mp4"></video>'
+    )
+    assert [h for h, _, _ in kvs.video_tag_sources(tag, PB)] == [480]
+
+
+def test_parse_video_and_classify_for_an_open_player_page():
+    html = synthetic("video")
+    url = PB + "?video=clip-1"
+    video = kvs.parse_video(html, url)
+    assert video is not None
+    assert video.title == "Example Clip & More"
+    assert len(video.variants) == 4
+    assert kvs.classify(200, html, url) == "video"
+    assert kvs.parse_video("<html></html>", url) is None
+    assert not kvs.is_challenge(200, html)
+
+
+def test_astro_playlist_links_titles_and_forward_pagers():
+    html = synthetic("playlist")
+    url = PB + "?video=clip-1"
+    assert kvs.classify(200, html, url) == "video"  # a ?video= address is one video
+    links = kvs.video_links(html, url)
+    assert len(links) == 12
+    assert links[0] == (PB + "?video=clip-1", "Example Clip 1")
+    assert links[11][1] == "Example Clip 12"
+    assert len(kvs.video_links(html, "https://pb.example.com/playlists/21297/example-list/")) == 12
+    assert kvs.next_pages(html, url, url) == [
+        PB + "?page=2&per_page=12",
+        PB + "?page=3&per_page=12",
+    ]
+    p2 = PB + "?page=2&per_page=12"
+    assert kvs.next_pages(html, p2, p2) == [PB + "?page=3&per_page=12"]
+    assert kvs.classify(200, html, PB) == "listing"

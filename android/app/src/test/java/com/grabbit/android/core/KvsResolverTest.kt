@@ -315,4 +315,65 @@ class KvsResolverTest {
         val pagers = KvsResolver.pagers(playlistPage, "${playlistUrl}?video=first-clip").map { it.url }
         assertEquals(listOf("${playlistUrl}?page=2"), pagers)
     }
+
+    // ---- Astro OpenPlayer pages (synthetic fixtures mirroring pimpbunny) -------------------------------
+
+    private fun fx(name: String): String =
+        javaClass.classLoader!!.getResourceAsStream("kvs/$name")!!.bufferedReader().use { it.readText() }
+
+    private val pb = "https://pb.example.com/de/playlists/21297/example-list/"
+
+    @Test fun openPlayerSourcesDecodeTuplesAndEscapes() {
+        val found = KvsResolver.openPlayerSources(fx("openplayer_video.html"), pb)
+        assertEquals(listOf(1080, 720, 480, 360), found.map { it.height })
+        assertTrue(found.all { it.url.startsWith("https://pb.example.com/get_video/28/") })
+        assertTrue(found.none { "vast" in it.url || "vesexihutunujo" in it.url })
+        assertTrue(found[0].url.endsWith("484231_1080p.mp4/?v-acctoken=FAKE1080&v-exp=1"))
+        assertTrue("/484231.mp4/" in found[2].url)
+        assertEquals("Example Clip & More", KvsResolver.openPlayerTitle(fx("openplayer_video.html")))
+    }
+
+    @Test fun openPlayerFallbacksAndAdFiltering() {
+        fun island(name: String, props: String) = "<astro-island component-url=\"/_astro/$name.js\" props='$props'></astro-island>"
+        val initial = """{"initialSource":[0,"https://pb.example.com/get_video/1/a/b/c/c_720p.mp4/?t=1"],"vastUrl":[0,"https://x.vesexihutunujo.com/v"]}"""
+        assertEquals(listOf(720), KvsResolver.openPlayerSources(island("OpenPlayer.x", initial)).map { it.height })
+        assertTrue(KvsResolver.openPlayerSources(island("Other.x", initial)).isEmpty())
+        assertTrue(KvsResolver.openPlayerSources(island("OpenPlayer.x", "{not json")).isEmpty())
+        val ad = """{"sources":[1,[[0,{"src":[0,"https://ads.vesexihutunujo.com/a.mp4"]}]]]}"""
+        assertTrue(KvsResolver.openPlayerSources(island("OpenPlayer.x", ad)).isEmpty())
+    }
+
+    @Test fun pageVariantsOrderFlashvarsThenOpenPlayerThenVideoTag() {
+        assertEquals(4, KvsResolver.pageVariants(fx("openplayer_video.html"), pb).size)
+        val tag = """<video id="videoplayer" src="https://pb.example.com/get_video/1/a/b/c/c_480p.mp4/?t=1"></video>
+            <video src="https://ads.vesexihutunujo.com/ad.mp4"></video>"""
+        assertEquals(listOf(480), KvsResolver.pageVariants(tag, pb).map { it.height })
+        assertTrue(KvsResolver.pageVariants("<html></html>", pb).isEmpty())
+    }
+
+    @Test fun astroPlaylistLinksTitlesAndForwardPagers() {
+        val html = fx("openplayer_playlist.html")
+        val links = KvsResolver.videoLinks(html, "${pb}?video=clip-1")
+        assertEquals(12, links.size)
+        assertEquals("${pb}?video=clip-1", links[0].url)
+        assertEquals("Example Clip 1", links[0].title)
+        assertEquals("Example Clip 12", links[11].title)
+        assertEquals(12, KvsResolver.videoLinks(html, "https://pb.example.com/playlists/21297/example-list/").size)
+        val pagers = KvsResolver.pagers(html, "${pb}?video=clip-1")
+        assertEquals(listOf("${pb}?page=2&per_page=12", "${pb}?page=3&per_page=12"), pagers.map { it.url })
+        assertEquals(listOf(2, 3), pagers.map { it.page })
+        assertEquals(listOf("${pb}?page=3&per_page=12"), KvsResolver.pagers(html, "${pb}?page=2&per_page=12", current = 2).map { it.url })
+    }
+
+    @Test fun mainMediaFilter() {
+        val page = "https://www.pb.example.com/de/playlists/1/x/"
+        val own = "https://pb.example.com/get_video/1/a/b/c_720p.mp4/?t=1"
+        val ad = "https://vesexihutunujo.com/ad.mp4"
+        val cdn = "https://cdn.other.test/clip.mp4"
+        assertEquals(listOf(own), SniffFilter.mainCandidates(listOf(ad, cdn, own), page))
+        assertEquals(listOf(cdn), SniffFilter.mainCandidates(listOf(ad, cdn), page))
+        assertTrue(SniffFilter.isMediaUrl(own))
+        assertEquals(own, BrowserCompat.chooseRecorded(listOf(ad, cdn, own), pageUrl = page))
+        assertEquals("example.co.uk", SniffFilter.siteOf("https://a.b.example.co.uk/x"))
+    }
 }
