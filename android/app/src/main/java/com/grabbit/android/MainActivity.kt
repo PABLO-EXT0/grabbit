@@ -326,8 +326,20 @@ class MainActivity : ComponentActivity() {
         handleShareIntent(intent)
     }
 
+    // An in-browser download runs JS in the Browser tab's WebView: don't let it freeze when the screen locks.
+    override fun onPause() {
+        super.onPause()
+        com.grabbit.android.engine.InBrowserDownloader.keepAwake()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        com.grabbit.android.engine.InBrowserDownloader.keepAwake()
+    }
+
     override fun onResume() {
         super.onResume()
+        com.grabbit.android.engine.InBrowserDownloader.keepAwake()
         checkClipboardForUrl()
     }
 
