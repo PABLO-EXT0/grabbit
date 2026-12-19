@@ -11,9 +11,10 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from .compress import compress_video, remove_stale_tmp
+from .compress import compress_video, output_suffix, remove_stale_tmp
 from .db import Database
 from .osutil import find_tool, replace
+from .segmenter import unique_path
 
 log = logging.getLogger(__name__)
 
@@ -123,6 +124,12 @@ class CompressQueue:
             if not ffmpeg:
                 self._emit(job_id, "failed", reason="ffmpeg is not installed")
                 return
+            try:
+                seen = job.path.stat()
+            except OSError:
+                self._emit(job_id, "skipped", reason="file is gone")
+                return
+            fingerprint = (seen.st_size, seen.st_mtime_ns)
             self._emit(job_id, "compressing", pct=0)
             last = -1
 
@@ -147,7 +154,12 @@ class CompressQueue:
                     after=result.after,
                 )
                 return
-            after = self._swap(job_id, result.output, result.before)
+            try:
+                after = await self._swap(job_id, result.output, result.before, fingerprint)
+            except Exception:
+                with suppress(OSError):
+                    result.output.unlink()
+                raise
             if after is None:
                 with suppress(OSError):
                     result.output.unlink()
@@ -157,13 +169,61 @@ class CompressQueue:
         finally:
             lock.close()  # type: ignore[attr-defined]
 
-    def _swap(self, job_id: int, tmp: Path, before: int) -> int | None:
-        with self.db.transaction():
-            job = self.db.get(job_id)
-            if job.status != "done" or not job.path or not job.path.is_file():
-                return None
-            replace(tmp, job.path)  # the original is untouched until this very step
-            after = job.path.stat().st_size
-            fields = {"size": after, "downloaded": after} if job.kind == "file" else {}
-            self.db.update(job_id, compressed_from=before, **fields)
+    async def _swap(
+        self, job_id: int, tmp: Path, before: int, fingerprint: tuple[int, int]
+    ) -> int | None:
+        """Put `tmp` in place of the original; the original survives every failure."""
+        job = self.db.get(job_id)
+        if job.status != "done" or not job.path:
+            return None
+        old = job.path
+        try:
+            seen = old.stat()
+        except OSError:
+            return None
+        if (seen.st_size, seen.st_mtime_ns) != fingerprint:
+            return None
+        suffix = output_suffix(old)
+        target = old
+        if old.suffix.lower() != suffix:
+            target = unique_path(old.with_suffix(suffix), self.db.claimed_paths(job_id))
+        backup = old.with_name(old.name + ".bak") if target == old else None
+        after = await asyncio.to_thread(_put, tmp, old, target, backup)
+        fields: dict = {"compressed_from": job.compressed_from or before}
+        if job.kind == "file":
+            fields.update(size=after, downloaded=after)
+        if target != old:
+            fields["path"] = target
+        try:
+            with self.db.transaction():
+                self.db.update(job_id, **fields)
+        except BaseException:
+            await asyncio.shield(asyncio.to_thread(_undo, old, target, backup))
+            raise
+        if backup:
+            with suppress(OSError):
+                backup.unlink()
+        elif target != old:
+            with suppress(OSError):
+                old.unlink()  # only now that the database points at the new file
         return after
+
+
+def _put(tmp: Path, old: Path, target: Path, backup: Path | None) -> int:
+    if backup:
+        replace(old, backup)
+    try:
+        replace(tmp, target)
+    except BaseException:
+        if backup:
+            replace(backup, old)
+        raise
+    return target.stat().st_size
+
+
+def _undo(old: Path, target: Path, backup: Path | None) -> None:
+    if backup:
+        replace(backup, old)
+    else:
+        with suppress(OSError):
+            target.unlink()

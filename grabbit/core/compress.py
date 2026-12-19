@@ -132,6 +132,11 @@ def _final_suffix(src: Path) -> str:
     return Path(name).suffix.lower()
 
 
+def output_suffix(src: Path) -> str:
+    """The suffix the compressed file must carry: it is MKV or MP4 data, whatever `src` was."""
+    return ".mkv" if _final_suffix(src) == ".mkv" else ".mp4"
+
+
 def remove_stale_tmp(src: Path) -> None:
     """Delete a leftover temp file from an interrupted compression of `src`."""
     with contextlib.suppress(OSError):

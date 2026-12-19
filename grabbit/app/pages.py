@@ -442,18 +442,14 @@ class CompressPage(QWidget):
         ids = self.checked_ids()
         if not ids:
             return
-        queue = self.service.manager.subscribe_compress()
+        if self._listener is None or self._listener.done():  # one subscription for our lifetime
+            queue = self.service.manager.subscribe_compress()
+            self._listener = asyncio.ensure_future(self._listen(queue))
         accepted = self.service.manager.compress_later(ids, self.preset.currentData())
-        if not accepted:
-            self.service.manager.unsubscribe_compress(queue)
-            return
         for job_id in accepted:
             self.status[job_id] = "Queued"
-        self.reload()
-        if self._listener is None or self._listener.done():
-            self._listener = asyncio.ensure_future(self._listen(queue))
-        else:
-            self.service.manager.unsubscribe_compress(queue)
+        if accepted:
+            self.reload()
 
     def stop_all(self) -> None:
         asyncio.ensure_future(self.service.manager.cancel_compress())
@@ -463,8 +459,6 @@ class CompressPage(QWidget):
         try:
             while True:
                 self.apply(await queue.get())
-                if queue.empty() and not manager.compressing:
-                    break
         finally:
             manager.unsubscribe_compress(queue)
 
@@ -488,6 +482,8 @@ class CompressPage(QWidget):
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        for job_id in [j for j, t in self.status.items() if t.startswith(("Skipped", "Failed"))]:
+            del self.status[job_id]  # stale results from an earlier run
         self.reload()
 
     def closeEvent(self, event) -> None:

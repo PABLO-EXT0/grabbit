@@ -24,7 +24,9 @@ QT_QPA_PLATFORM=offscreen uv run pytest tests/test_compress.py tests/test_compre
 
 ## Decisions
 - Size and downloaded are rewritten after a swap only for `kind == "file"` (streams count segments).
-- Output keeps the source suffix (compress_video keeps the container), so the path does not change.
+- Output is MKV for .mkv sources, otherwise MP4: other suffixes (.avi .mov .ts ...) are moved to a unique `.mp4` path, job.path updated in the DB, original deleted only after the DB update. Same for auto-compress (`queue._complete`).
+- Swap runs in a thread; same-suffix swaps keep a `.bak` until the DB update succeeds and restore it on error. Skipped with "file changed" if size/mtime differ from before encoding. `compressed_from` keeps the first (true original) size.
+- Compress page keeps one subscription for its lifetime; stale Skipped/Failed text is cleared when the page is shown.
 - Stop kills ffmpeg and clears the waiting queue.
 
 ## Known issues

@@ -77,8 +77,8 @@ async def test_no_auto_compress_when_flag_off(tmp_path, monkeypatch):
         assert called or shutil.which("ffmpeg") is None
 
 
-def _done_video(manager, tmp_path):
-    out = tmp_path / "clip.mp4"
+def _done_video(manager, tmp_path, name="clip.mp4"):
+    out = tmp_path / name
     ffmpeg(
         tmp_path,
         *("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=15:duration=3"),
@@ -87,7 +87,7 @@ def _done_video(manager, tmp_path):
         *AAC,
         str(out),
     )
-    job_id = manager.add("http://127.0.0.1:1/clip.mp4", dest=tmp_path)
+    job_id = manager.add(f"http://127.0.0.1:1/{name}", dest=tmp_path)
     manager._db.update(job_id, status="done", path=str(out), size=out.stat().st_size)
     return job_id, out
 
@@ -118,6 +118,70 @@ async def test_compress_later_swaps(tmp_path):
         while not events.empty():
             states.append(events.get_nowait().state)
         assert states[0] == "queued" and states[-1] == "compressed"
+
+
+@needs_ffmpeg
+async def test_other_container_gets_mp4_suffix(tmp_path):
+    async with Manager(tmp_path / "j.db") as manager:
+        manager.hold(True)
+        job_id, out = _done_video(manager, tmp_path, "clip.avi")
+        before = out.stat().st_size
+        manager.compress_later([job_id], "balanced")
+        await _wait_idle(manager)
+        job = manager._db.get(job_id)
+        assert job.path == tmp_path / "clip.mp4"
+        assert job.path.is_file() and not out.exists()
+        assert job.compressed_from == before and job.size == job.path.stat().st_size
+        assert job.path.read_bytes()[4:8] == b"ftyp"
+
+
+@needs_ffmpeg
+async def test_changed_file_is_not_replaced(tmp_path, monkeypatch):
+    from grabbit.core import compressq
+
+    async with Manager(tmp_path / "j.db") as manager:
+        manager.hold(True)
+        job_id, out = _done_video(manager, tmp_path)
+        real = compressq.compress_video
+
+        async def touch_then_compress(*args, **kwargs):
+            result = await real(*args, **kwargs)
+            out.write_bytes(out.read_bytes() + b"x")  # edited while encoding
+            return result
+
+        monkeypatch.setattr(compressq, "compress_video", touch_then_compress)
+        events = manager.subscribe_compress()
+        manager.compress_later([job_id], "balanced")
+        await _wait_idle(manager)
+        states = []
+        while not events.empty():
+            event = events.get_nowait()
+            states.append((event.state, event.reason))
+        assert states[-1] == ("skipped", "file changed")
+        assert out.read_bytes().endswith(b"x")
+        assert not manager._db.get(job_id).compressed_from
+        assert not list(tmp_path.glob("*.tmp"))
+
+
+@needs_ffmpeg
+async def test_db_failure_keeps_original(tmp_path, monkeypatch):
+    async with Manager(tmp_path / "j.db") as manager:
+        manager.hold(True)
+        job_id, out = _done_video(manager, tmp_path, "clip.mov")
+        data = out.read_bytes()
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(manager._db, "update", boom)
+        events = manager.subscribe_compress()
+        manager.compress_later([job_id], "balanced")
+        await _wait_idle(manager)
+        monkeypatch.undo()
+        assert out.read_bytes() == data
+        assert not (tmp_path / "clip.mp4").exists()
+        assert not list(tmp_path.glob("*.tmp"))
+        assert events.get_nowait().state == "queued"
 
 
 @needs_ffmpeg
