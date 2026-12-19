@@ -74,6 +74,12 @@ object BrowserCompat {
         val pageHost = hostOf(pageUrl)
         val cleaned = VideoBridge.cleanSrc(src)
         val facebook = isFacebookFamilyHost(pageHost) || isFacebookFamilyHost(hostOf(cleaned))
+        if (!facebook) {
+            // KVS-engine sites: a thumbnail/preview button on a listing page has no usable media src,
+            // so hand the video's own page (permalink first) to the resolver.
+            val kvs = listOfNotNull(permalink, pageUrl).firstOrNull { isKvsVideoPage(it) }
+            if (kvs != null) return VideoTapPlan.Page(kvs, "kvs video page download")
+        }
         val direct = VideoBridge.directMediaUrl(src)
         if (direct != null && !facebook) return VideoTapPlan.Direct(direct)
         val target = if (facebook) {
@@ -90,19 +96,47 @@ object BrowserCompat {
         return VideoTapPlan.Page(target, reason, tryObserved = !facebook && cleaned?.startsWith("blob:") == true)
     }
 
-    /** Reuse one recent, non-fragment media request from this exact page. Never guess among videos. */
+    private val kvsVideoPath = Regex("^/(?:[a-z]{2}/)?videos?/\\d+(?:/.*)?$", RegexOption.IGNORE_CASE)
+
+    /** True for http(s) URLs shaped like /videos/<id>/<slug>/ or /video/<id>/..., optionally under a locale like /en/. */
+    fun isKvsVideoPage(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return false
+        if (uri.scheme?.lowercase() !in setOf("http", "https") || uri.host.isNullOrBlank()) return false
+        return kvsVideoPath.matches(uri.rawPath.orEmpty())
+    }
+
+    /**
+     * Reuse one recent, non-fragment media request from this exact page. When several match, pick like the
+     * desktop extension: exact tapped src, else the best progressive file, else a manifest, else the first.
+     */
     internal fun <T> observedForTap(
         plan: VideoTapPlan.Page,
         pageUrl: String,
         candidates: Iterable<T>,
         urlOf: (T) -> String,
         pageOf: (T) -> String,
+        src: String? = null,
     ): T? {
         if (!plan.tryObserved || plan.url != pageUrl) return null
-        return candidates.asSequence().filter {
+        val matches = candidates.asSequence().filter {
             pageOf(it) == pageUrl && VideoBridge.directMediaUrl(urlOf(it)) != null &&
                 !SniffFilter.isJunk(urlOf(it))
-        }.distinctBy(urlOf).take(2).toList().singleOrNull()
+        }.distinctBy(urlOf).toList()
+        if (matches.size <= 1) return matches.firstOrNull()
+        val cleanedSrc = VideoBridge.cleanSrc(src)
+        if (cleanedSrc != null) matches.firstOrNull { urlOf(it) == cleanedSrc }?.let { return it }
+        fun score(url: String): Int {
+            val path = url.substringBefore('?').substringBefore('#').lowercase()
+            val quality = Regex("(\\d{3,4})p").find(path)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            return when {
+                path.endsWith(".mp4") || path.endsWith(".webm") -> 2_000_000 + quality
+                path.endsWith(".m3u8") || path.endsWith(".mpd") -> 1_000_000 + quality
+                else -> quality
+            }
+        }
+        // maxByOrNull keeps the first of equal scores, so the choice is deterministic.
+        return matches.maxByOrNull { score(urlOf(it)) }
     }
 
     /** Desktop pages are laid out on a wide viewport and zoomed out to fit the phone; mobile pages are not. */
