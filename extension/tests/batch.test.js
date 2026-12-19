@@ -103,3 +103,44 @@ test("progress is reported per video", async () => {
 test("the status message names the job", () => {
   assert.deepEqual(statusMessage(7), { type: "status", id: 7 });
 });
+
+const PAGE = "https://pimpbunny.com/videos/1/x/";
+const GET = "https://pimpbunny.com/get_video/28/abc/1/1_720p.mp4/?v-acctoken=t";
+const STORE = "https://st43.pimpbunny.com/remote_control.php?file=o&acctoken=t";
+
+test("redirectTarget accepts https storage hosts of the page's site only", () => {
+  assert.equal(K.redirectTarget(STORE, PAGE), STORE);
+  assert.equal(K.redirectTarget("/remote_control.php?x=1", PAGE, GET), "https://pimpbunny.com/remote_control.php?x=1");
+  assert.equal(K.redirectTarget("http://st43.pimpbunny.com/a", PAGE), "");
+  assert.equal(K.redirectTarget("https://evil.example/a", PAGE), "");
+  assert.equal(K.redirectTarget("https://pimpbunny.com.evil.example/a", PAGE), "");
+  assert.equal(K.redirectTarget("https://u:p@st1.pimpbunny.com/a", PAGE), "");
+  assert.equal(K.redirectTarget("nonsense", ""), "");
+});
+
+test("storageLink swaps in the redirect target, else keeps the link", async () => {
+  assert.deepEqual(await K.storageLink(GET, PAGE, async () => STORE), { url: STORE, redirected: true });
+  assert.deepEqual(await K.storageLink(GET, PAGE, async () => ""), { url: GET, redirected: false });
+  assert.deepEqual(await K.storageLink(GET, PAGE, async () => "https://evil.example/x"), { url: GET, redirected: false });
+  assert.deepEqual(
+    await K.storageLink(GET, PAGE, async () => {
+      throw new Error("x");
+    }),
+    { url: GET, redirected: false },
+  );
+});
+
+test("runBatch sends the storage link from the resolver, or the fallback", async () => {
+  const sent = [];
+  const out = await K.runBatch(links(2), {
+    resolve: async (l) => {
+      const found = await K.storageLink(GET + l.id, PAGE, async () => (l.id === "0" ? STORE : ""));
+      return { url: found.url, pageUrl: l.url, title: l.title };
+    },
+    send: async (item) => (sent.push(item.url), { ok: true }),
+    sleep: async () => {},
+    gapMs: 0,
+  });
+  assert.deepEqual(sent, [STORE, GET + "1"]);
+  assert.equal(out.sent, 2);
+});

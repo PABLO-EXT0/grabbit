@@ -8,7 +8,7 @@ import {
   pickItem,
   references,
 } from "./detect.js";
-import { kvsItem } from "./kvsitem.js";
+import { kvsItem, sameSite } from "./kvsitem.js";
 import { takeOver } from "./takeover.js";
 import { backgroundCheck, dropStaleUpdate, reloadIfOutdated } from "./update.js";
 
@@ -206,6 +206,57 @@ async function sendKvs(tabId, video) {
   return item ? sendToApp(item) : { ok: false, error: "Not a web address." };
 }
 
+/**
+ * Where the browser itself is sent when it asks for `url` (a KVS /get_video/ link): the tab's page
+ * is asked to make the request (a fetch, then a hidden <video> if that shows nothing) and the
+ * redirect is read from webRequest. "" if none was seen.
+ */
+async function redirectOf(tabId, url, pageUrl) {
+  let found = "";
+  let wake = () => {};
+  let tracked = url;
+  const good = (target) => {
+    try {
+      return new URL(target).protocol === "https:" && sameSite(target, pageUrl) && new URL(target).host !== new URL(pageUrl).host;
+    } catch {
+      return false;
+    }
+  };
+  const take = (target) => {
+    if (found || !good(target)) return false;
+    found = target;
+    wake();
+    return true;
+  };
+  const onRedirect = (d) => {
+    if (d.tabId === tabId && d.url === tracked && !take(d.redirectUrl)) tracked = d.redirectUrl;
+  };
+  // a hidden <video> loads the storage link itself: it is a media request to another host of the site
+  const onRequest = (d) => {
+    if (d.tabId === tabId && d.type === "media") take(d.url);
+  };
+  const filter = { urls: ["https://*/*"], tabId };
+  chrome.webRequest.onBeforeRedirect.addListener(onRedirect, filter);
+  chrome.webRequest.onBeforeRequest.addListener(onRequest, filter);
+  const trigger = async (mode, ms) => {
+    const done = new Promise((resolve) => {
+      wake = resolve;
+      setTimeout(resolve, ms);
+    });
+    await chrome.tabs.sendMessage(tabId, { type: "kvsTrigger", mode, url }).catch(() => {});
+    await done;
+  };
+  try {
+    await trigger("fetch", 8000);
+    if (!found) await trigger("video", 8000);
+  } finally {
+    chrome.webRequest.onBeforeRedirect.removeListener(onRedirect);
+    chrome.webRequest.onBeforeRequest.removeListener(onRequest);
+    chrome.tabs.sendMessage(tabId, { type: "kvsTrigger", mode: "clean", url }).catch(() => {});
+  }
+  return found;
+}
+
 async function handle(message, sender) {
   // only our own pages (the popup) may name a tab; content scripts act on their own
   const ours = sender.url?.startsWith(chrome.runtime.getURL(""));
@@ -239,6 +290,13 @@ async function handle(message, sender) {
       same = new URL(message.item?.pageUrl).origin === new URL(sender.tab.url).origin;
     } catch {}
     return same ? sendKvs(tabId, message.item) : { ok: false, error: "Not from this site." };
+  }
+  if (message.type === "kvsResolveRedirect" && !ours && sender.tab) {
+    let same = false;
+    try {
+      same = new URL(message.url).origin === new URL(sender.tab.url).origin;
+    } catch {}
+    return { ok: true, url: same ? await redirectOf(tabId, message.url, sender.tab.url) : "" };
   }
   if (message.type === "kvsStatus" && !ours && sender.tab) return jobStatus(message.id);
   if (message.type === "kvsVideo" && !ours && sender.tab) return sendKvs(tabId, message.item ?? {});

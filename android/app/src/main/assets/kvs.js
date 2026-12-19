@@ -194,6 +194,36 @@
     }
   }
 
+  /**
+   * Where a /get_video/ link redirects to, if that is safe to hand the app: https, and on the page's
+   * site (a storage subdomain such as st43.example.com). "" for anything else.
+   */
+  function redirectTarget(target, pageUrl, from = "") {
+    try {
+      const u = new URL(target, from || pageUrl);
+      if (u.protocol !== "https:" || u.username || u.password) return "";
+      const site = siteOf(pageUrl);
+      if (!site || siteOf(u.href) !== site) return "";
+      return u.href;
+    } catch {
+      return "";
+    }
+  }
+
+  /**
+   * The link behind a fresh /get_video/ URL, as the browser itself reached it (some sites refuse
+   * other clients at the front door but serve the storage link they redirect to).
+   *   ask(url) -> the redirect target the browser saw, or "" (throws are taken as "").
+   * Returns {url, redirected}: without a usable target the original URL comes back.
+   */
+  async function storageLink(url, pageUrl, ask) {
+    let target = "";
+    try {
+      target = redirectTarget(await ask(url), pageUrl, url);
+    } catch {}
+    return target && target !== url ? { url: target, redirected: true } : { url, redirected: false };
+  }
+
   /** The page's own video file: same site, /get_video/ or /get_file/ or a .mp4 path, never an ad host. */
   function isMainMedia(url, pageUrl) {
     try {
@@ -616,6 +646,8 @@
     resolve,
     hasPlayer,
     isMainMedia,
+    redirectTarget,
+    storageLink,
     isAdHost: (host) => AD_HOST.test(String(host)),
     siteOf,
     playlistVideo,
