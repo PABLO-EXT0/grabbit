@@ -25,32 +25,70 @@ test("single page: falls back to parsing script text", () => {
   assert.deepEqual(p.items[0].variants.map((v) => v.height), [720, 480]);
 });
 
-test("listing crawl: pages, videos, failures skipped", async () => {
+test("listing crawl: reads listing pages only, never a video page", async () => {
   const card = (id) => `<a href="/videos/${id}/clip-${id}/" title="Clip ${id}">x</a>`;
   const pages = {
     "https://s.test/models/a/": `${card(1)}${card(2)}<a rel="next" href="/models/a/2/">n</a>`,
     "https://s.test/models/a/2/": `${card(3)}`,
-    "https://s.test/videos/1/clip-1/": player("v1"),
-    "https://s.test/videos/2/clip-2/": "<html>nothing</html>",
-    "https://s.test/videos/3/clip-3/": player("v3"),
   };
+  const asked = [];
   const out = await page.crawlListing({
     html: pages["https://s.test/models/a/"],
     pageUrl: "https://s.test/models/a/",
-    fetchText: async (u) => pages[u] ?? Promise.reject(new Error("404")),
+    fetchText: async (u) => (asked.push(u), pages[u] ?? Promise.reject(new Error("404"))),
     sleep: async () => {},
     progress: () => {},
   });
-  assert.deepEqual(out.items.map((i) => i.title), ["Clip 1", "Clip 3"]);
+  assert.deepEqual(out.items.map((i) => i.title), ["Clip 1", "Clip 2", "Clip 3"]);
+  assert.ok(out.items.every((i) => i.permalink && i.variants.length === 0 && i.referer.includes("/videos/")));
+  assert.deepEqual(asked, ["https://s.test/models/a/2/"]);
+  assert.equal(out.partial, false);
 });
 
-test("playlist ?video= page: the crawl reads each selected video's flashvars", async () => {
+test("listing crawl: a failed page is retried after 3 s and 8 s, then reported as partial", async () => {
+  const card = (id) => `<a href="/videos/${id}/clip-${id}/" title="Clip ${id}">x</a>`;
+  const waits = [];
+  let tries = 0;
+  const out = await page.crawlListing({
+    html: `${card(1)}<a rel="next" href="/models/a/2/">n</a>`,
+    pageUrl: "https://s.test/models/a/",
+    fetchText: async () => (tries++, Promise.reject(new Error("blocked 403"))),
+    sleep: async (ms) => void waits.push(ms),
+    progress: () => {},
+    limits: { videos: 500, pages: 100, pauseMs: 0 },
+  });
+  assert.equal(tries, 3);
+  assert.deepEqual(waits.filter((w) => w), [3000, 8000]);
+  assert.equal(out.items.length, 1);
+  assert.equal(out.partial, true);
+  assert.equal(out.failedPages, 1);
+});
+
+test("listing crawl: a page that adds no new links ends the crawl", async () => {
+  const card = (id) => `<a href="/videos/${id}/clip-${id}/" title="Clip ${id}">x</a>`;
+  const asked = [];
+  const pages = {
+    "https://s.test/models/a/2/": `${card(1)}<a rel="next" href="/models/a/3/">n</a>`,
+    "https://s.test/models/a/3/": `${card(9)}`,
+  };
+  const out = await page.crawlListing({
+    html: `${card(1)}<a rel="next" href="/models/a/2/">n</a>`,
+    pageUrl: "https://s.test/models/a/",
+    fetchText: async (u) => (asked.push(u), pages[u]),
+    sleep: async () => {},
+    progress: () => {},
+  });
+  assert.deepEqual(asked, ["https://s.test/models/a/2/"]);
+  assert.equal(out.items.length, 1);
+});
+
+test("playlist ?video= page: each selected video becomes a permalink item", async () => {
   const list = "https://s.test/playlists/1/mix/";
   const html = `<a href="/playlists/1/mix/?video=one" title="One">1</a><a href="/playlists/1/mix/?video=two" title="Two">2</a>`;
   const out = await page.crawlListing({
     html,
     pageUrl: `${list}?video=one`,
-    fetchText: async (u) => ({ [`${list}?video=one`]: player("a1"), [`${list}?video=two`]: player("a2") })[u] ?? Promise.reject(new Error("404")),
+    fetchText: async () => Promise.reject(new Error("no fetch expected")),
     sleep: async () => {},
     progress: () => {},
   });
@@ -111,7 +149,7 @@ test("single OpenPlayer page: the tap uses the island's sources, not the ad", ()
   assert.equal(page.openPlayerNote(html, PB).text, "openplayer sources found: 4 (1080,720,480,360)");
 });
 
-test("OpenPlayer playlist: crawl follows Go to page N forward, reads each ?video= page", async () => {
+test("OpenPlayer playlist: crawl follows Go to page N forward, lists each ?video= permalink", async () => {
   const first = fx("openplayer_playlist.html");
   const video = fx("openplayer_video.html");
   const seen = [];
@@ -129,9 +167,9 @@ test("OpenPlayer playlist: crawl follows Go to page N forward, reads each ?video
   });
   const pages = seen.filter((u) => u.includes("page="));
   assert.deepEqual(pages, [`${PB}?page=2&per_page=12`, `${PB}?page=3&per_page=12`]);
+  assert.ok(out.items.every((i) => i.permalink));
   assert.equal(out.items.length, 12 + 3); // 12 on the page, 2 + 1 distinct from pages 2 and 3
   assert.equal(out.items[0].title, "Example Clip 1");
-  assert.equal(out.items[0].variants[0].height, 1080);
   assert.equal(page.listingEarned(first, `${PB}?video=clip-1`, []).ok, true);
 });
 

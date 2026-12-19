@@ -73,52 +73,56 @@
   }
 
   /**
-   * Crawls a listing: pages through the pagers, then reads every video page's flashvars.
+   * Crawls a listing: reads ONLY listing pages (the current one plus its pagers) and collects the video
+   * permalinks. It never opens a video page (a site's bot shield answers a burst of those with 403): each
+   * video is resolved at download time. Stops when a page adds no new links; a failed page is retried
+   * (waits in lim.retryMs) before it counts as failed.
    * deps: {html, pageUrl, fetchText(url) -> Promise<string>, sleep(ms), progress(text), limits}
-   * Failed pages and videos are skipped.
+   * Returns {page, items:[{title, referer, permalink:true, variants:[]}], failedPages, partial}.
    */
   async function crawlListing(deps) {
     var lim = deps.limits || K.LIMITS;
+    var retryMs = lim.retryMs || [3000, 8000];
     var origin = new URL(deps.pageUrl).origin;
     var base = deps.pageUrl;
     var links = new Map();
     var seenPages = new Set([deps.pageUrl]);
     var queue = [];
     function absorb(html, pageUrl) {
+      var before = links.size;
       K.videoLinks(html, pageUrl).forEach(function (l) {
         if (links.size < lim.videos && sameOrigin(l.url, origin) && !links.has(l.id)) links.set(l.id, l);
       });
       K.pagers(html, base, pageUrl).forEach(function (u) {
         if (!seenPages.has(u) && sameOrigin(u, origin)) { seenPages.add(u); queue.push(u); }
       });
+      return links.size - before;
+    }
+    async function fetchRetry(url) {
+      for (var attempt = 0; ; attempt++) {
+        try { return await deps.fetchText(url); } catch (e) {
+          if (attempt >= retryMs.length) return null;
+          deps.progress('Page busy, retrying in ' + Math.round(retryMs[attempt] / 1000) + ' s… ' + links.size + ' videos');
+          await deps.sleep(retryMs[attempt]);
+        }
+      }
     }
     absorb(deps.html, deps.pageUrl);
     var pages = 1;
+    var failed = 0;
     while (queue.length && links.size < lim.videos && pages < lim.pages) {
       var next = queue.shift();
       pages++;
       deps.progress('Page ' + pages + '… ' + links.size + ' videos');
       await deps.sleep(lim.pauseMs);
-      var before = links.size;
-      try { absorb(await deps.fetchText(next), next); } catch (e) { continue; }
-      if (links.size === before) { /* a page without news: its pagers still count once */ }
+      var html = await fetchRetry(next);
+      if (html === null) { failed++; continue; }
+      if (!absorb(html, next)) break; // a page without news: the list is over
     }
-    var list = Array.from(links.values()).slice(0, lim.videos);
-    var items = [];
-    for (var i = 0; i < list.length; i++) {
-      deps.progress('Reading ' + (i + 1) + '/' + list.length);
-      if (i) await deps.sleep(lim.pauseMs);
-      try {
-        var html = await deps.fetchText(list[i].url);
-        var item = itemFromHtml(html, list[i].url, list[i].title);
-        if (!item) item = mediaFromHtml(html, list[i].url, list[i].title);
-        if (item) {
-          item.title = list[i].title || item.title;
-          items.push(item);
-        }
-      } catch (e) { /* skip */ }
-    }
-    return { page: deps.pageUrl, items: items };
+    var items = Array.from(links.values()).slice(0, lim.videos).map(function (l) {
+      return { title: String(l.title || '').slice(0, 200), referer: l.url, permalink: true, variants: [] };
+    });
+    return { page: deps.pageUrl, items: items, failedPages: failed, partial: failed > 0 };
   }
 
   /** Which KVS fingerprints the page shows (cheap: selectors, then script text). Empty = none. */
@@ -284,7 +288,11 @@
     var item = itemFromHtml(html, pageHref, '');
     if (!item) item = mediaFromHtml(html, pageHref, '');
     var pick = item && pickFresh(item.variants, o.maxHeight);
-    if (!pick) throw new Error('no video found on the page');
+    if (!pick) {
+      var rr = null;
+      try { rr = K.resolve(html, pageHref); } catch (e) { /* ignore */ }
+      throw new Error(rr && rr.onlyPreview ? 'only a preview clip found' : 'no video found on the page');
+    }
     var u = new URL(pick.url, pageHref);
     if (!/^https?:$/.test(u.protocol) || u.origin !== base.origin) throw new Error('media is not same-origin');
     res.stage = 'media';
@@ -639,7 +647,8 @@
       busy = false;
       lastTap = 'batch: ' + payload.items.length + ' videos';
       pushState({});
-      if (send(payload)) setText('listing', 'Sent ' + payload.items.length + ' videos', 3000);
+      var note = payload.partial ? 'Found ' + payload.items.length + ' - some pages failed' : 'Found ' + payload.items.length;
+      if (send(payload)) setText('listing', note, 4000);
       else setText('listing', 'No videos found', 3000);
     } catch (e) {
       busy = false;

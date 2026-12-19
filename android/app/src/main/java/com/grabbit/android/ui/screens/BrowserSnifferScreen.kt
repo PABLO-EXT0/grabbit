@@ -86,6 +86,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -123,6 +124,9 @@ import com.grabbit.android.ui.theme.GrabbitColors
 @Suppress("DEPRECATION")
 private fun configureWebView(webView: WebView) {
     webView.setBackgroundColor(Color.WHITE)
+    // Keep the renderer at full priority while the Browser tab is covered or the app is in the background,
+    // so an in-browser download is not starved.
+    webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
     if (!BrowserOptions.hardwareAcceleration) webView.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
     val defaultUa = WebSettings.getDefaultUserAgent(webView.context)
     webView.settings.apply {
@@ -490,7 +494,11 @@ fun BrowserSnifferScreen(
     onVisit: (url: String, title: String) -> Unit,
     onToggleBookmark: (Page) -> Unit,
     onSetStartPage: (url: String) -> Unit,
-    onClearHistory: () -> Unit
+    onClearHistory: () -> Unit,
+    /** False while another tab is on top: the page stays alive underneath, its sheets and dialogs stay away. */
+    visible: Boolean = true,
+    /** Bumped when another tab asks this one to open [currentUrl] (the WebView is not rebuilt on tab switches). */
+    navToken: Int = 0
 ) {
     var addressInput by remember(currentUrl) { mutableStateOf(currentUrl) }
     var loadProgress by remember { mutableIntStateOf(0) }
@@ -531,6 +539,16 @@ fun BrowserSnifferScreen(
         fullscreen.hide()
     }
     DisposableEffect(Unit) { onDispose { fullscreen.hide() } }
+
+    var canGoBack by remember { mutableStateOf(false) }
+    BackHandler(enabled = visible && canGoBack) { webViewRef?.goBack() }
+    var handledNavToken by remember { mutableIntStateOf(navToken) }
+    LaunchedEffect(navToken) {
+        if (navToken != handledNavToken) {
+            handledNavToken = navToken
+            webViewRef?.let { loadWithUserAgent(it, pageUrl) }
+        }
+    }
 
     fun navigateTo(raw: String) {
         val trimmed = raw.trim()
@@ -915,6 +933,7 @@ fun BrowserSnifferScreen(
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 diagnostics.log("page", "started $url")
                                 dlHandle.top = url
+                                canGoBack = view?.canGoBack() == true
                                 if (NavigationPolicy.isWebUrl(url)) recordPageUrl = url
                                 kvsQueued[0] = 0
                                 // Server redirects and back/forward skip shouldOverrideUrlLoading; fix the UA and reload once.
@@ -932,6 +951,7 @@ fun BrowserSnifferScreen(
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 diagnostics.log("page", "finished $url")
                                 dlHandle.top = url ?: dlHandle.top
+                                canGoBack = view?.canGoBack() == true
                                 injectVideoButtons(view, videoScript)
                                 injectKvs(view, kvsScriptText)
                                 logPageSummary(view, "finished")
@@ -986,6 +1006,7 @@ fun BrowserSnifferScreen(
                                 if (url == null || !NavigationPolicy.isWebUrl(url)) return
                                 diagnostics.log("nav", "history url=$url reload=$isReload")
                                 dlHandle.top = url
+                                canGoBack = view?.canGoBack() == true
                                 recordPageUrl = url
                                 onPageChanged(url, null)
                                 addressInput = url
@@ -1037,7 +1058,7 @@ fun BrowserSnifferScreen(
         }
     }
 
-    if (showBookmarks) {
+    if (visible && showBookmarks) {
         PageListSheet(
             title = "Bookmarks",
             pages = browser.bookmarks,
@@ -1048,7 +1069,7 @@ fun BrowserSnifferScreen(
         )
     }
 
-    if (showHistory) {
+    if (visible && showHistory) {
         PageListSheet(
             title = "History",
             pages = browser.history,
@@ -1059,7 +1080,7 @@ fun BrowserSnifferScreen(
         )
     }
 
-    pendingKvs?.let { pending ->
+    pendingKvs?.takeIf { visible }?.let { pending ->
         AlertDialog(
             onDismissRequest = { pendingKvs = null },
             containerColor = GrabbitColors.Glass,
@@ -1082,7 +1103,7 @@ fun BrowserSnifferScreen(
         )
     }
 
-    if (confirmClear) {
+    if (visible && confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
             containerColor = GrabbitColors.Glass,
@@ -1100,7 +1121,7 @@ fun BrowserSnifferScreen(
         )
     }
 
-    if (popupWebView != null) {
+    if (visible && popupWebView != null) {
         Dialog(
             onDismissRequest = {
                 popupWebView?.destroy()
@@ -1145,7 +1166,7 @@ fun BrowserSnifferScreen(
         }
     }
 
-    if (showSniffedSheet) {
+    if (visible && showSniffedSheet) {
         ModalBottomSheet(
             onDismissRequest = { showSniffedSheet = false },
             containerColor = GrabbitColors.Glass

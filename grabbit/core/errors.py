@@ -6,12 +6,13 @@ import httpx
 
 from .probe import FetchError
 
+EXPIRED = "Link expired - open the page again and press Download all (finished videos are skipped)."
 LINK = "The link may have expired: open the page again and send it to Grabbit once more."
 ADVICE = {
     401: f"The server wants you to sign in. {LINK}",
-    403: f"The server refused the download. {LINK}",
+    403: EXPIRED,
     404: f"The file isn't there. {LINK}",
-    410: f"The file isn't there. {LINK}",
+    410: EXPIRED,
     429: "The server got too many requests: wait a while, then press Resume.",
 }
 

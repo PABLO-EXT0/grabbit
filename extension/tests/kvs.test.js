@@ -331,3 +331,49 @@ test("pagers: Go to page N, ?page=N, /page/N/ and rel=next, forward only", () =>
   assert.deepEqual(K.pagers(plain, PROFILE, `${PROFILE}page/2/`), [`${PROFILE}page/3/`]);
   assert.deepEqual(K.pagers(`<link rel="next" href="${PROFILE}?page=2">`, PROFILE), [`${PROFILE}?page=2`]);
 });
+
+// ---- previews are never the video -------------------------------------------------------------------
+
+const PREVIEW_URL = "https://pb.example.com/get_video/12/0123456789abcdef0123456789abcdef/205000/205555/205555_preview.mp4/";
+const island = (props) =>
+  `<astro-island component-url="/_astro/OpenPlayer.x.js" props='${JSON.stringify(props).replace(/'/g, "&#39;")}'></astro-island>`;
+const src = (name, url) => [0, { name: [0, name], src: [0, url] }];
+const full = (h) => `https://pb.example.com/get_video/12/0123456789abcdef0123456789abcdef/205000/205555/205555_${h}p.mp4/`;
+
+test("isPreviewUrl spots preview/trailer/thumb clips by name, not full videos", () => {
+  assert.ok(K.isPreviewUrl(PREVIEW_URL));
+  assert.ok(K.isPreviewUrl("https://x.test/a/clip-trailer.mp4"));
+  assert.ok(!K.isPreviewUrl(full(1080)));
+  assert.ok(!K.isPreviewUrl("https://x.test/get_video/1/2/3/4/4.mp4/?ref=preview"));
+});
+
+test("a page with a preview and full sources picks the full video", () => {
+  const html = island({
+    initialSource: src("preview", PREVIEW_URL),
+    sources: [1, [src("preview", PREVIEW_URL), src("360p", full(360)), src("1080p", full(1080)), src("720p", full(720))]],
+  });
+  const found = K.openPlayerSources(html, PB);
+  assert.deepEqual(found.map((v) => v.height), [1080, 720, 360]);
+  assert.ok(found.every((v) => !K.isPreviewUrl(v.url)));
+  assert.equal(K.resolve(html, PB).variants[0].url, full(1080));
+});
+
+test("a preview that is listed with a high-looking height still loses", () => {
+  const html = island({ sources: [1, [src("1080p", PREVIEW_URL), src("480p", full(480))]] });
+  assert.equal(K.resolve(html, PB).variants[0].url, full(480));
+});
+
+test("only a preview: nothing to download, and it says so", () => {
+  const html = island({ initialSource: src("preview", PREVIEW_URL) });
+  const r = K.resolve(html, PB);
+  assert.deepEqual(r.variants, []);
+  assert.equal(r.onlyPreview, true);
+  assert.match(K.PREVIEW_MESSAGE, /preview clip/i);
+  assert.equal(K.resolve("<html></html>", PB).onlyPreview, false);
+});
+
+test("a <video> tag pointing at the preview is not used", () => {
+  const tag = `<video id="videoplayer" src="${PREVIEW_URL}"></video>`;
+  assert.deepEqual(K.videoTagSources(tag, PB), []);
+  assert.equal(K.resolve(tag, PB).onlyPreview, true);
+});

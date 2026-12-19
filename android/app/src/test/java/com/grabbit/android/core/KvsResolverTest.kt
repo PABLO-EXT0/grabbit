@@ -343,6 +343,26 @@ class KvsResolverTest {
         assertTrue(KvsResolver.openPlayerSources(island("OpenPlayer.x", ad)).isEmpty())
     }
 
+    @Test fun previewClipsAreNeverPickedWhenAFullVideoExists() {
+        val preview = "https://pb.example.com/get_video/12/0123456789abcdef0123456789abcdef/205000/205555/205555_preview.mp4/"
+        fun full(h: Int) = "https://pb.example.com/get_video/12/0123456789abcdef0123456789abcdef/205000/205555/205555_${h}p.mp4/"
+        fun src(n: String, u: String) = """[0,{"name":[0,"$n"],"src":[0,"$u"]}]"""
+        fun island(props: String) = "<astro-island component-url=\"/_astro/OpenPlayer.x.js\" props='$props'></astro-island>"
+        val both = island("""{"initialSource":${src("preview", preview)},"sources":[1,[${src("1080p", preview)},${src("360p", full(360))},${src("720p", full(720))}]]}""")
+        val found = KvsResolver.openPlayerSources(both, pb)
+        assertEquals(listOf(720, 360), found.map { it.height })
+        assertTrue(found.none { "_preview" in it.url })
+        assertEquals(full(720), KvsResolver.pick(found, null)?.url)
+        assertFalse(KvsResolver.onlyPreview(both, pb))
+        // only a preview: nothing to download, and the reason is named
+        val only = island("""{"initialSource":${src("preview", preview)}}""")
+        assertTrue(KvsResolver.pageVariants(only, pb).isEmpty())
+        assertTrue(KvsResolver.onlyPreview(only, pb))
+        assertFalse(KvsResolver.onlyPreview("<html></html>", pb))
+        val tag = """<video id="videoplayer" src="$preview"></video>"""
+        assertTrue(KvsResolver.videoTagSources(tag, pb).isEmpty())
+    }
+
     @Test fun pageVariantsOrderFlashvarsThenOpenPlayerThenVideoTag() {
         assertEquals(4, KvsResolver.pageVariants(fx("openplayer_video.html"), pb).size)
         val tag = """<video id="videoplayer" src="https://pb.example.com/get_video/1/a/b/c/c_480p.mp4/?t=1"></video>
