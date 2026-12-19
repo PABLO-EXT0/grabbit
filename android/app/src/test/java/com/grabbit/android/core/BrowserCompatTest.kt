@@ -201,4 +201,27 @@ class BrowserHostUaAndTapTest {
         assertTrue(BrowserCompat.planVideoTap("https://a.com/v.mp4", null) is BrowserCompat.VideoTapPlan.Reject)
         assertTrue(BrowserCompat.planVideoTap("", "about:blank") is BrowserCompat.VideoTapPlan.Reject)
     }
+    @Test
+    fun blobTapUsesOnlyASingleUsableObservationFromTheExactPage() {
+        val page = "https://example.com/watch/1"
+        val plan = BrowserCompat.planVideoTap("blob:$page", page) as BrowserCompat.VideoTapPlan.Page
+        val manifest = "https://media.example.com/movie.m3u8" to page
+        val anotherPage = "https://media.example.com/old.mp4" to "https://example.com/watch/2"
+        val fragment = "https://media.example.com/seg-2.mp4" to page
+        val otherMovie = "https://media.example.com/other.mp4" to page
+        val candidates = listOf(manifest, fragment, anotherPage, manifest)
+        fun select(items: List<Pair<String, String>>) =
+            BrowserCompat.observedForTap(plan, page, items, { it.first }, { it.second })
+        assertEquals(manifest, select(candidates))
+        assertEquals(null, select(candidates + otherMovie))
+        assertEquals(null, select(listOf(anotherPage, fragment)))
+    }
+
+    @Test
+    fun pageFallbackWithoutBlobDoesNotSelectAnObservation() {
+        val page = "https://example.com/watch/1"
+        val plan = BrowserCompat.planVideoTap(null, page) as BrowserCompat.VideoTapPlan.Page
+        val observed = listOf("https://media.example.com/movie.mp4" to page)
+        assertEquals(null, BrowserCompat.observedForTap(plan, page, observed, { it.first }, { it.second }))
+    }
 }
