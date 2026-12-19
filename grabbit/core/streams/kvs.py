@@ -28,6 +28,8 @@ MAX_BYTES = 5_000_000
 MAX_PAGES = 100
 PAUSE = 0.3  # seconds between listing pages
 VIDEO_PATH = re.compile(r"^(?:/[a-z]{2})?/videos?/(\d+)(?:/|$)", re.IGNORECASE)
+# /playlists/<id>/<slug>/ : its videos are the same path with ?video=<slug>
+PLAYLIST_PATH = re.compile(r"^((?:/[a-z]{2})?/playlists/[^/]+/[^/]+)/?$", re.IGNORECASE)
 LISTING_PATH = re.compile(
     r"^(?:/[a-z]{2})?/(?:creators|models|pornstars|channels|members|playlists|categories|tags"
     r"|sites|search|latest-updates|most-popular|top-rated|new-videos)(?:/|$)",
@@ -295,6 +297,19 @@ def video_id(url: str) -> str | None:
     return found[1] if found else None
 
 
+def playlist_video(url: str, base: str | None = None) -> str:
+    """The `video=<slug>` of a playlist page address ("" if none, or not on `base`'s playlist)."""
+    parts = urlsplit(url)
+    here = PLAYLIST_PATH.match(parts.path)
+    if not here:
+        return ""
+    if base is not None:
+        there = PLAYLIST_PATH.match(urlsplit(base).path)
+        if not there or there[1].lower() != here[1].lower():
+            return ""
+    return dict(parse_qsl(parts.query)).get("video", "").strip()
+
+
 def video_links(html: str, base: str) -> list[tuple[str, str]]:
     """(page address, title) of each video the page links to, once, in page order."""
     return _videos(_Links(html), base)
@@ -304,9 +319,18 @@ def _videos(links: _Links, base: str) -> list[tuple[str, str]]:
     found: dict[str, list] = {}
     for href, info in links.anchors.items():
         address = _join(base, href)
-        if not (address and _same_site(address, base) and (number := video_id(address))):
+        if not (address and _same_site(address, base)):
             continue
-        slug = (urlsplit(address).path.rstrip("/").rpartition("/")[2] or "").replace("-", " ")
+        number = video_id(address)
+        if number:
+            slug = (urlsplit(address).path.rstrip("/").rpartition("/")[2] or "").replace("-", " ")
+        elif chosen := playlist_video(address, base):
+            number = f"pl:{chosen}"
+            parts = urlsplit(address)
+            address = parts._replace(query=urlencode({"video": chosen}), fragment="").geturl()
+            slug = re.sub(r"[-_]+", " ", chosen).strip()
+        else:
+            continue
         alt = "" if info["alt"].strip().lower() in GENERIC_ALT else info["alt"]
         title = info["title"] or info["card"] or _words(info["text"]) or alt
         if number in found:
@@ -340,7 +364,7 @@ def _pages(links: _Links, base: str, listing: str, current: int | None = None) -
     found = []
     for href in links.pages:
         address = _join(base, href)
-        if not (address and _same_site(address, base)):
+        if not (address and _same_site(address, base)) or playlist_video(address):
             continue
         path = urlsplit(address).path
         if NOT_A_PAGE.match(path) and not NOT_A_PAGE.match(parts.path):
@@ -349,7 +373,7 @@ def _pages(links: _Links, base: str, listing: str, current: int | None = None) -
     plain = [
         (k, v)
         for k, v in parse_qsl(parts.query, keep_blank_values=True)
-        if k not in AJAX_KEYS and not k.startswith("from")
+        if k not in AJAX_KEYS and k != "video" and not k.startswith("from")
     ]
     seen = set()
     for number, block, parameters in sorted(set(links.ajax)):

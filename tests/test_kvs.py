@@ -407,3 +407,25 @@ async def test_ytdlps_own_error_is_kept_unless_it_looks_blocked(site, monkeypatc
     monkeypatch.setattr(playlist, "_ask_ytdlp", forbidden)
     with pytest.raises(PlaylistError, match="checks your browser"):
         await playlist.list_playlist(url)
+
+
+def test_playlist_video_query_links_are_videos_not_pagers():
+    base = "https://pb.test/playlists/60376/some-list/?video=first-clip"
+    html = (
+        '<a href="/playlists/60376/some-list/?video=first-clip" title="First clip">x</a>'
+        '<a href="https://pb.test/playlists/60376/some-list/?video=second-clip&x=1">Second clip</a>'
+        '<a href="/playlists/60376/some-list/?video=first-clip">again</a>'
+        '<a href="/playlists/999/other/?video=elsewhere">o</a>'
+        '<a rel="next" href="/playlists/60376/some-list/?page=2">n</a>'
+        '<a class="next" href="/playlists/60376/some-list/?video=third-clip"></a>'
+    )
+    links = kvs.video_links(html, base)
+    assert [a for a, _ in links] == [
+        "https://pb.test/playlists/60376/some-list/?video=first-clip",
+        "https://pb.test/playlists/60376/some-list/?video=second-clip",
+        "https://pb.test/playlists/60376/some-list/?video=third-clip",
+    ]
+    assert [t for _, t in links] == ["First clip", "Second clip", "third clip"]
+    assert kvs.next_pages(html, base, base) == ["https://pb.test/playlists/60376/some-list/?page=2"]
+    assert kvs.playlist_video(base) == "first-clip"
+    assert kvs.playlist_video("https://pb.test/playlists/60376/some-list/") == ""

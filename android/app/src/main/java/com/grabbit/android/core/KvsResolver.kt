@@ -13,8 +13,10 @@ import java.util.Locale
  * It only uses the session the user's own browser already has; a bot check is reported, never solved.
  */
 object KvsResolver {
-    const val CHALLENGE = "This site checks your browser first. Open the page in GrabBit's browser tab " +
+    const val CHALLENGE = "This site checks your browser first. Open the page in GrabBit's Browser tab " +
         "and use the Download button there."
+    const val PLAYLIST_CHALLENGE = "This site checks your browser first. Open this page in GrabBit's Browser tab " +
+        "and tap \u201cDownload all videos\u201d."
     const val USER_AGENT = FacebookResolver.USER_AGENT
     const val DEFAULT_LIMIT = 200
     const val MAX_PAGES = 100
@@ -36,10 +38,18 @@ object KvsResolver {
     class NoVideoException(message: String) : IllegalStateException(message)
 
     private val VIDEO_PATH = Regex("^(/[a-z]{2})?/videos?/(\\d+)(/|$)", RegexOption.IGNORE_CASE)
+    // /videos/<slug>/ without an id (sites like pimpbunny): not a sort or paging page of a listing
+    private val SLUG_VIDEO_PATH = Regex("^(/[a-z]{2})?/videos?/([^/]+)(/|$)", RegexOption.IGNORE_CASE)
+    private val LISTING_WORDS = setOf(
+        "page", "latest", "new", "newest", "top", "top-rated", "most-popular", "popular", "most-viewed", "random",
+        "categories", "tags", "models", "search", "all", "best", "trending", "hd", "longest", "featured"
+    )
     private val LISTING_PATH = Regex(
         "^(/[a-z]{2})?/(creators|models|pornstars|channels|members|playlists|categories|tags|sites|search)(/|$)",
         RegexOption.IGNORE_CASE
     )
+    // /playlists/<id>/<slug>/ : its videos are the same path with ?video=<slug>
+    private val PLAYLIST_PATH = Regex("^((/[a-z]{2})?/playlists/[^/]+/[^/]+)/?$", RegexOption.IGNORE_CASE)
     private val PAIR = Regex("([A-Za-z_]\\w*)\\s*:\\s*(['\"])((?:\\\\.|(?!\\2).)*)\\2", RegexOption.DOT_MATCHES_ALL)
     private val URL_KEY = Regex("^video_(alt_)?url\\d*$")
     private val HEIGHT = Regex("(\\d{3,4})\\s*p?", RegexOption.IGNORE_CASE)
@@ -180,9 +190,25 @@ object KvsResolver {
 
     // ---- listings ---------------------------------------------------------------------------------------
 
+    /** The `video=<slug>` of a /playlists/<id>/<slug>/ address, else null. */
+    fun playlistVideo(url: String): String? {
+        val parsed = url.toHttpUrlOrNull() ?: return null
+        if (!PLAYLIST_PATH.matches(parsed.encodedPath)) return null
+        return parsed.queryParameter("video")?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    /** Addresses certain enough to read before yt-dlp: /videos/<id>/ and playlist ?video= links. Slug-only paths wait for a yt-dlp failure. */
+    fun isPrefetchUrl(url: String): Boolean {
+        val path = url.toHttpUrlOrNull()?.encodedPath ?: return false
+        return playlistVideo(url) != null || VIDEO_PATH.containsMatchIn(path)
+    }
+
     fun isVideoUrl(url: String): Boolean {
         val path = url.toHttpUrlOrNull()?.encodedPath ?: return false
-        return VIDEO_PATH.containsMatchIn(path)
+        if (playlistVideo(url) != null) return true
+        if (VIDEO_PATH.containsMatchIn(path)) return true
+        val slug = SLUG_VIDEO_PATH.find(path)?.groupValues?.get(2)?.lowercase() ?: return false
+        return slug !in LISTING_WORDS && !slug.all(Char::isDigit) && !path.trimEnd('/').substringAfter("/$slug").startsWith("/page")
     }
 
     fun isListingUrl(url: String): Boolean {
@@ -192,14 +218,31 @@ object KvsResolver {
 
     /** Video page links of a listing, in page order, once per video id. */
     fun videoLinks(html: String, baseUrl: String): List<Entry> {
-        val host = baseUrl.toHttpUrlOrNull()?.host
+        val base = baseUrl.toHttpUrlOrNull()
+        val host = base?.host
+        val listKey = base?.let { PLAYLIST_PATH.find(it.encodedPath)?.groupValues?.get(1)?.lowercase(Locale.ROOT) }
         val doc = Jsoup.parse(html, baseUrl)
         val seen = HashSet<String>()
         val out = ArrayList<Entry>()
         for (a in doc.select("a[href]")) {
             val link = a.absUrl("href").substringBefore('#').toHttpUrlOrNull() ?: continue
             if (link.host != host) continue
-            val m = VIDEO_PATH.find(link.encodedPath) ?: continue
+            val m = VIDEO_PATH.find(link.encodedPath)
+            if (m == null) {
+                val chosen = playlistVideo(link.toString())
+                val samePlaylist = listKey != null && PLAYLIST_PATH.find(link.encodedPath)
+                    ?.groupValues?.get(1)?.lowercase(Locale.ROOT) == listKey
+                if (chosen == null || !samePlaylist || !seen.add("pl:$chosen")) continue
+                val target = link.newBuilder().query(null).addQueryParameter("video", chosen).build()
+                val slugTitle = chosen.replace(Regex("[-_]+"), " ").trim()
+                val name = a.attr("title").trim()
+                    .ifBlank { a.selectFirst(".card-title, .title, strong.title")?.text().orEmpty().trim() }
+                    .ifBlank { a.text().trim() }
+                    .ifBlank { a.selectFirst("img")?.attr("alt").orEmpty().trim().takeUnless { it.lowercase(Locale.ROOT) in GENERIC_ALT }.orEmpty() }
+                    .ifBlank { slugTitle }
+                out += Entry(target.toString(), Categories.safeFileName(name.trim()))
+                continue
+            }
             if (!seen.add(m.groupValues[2])) continue
             val slug = link.pathSegments.filter { it.isNotEmpty() && !it.all(Char::isDigit) && it != "videos" && it != "video" }
                 .lastOrNull()?.replace('-', ' ').orEmpty()
@@ -228,6 +271,7 @@ object KvsResolver {
             val href = el.absUrl("href").substringBefore('#')
             val url = href.toHttpUrlOrNull() ?: continue
             if (url.host != listing.host || SKIP_PATH.containsMatchIn(url.encodedPath)) continue
+            if (url.queryParameter("video") != null) continue  // a video of the playlist, not another page
             if (href.trim().lowercase(Locale.ROOT).startsWith("javascript:")) continue
             out += Pager(href, null)
         }
@@ -235,7 +279,7 @@ object KvsResolver {
             ?.text()?.trim()?.toIntOrNull() ?: 1
         val base = listing.newBuilder().apply {
             for (name in listing.queryParameterNames.toList()) {
-                if (name == "mode" || name == "function" || name == "block_id" || name == "from" || name.startsWith("from_")) {
+                if (name == "mode" || name == "function" || name == "block_id" || name == "video" || name == "from" || name.startsWith("from_")) {
                     removeAllQueryParameters(name)
                 }
             }
@@ -270,6 +314,11 @@ object KvsResolver {
         val tiny = html.replace(Regex("<[^>]+>"), "").trim().length < 400
         return WEAK_MARKERS.any { it in head } || ("<noscript" in head && tiny)
     }
+
+    private val GENERIC_FAIL = Regex("\\[generic]|\\b403\\b", RegexOption.IGNORE_CASE)
+
+    /** A yt-dlp failure of the generic extractor or a 403: worth reading the page itself for KVS flashvars. */
+    fun wantsContentCheck(error: String?): Boolean = error != null && GENERIC_FAIL.containsMatchIn(error)
 
     /** Whether a yt-dlp failure reads like the site refusing us (so a seen browser check explains it). */
     fun looksBlocked(error: String?): Boolean = error != null && BLOCK_ERROR.containsMatchIn(error)

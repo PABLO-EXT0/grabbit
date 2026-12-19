@@ -21,6 +21,8 @@ import com.grabbit.android.data.model.JobStatus
 import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.core.SniffFilter
 import com.grabbit.android.core.VideoBridge
+import com.grabbit.android.core.Categories
+import com.grabbit.android.core.KvsPage
 import com.grabbit.android.data.model.JobKind
 import com.grabbit.android.data.prefs.GrabbitSettings
 import com.grabbit.android.engine.PlaylistExtractor
@@ -454,6 +456,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "Download failed: ${e.message ?: e::class.simpleName}"
             }
             onResult(message)
+            toast(message)
+        }
+    }
+
+    /**
+     * KVS videos the page decoded itself (KvsPage): plain MP4 downloads with the video page as Referer, the
+     * browser's user agent and cookies. Several videos go into one folder named after the page, numbered.
+     */
+    fun downloadKvsFromPage(items: List<KvsPage.Item>, pageUrl: String, pageTitle: String, userAgent: String?) {
+        viewModelScope.launch {
+            val message = try {
+                val chosen = KvsPage.choose(items, settings.value.maxHeight)
+                if (chosen.isEmpty()) "No downloadable video found on this page." else {
+                    val batch = chosen.map { c ->
+                        val headers = KvsPage.headers(c, userAgent, browserCookies(c.url))
+                        BatchItem(
+                            url = c.url, title = c.title, kind = JobKind.FILE, pageUrl = c.referer,
+                            headersJson = JSONObject(headers).toString()
+                        )
+                    }
+                    val folder = if (batch.size > 1) Categories.safeFileName(pageTitle.ifBlank { "KVS videos" }, "KVS videos") else ""
+                    downloadManager.enqueueBatch(batch, destSubFolder = folder.ifBlank { "Downloads/Grabbit" })
+                    if (batch.size == 1) "Added to downloads" else "Added ${batch.size} videos to downloads"
+                }
+            } catch (e: Exception) {
+                "Download failed: ${e.message ?: e::class.simpleName}"
+            }
             toast(message)
         }
     }

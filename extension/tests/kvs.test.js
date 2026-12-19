@@ -178,3 +178,27 @@ test("back and first links are not pagers", () => {
   const url = "https://s.test/de/creators/a/?from=3";
   assert.deepEqual(K.pagers(html, url, url), ["https://s.test/de/creators/a/?from=4"]);
 });
+
+test("playlist ?video= links are videos, ?page= and video= are never mixed up", () => {
+  const base = "https://pb.test/playlists/60376/some-list/?video=first-clip";
+  const html = `<a href="/playlists/60376/some-list/?video=first-clip" title="First clip">x</a>
+    <a href="https://pb.test/playlists/60376/some-list/?video=second-clip&utm=1"><strong class="title">Second clip</strong></a>
+    <a href="/playlists/60376/some-list/?video=first-clip">again</a>
+    <a href="/playlists/999/other/?video=elsewhere">o</a>
+    <a rel="next" href="/playlists/60376/some-list/?page=2">n</a>
+    <a class="next" href="/playlists/60376/some-list/?video=third-clip"></a>
+    <div class="pagination"><a href="/playlists/60376/some-list/?page=3">3</a></div>`;
+  const links = globalThis.GrabbitKVS.videoLinks(html, base);
+  assert.deepEqual(links.map((l) => l.url), [
+    "https://pb.test/playlists/60376/some-list/?video=first-clip",
+    "https://pb.test/playlists/60376/some-list/?video=second-clip",
+    "https://pb.test/playlists/60376/some-list/?video=third-clip",
+  ]);
+  assert.deepEqual(links.map((l) => l.title), ["First clip", "Second clip", "third clip"]);
+  assert.deepEqual(globalThis.GrabbitKVS.pagers(html, base), [
+    "https://pb.test/playlists/60376/some-list/?page=2",
+    "https://pb.test/playlists/60376/some-list/?page=3",
+  ]);
+  assert.equal(globalThis.GrabbitKVS.playlistVideo(base), "first-clip");
+  assert.equal(globalThis.GrabbitKVS.playlistVideo("https://pb.test/playlists/60376/some-list/"), "");
+});
