@@ -213,7 +213,8 @@ class BrowserHostUaAndTapTest {
         fun select(items: List<Pair<String, String>>) =
             BrowserCompat.observedForTap(plan, page, items, { it.first }, { it.second })
         assertEquals(manifest, select(candidates))
-        assertEquals(null, select(candidates + otherMovie))
+        // Several matches no longer fail: the progressive file wins over the manifest.
+        assertEquals(otherMovie, select(candidates + otherMovie))
         assertEquals(null, select(listOf(anotherPage, fragment)))
     }
 
@@ -223,5 +224,44 @@ class BrowserHostUaAndTapTest {
         val plan = BrowserCompat.planVideoTap(null, page) as BrowserCompat.VideoTapPlan.Page
         val observed = listOf("https://media.example.com/movie.mp4" to page)
         assertEquals(null, BrowserCompat.observedForTap(plan, page, observed, { it.first }, { it.second }))
+    }
+
+    @Test
+    fun kvsPermalinkOnModelListingGivesPagePlan() {
+        val listing = "https://pimpbunny.com/models/jane/"
+        val link = "https://pimpbunny.com/videos/12345/some-slug/"
+        val plan = BrowserCompat.planVideoTap("https://cdn.example.com/preview.mp4", listing, link)
+        assertEquals(BrowserCompat.VideoTapPlan.Page(link, "kvs video page download"), plan)
+    }
+
+    @Test
+    fun kvsLocalePathAndPageUrl() {
+        val page = "https://example.com/en/videos/99/x/"
+        assertTrue(BrowserCompat.isKvsVideoPage(page))
+        assertTrue(BrowserCompat.isKvsVideoPage("http://example.com/video/7/"))
+        assertEquals(page, (BrowserCompat.planVideoTap("blob:x", page) as BrowserCompat.VideoTapPlan.Page).url)
+    }
+
+    @Test
+    fun nonKvsPagesUnaffected() {
+        assertFalse(BrowserCompat.isKvsVideoPage("https://example.com/models/jane/"))
+        assertFalse(BrowserCompat.isKvsVideoPage("https://example.com/videos/abc/"))
+        assertFalse(BrowserCompat.isKvsVideoPage("ftp://example.com/videos/1/"))
+        val page = "https://example.com/models/jane/"
+        assertEquals(
+            BrowserCompat.VideoTapPlan.Direct("https://example.com/v.mp4"),
+            BrowserCompat.planVideoTap("https://example.com/v.mp4", page, "https://example.com/about")
+        )
+    }
+
+    @Test
+    fun observedForTapPicksOneOfTwoAndNullForNone() {
+        val page = "https://example.com/watch/1"
+        val plan = BrowserCompat.planVideoTap("blob:$page", page) as BrowserCompat.VideoTapPlan.Page
+        val a = "https://m.example.com/a_480p.mp4" to page
+        val b = "https://m.example.com/b_1080p.mp4" to page
+        assertEquals(b, BrowserCompat.observedForTap(plan, page, listOf(a, b), { it.first }, { it.second }))
+        assertEquals(a, BrowserCompat.observedForTap(plan, page, listOf(a, b), { it.first }, { it.second }, a.first))
+        assertEquals(null, BrowserCompat.observedForTap(plan, page, emptyList<Pair<String, String>>(), { it.first }, { it.second }))
     }
 }
