@@ -142,13 +142,14 @@
 
   // Address shapes of KVS video pages and listings; the listing pill needs one of them or a marker.
   var VIDEO_PATH = /^(?:\/[a-z]{2})?\/videos?\/\d+(?:\/|$)/i;
-  var LISTING_PATH = /^(?:\/[a-z]{2})?\/(?:creators|models|pornstars|channels|members|playlists|categories|tags|sites|search)\/[^/]+/i;
+  // One source of truth with the extension: kvs.js owns the listing paths (onlyfans-creators, users, optional locale, ...).
+  function isListingPath(pathname) { return K.isListingPath(pathname); }
   var HTML_MARKERS = /data-block-id=|kt_player|\/get_file\/|KVS|Kernel Video Sharing/;
 
   function pathShaped(url) {
     try {
       var u = new URL(url);
-      return VIDEO_PATH.test(u.pathname) || LISTING_PATH.test(u.pathname) || u.searchParams.has('video');
+      return VIDEO_PATH.test(u.pathname) || isListingPath(u.pathname) || u.searchParams.has('video');
     } catch (e) { return false; }
   }
 
@@ -158,7 +159,7 @@
     if (links.length < 2) return { ok: false, links: links };
     var path = '';
     try { path = new URL(pageUrl).pathname; } catch (e) { /* none */ }
-    var ok = LISTING_PATH.test(path) || !!(markers && markers.length) || HTML_MARKERS.test(html);
+    var ok = isListingPath(path) || !!(markers && markers.length) || HTML_MARKERS.test(html);
     return { ok: ok, links: links };
   }
 
