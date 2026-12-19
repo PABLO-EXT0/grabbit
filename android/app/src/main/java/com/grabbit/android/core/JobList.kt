@@ -40,7 +40,7 @@ object JobList {
         val saved = job.filePath?.takeIf { job.status == JobStatus.DONE }
         return when {
             saved != null -> Categories.categoryForFile(saved.substringAfterLast('/'))
-            job.maxHeight == Quality.AUDIO && job.kind != JobKind.FILE -> "Audio"
+            job.maxHeight == Quality.AUDIO && job.kind != JobKind.FILE && job.kind != JobKind.WEBVIEW -> "Audio"
             job.kind != JobKind.FILE -> "Video"
             else -> Categories.categoryForFile(job.url.substringBefore('?').substringBefore('#').substringAfterLast('/'))
         }

@@ -32,6 +32,13 @@ VIDEO_PATH = re.compile(
 )
 
 
+BLOCKED_MESSAGE = (
+    "This site blocks apps with a browser check. Open the page in your browser and use the"
+    " GrabBit extension's \u201cDownload all videos\u201d button (no login needed)."
+)
+LOGIN_MESSAGE = "The site refused this page. It may need a login or block apps."
+
+
 class PageError(Exception):
     """The page can't be read; the message is for the user."""
 
@@ -177,7 +184,7 @@ async def _fetch(client: httpx.AsyncClient, url: str) -> tuple[str, str]:
             if response.status_code in (401, 403) or re.search(
                 r"/(log|sign)[-_]?in\b", response.url.path, re.IGNORECASE
             ):
-                raise PageError("The site refused this page. It may need a login or block apps.")
+                raise PageError(BLOCKED_MESSAGE if response.status_code == 403 else LOGIN_MESSAGE)
             if response.status_code >= 400:
                 raise PageError(f"The page answered with error {response.status_code}.")
             if "html" not in response.headers.get("content-type", ""):

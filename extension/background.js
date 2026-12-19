@@ -1,4 +1,4 @@
-import { sendToApp } from "./bridge.js";
+import { jobStatus, sendToApp } from "./bridge.js";
 import {
   addItem,
   classify,
@@ -232,6 +232,15 @@ async function handle(message, sender) {
     }
     return { ok: sent > 0, sent, failed, error };
   }
+  if (message.type === "kvsAdd" && !ours && sender.tab) {
+    // one video of a list, its link just resolved by the tab; the reply carries the job id
+    let same = false;
+    try {
+      same = new URL(message.item?.pageUrl).origin === new URL(sender.tab.url).origin;
+    } catch {}
+    return same ? sendKvs(tabId, message.item) : { ok: false, error: "Not from this site." };
+  }
+  if (message.type === "kvsStatus" && !ours && sender.tab) return jobStatus(message.id);
   if (message.type === "kvsVideo" && !ours && sender.tab) return sendKvs(tabId, message.item ?? {});
   const items = await getItems(tabId);
   if (message.type === "count") return { count: listed(items).length };

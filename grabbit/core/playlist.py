@@ -169,7 +169,7 @@ async def list_playlist(
                 # only a failure that looks like being blocked is put down to the browser check;
                 # yt-dlp's own sign-in, DRM or unsupported-site message stays
                 if blocked and _BLOCKED.search(str(error)):
-                    raise PlaylistError(str(blocked)) from None
+                    raise PlaylistError(pagelinks.BLOCKED_MESSAGE) from None
                 raise
     except TimeoutError:
         raise PlaylistError("Listing this page took too long.") from None

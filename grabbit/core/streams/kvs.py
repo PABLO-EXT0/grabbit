@@ -13,7 +13,7 @@ from collections import deque
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
-from urllib.parse import parse_qsl, urldefrag, urlencode, urljoin, urlsplit
+from urllib.parse import parse_qsl, unquote, urldefrag, urlencode, urljoin, urlsplit
 
 import httpx
 
@@ -32,10 +32,17 @@ VIDEO_PATH = re.compile(r"^(?:/[a-z]{2})?/videos?/(\d+)(?:/|$)", re.IGNORECASE)
 # /playlists/<id>/<slug>/ : its videos are the same path with ?video=<slug>
 PLAYLIST_PATH = re.compile(r"^((?:/[a-z]{2})?/playlists/[^/]+/[^/]+)/?$", re.IGNORECASE)
 LISTING_PATH = re.compile(
-    r"^(?:/[a-z]{2})?/(?:creators|models|pornstars|channels|members|playlists|categories|tags"
-    r"|sites|search|latest-updates|most-popular|top-rated|new-videos)(?:/|$)",
+    r"^(?:/[a-z]{2})?/(?:onlyfans-creators|creators|models|pornstars|channels|members|users"
+    r"|playlists|categories|tags|sites|search|latest-updates|most-popular|top-rated|new-videos)(?:/|$)",
     re.IGNORECASE,
 )
+# a video page addressed by its slug alone: /videos/<slug>/
+SLUG_PATH = re.compile(r"^(?:/[a-z]{2})?/videos?/([^/]+)/?$", re.IGNORECASE)
+RESERVED_SLUGS = {
+    "page", "pages", "category", "categories", "tag", "tags", "popular", "latest", "new",
+    "newest", "top", "best", "trending", "random", "upload", "search",
+}  # fmt: skip
+PAGE_IN_PATH = re.compile(r"/page/(\d+)/?$", re.IGNORECASE)
 # what a listing page of a KVS site carries; without one of these it is not taken for KVS
 FINGERPRINT = re.compile(
     r"data-block-id=|kernel-video-sharing|kt_player|list-videos|OpenPlayer", re.I
@@ -349,6 +356,8 @@ class _Links(HTMLParser):
         self.pages: list[str] = []  # rel=next first, then pagination links
         self.ajax: list[tuple[int, str, str]] = []  # (from, block id, parameters)
         self.numbered: list[tuple[int, str]] = []  # "Go to page N" links
+        self.plain: list[str] = []  # every link (for ?page=N and /page/N/ pagers)
+        self.marked = bool(FINGERPRINT.search(html))
         self._href = ""
         self._in_title = False
         self._pager = ""
@@ -372,6 +381,7 @@ class _Links(HTMLParser):
             if number is not None:
                 self.ajax.append((number, block, params))
         if tag == "a" and attrs.get("href", "").strip():
+            self.plain.append(attrs["href"].strip())
             label = re.fullmatch(r"\s*go to page\s+(\d+)\s*", attrs.get("aria-label", ""), re.I)
             if label:
                 self.numbered.append((int(label[1]), attrs["href"].strip()))
@@ -489,8 +499,22 @@ def _videos(links: _Links, base: str) -> list[tuple[str, str]]:
         if not (address and _same_site(address, base)):
             continue
         number = video_id(address)
-        if number:
-            slug = (urlsplit(address).path.rstrip("/").rpartition("/")[2] or "").replace("-", " ")
+        path = urlsplit(address).path
+        on_video = bool(SLUG_PATH.match(urlsplit(base).path) or video_id(base))
+        slug_only = (
+            SLUG_PATH.match(path)
+            if not number and not on_video and (links.marked or is_listing_url(base))
+            else None
+        )
+        if slug_only:
+            chosen = unquote(slug_only[1]).lower()
+            if chosen in RESERVED_SLUGS:
+                continue
+            number = f"slug:{chosen}"
+            address = urldefrag(address).url
+            slug = re.sub(r"[-_]+", " ", chosen).strip()
+        elif number:
+            slug = (path.rstrip("/").rpartition("/")[2] or "").replace("-", " ")
         elif chosen := playlist_video(address, base):
             number = f"pl:{chosen}"
             parts = urlsplit(address)
@@ -511,11 +535,22 @@ AJAX_KEYS = {"mode", "function", "block_id"}
 
 
 def _page_number(query: str) -> int:
-    """The `from` (or `from_xxx`) page number of a query; 1 if it has none."""
+    """The `from` (or `from_xxx`, or `page`) page number of a query; 1 if it has none."""
     for key, value in parse_qsl(query, keep_blank_values=True):
         if (key.startswith("from") or key == "page") and value.strip().isdigit():
             return int(value)
     return 1
+
+
+def _current(url: str) -> int:
+    """The page number an address stands for: ?page=N, from=N or /page/N/."""
+    parts = urlsplit(url)
+    in_path = PAGE_IN_PATH.search(parts.path)
+    return max(_page_number(parts.query), int(in_path[1]) if in_path else 1)
+
+
+def _strip_page(path: str) -> str:
+    return PAGE_IN_PATH.sub("/", path).rstrip("/").lower()
 
 
 def next_pages(html: str, base: str, listing: str) -> list[str]:
@@ -528,6 +563,8 @@ def _pages(links: _Links, base: str, listing: str, current: int | None = None) -
     parts = urlsplit(listing)
     if current is None:
         current = _page_number(parts.query)
+        if in_path := PAGE_IN_PATH.search(parts.path):
+            current = max(current, int(in_path[1]))
     found = []
     for href in links.pages:
         address = _join(base, href)
@@ -537,8 +574,22 @@ def _pages(links: _Links, base: str, listing: str, current: int | None = None) -
         if NOT_A_PAGE.match(path) and not NOT_A_PAGE.match(parts.path):
             continue
         found.append(address)
+    # plain pagers of the listing itself: ?page=N or /page/N/ on the same path
+    here = _strip_page(parts.path)
+    numbers = list(links.numbered)
+    for href in links.plain:
+        address = _join(base, href)
+        if not (address and _same_site(address, base)) or playlist_video(address):
+            continue
+        target = urlsplit(address)
+        if _strip_page(target.path) != here or "video" in dict(parse_qsl(target.query)):
+            continue
+        in_path = PAGE_IN_PATH.search(target.path)
+        number = int(in_path[1]) if in_path else _page_number(target.query)
+        if number > 1 and not any(href == h for _, h in numbers):
+            numbers.append((number, href))
     # "Go to page N" links: forward only, other parameters kept, the ?video= dropped
-    for number, href in sorted(set(links.numbered)):
+    for number, href in sorted(set(numbers)):
         address = _join(base, href)
         if number <= current or not (address and _same_site(address, base)):
             continue
@@ -547,7 +598,9 @@ def _pages(links: _Links, base: str, listing: str, current: int | None = None) -
             for k, v in parse_qsl(urlsplit(address).query, keep_blank_values=True)
             if k != "video"
         ]
-        if not any(k == "page" for k, _ in query):
+        if not any(k == "page" for k, _ in query) and not PAGE_IN_PATH.search(
+            urlsplit(address).path
+        ):
             query.append(("page", str(number)))
         address = urlsplit(address)._replace(query=urlencode(query), fragment="").geturl()
         if address not in found:
@@ -617,7 +670,7 @@ def classify(status: int, html: str, url: str) -> str | None:
         return "video"
     if video_id(url) and "kt_player" in html:
         return None  # a video page whose player settings we can't read is not a listing
-    if video_links(html, url) and FINGERPRINT.search(html):
+    if video_links(html, url) and (FINGERPRINT.search(html) or is_listing_url(url)):
         return "listing"
     return "challenge" if is_challenge(status, html) else None
 
@@ -678,7 +731,7 @@ async def list_listing(
     queue: deque[str] = deque()
     note = ""
     pages = 0
-    current = _page_number(urlsplit(url).query)
+    current = _current(url)
     while True:
         links = _Links(html)
         before = len(videos)
@@ -697,7 +750,7 @@ async def list_listing(
         await asyncio.sleep(PAUSE)
         target = queue.popleft()
         seen.add(target)
-        current = _page_number(urlsplit(target).query)
+        current = _current(target)
         try:
             status, html, address = await load(client, target, headers)
         except StreamError as error:

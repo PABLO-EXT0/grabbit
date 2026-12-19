@@ -480,6 +480,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val headers = KvsPage.headers(c, userAgent, browserCookies(c.url))
                         BatchItem(
                             url = c.url, title = c.title, kind = JobKind.FILE, pageUrl = c.referer,
+                            maxHeight = c.height?.takeIf { it > 0 },
                             headersJson = JSONObject(headers).toString()
                         )
                     }

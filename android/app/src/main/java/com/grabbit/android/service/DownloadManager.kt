@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import com.grabbit.android.core.Categories
+import com.grabbit.android.core.InBrowser
 import com.grabbit.android.core.Progress
 import com.grabbit.android.core.Quality
 import com.grabbit.android.data.db.JobDao
@@ -12,6 +13,7 @@ import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.model.JobKind
 import com.grabbit.android.data.model.JobStatus
 import com.grabbit.android.data.prefs.SettingsRepository
+import com.grabbit.android.engine.InBrowserDownloader
 import com.grabbit.android.engine.SegmentedDownloader
 import com.grabbit.android.engine.YtDlpEngine
 import kotlinx.coroutines.CancellationException
@@ -81,7 +83,7 @@ class DownloadManager(
     ): Long {
         val settings = settingsRepository.settings.first()
         val quality = Quality.resolve(maxHeight, settings.maxHeight)
-        val resolvedKind = kindFor(url, kind ?: inferKind(url), quality)
+        val resolvedKind = kindFor(url, kind ?: inferKind(url), quality, pageUrl)
         val resolvedTitle = title.ifBlank { inferTitleFromUrl(url) }
         val job = DownloadJob(
             url = url.trim(),
@@ -109,7 +111,7 @@ class DownloadManager(
                 title = item.title,
                 headersJson = item.headersJson,
                 destDir = destSubFolder,
-                kind = kindFor(item.url, item.kind, quality),
+                kind = kindFor(item.url, item.kind, quality, item.pageUrl),
                 status = JobStatus.QUEUED,
                 segments = settings.segments,
                 maxHeight = quality,
@@ -290,6 +292,17 @@ class DownloadManager(
                         }
                     )
                 }
+                JobKind.WEBVIEW -> {
+                    InBrowserDownloader.download(
+                        context = context,
+                        dao = dao,
+                        job = job,
+                        onProgress = { downloaded, total, percent, speed ->
+                            dao.updateProgress(job.id, downloaded, total, percent, speed)
+                            maybeNotify(job.title, percent.toInt())
+                        }
+                    )
+                }
                 JobKind.STREAM, JobKind.YTDLP -> {
                     awaitEngine()
                     var lastWriteMs = 0L
@@ -360,10 +373,16 @@ class DownloadManager(
         /** The queued jobs to start now: oldest first, with page downloads held to MAX_SITE_JOBS. */
         internal fun pickStarts(pending: List<DownloadJob>, active: Set<Long>, slots: Int): List<DownloadJob> {
             var siteJobs = pending.count { it.kind == JobKind.YTDLP && it.id in active }
+            // The Browser tab runs one in-page download at a time; more would only wait and hold slots.
+            var webviewJobs = pending.count { it.kind == JobKind.WEBVIEW && it.id in active }
             val picked = mutableListOf<DownloadJob>()
             for (job in pending) {
                 if (picked.size >= slots) break
                 if (job.status != JobStatus.QUEUED || job.id in active) continue
+                if (job.kind == JobKind.WEBVIEW) {
+                    if (webviewJobs >= 1) continue
+                    webviewJobs++
+                }
                 if (job.kind == JobKind.YTDLP) {
                     if (siteJobs >= MAX_SITE_JOBS) continue
                     siteJobs++
@@ -380,14 +399,15 @@ class DownloadManager(
         private val STREAM_EXTS = setOf("m3u8", "mpd")
 
         /** A plain video file wanted as audio only has to go through yt-dlp, which can extract it. */
-        internal fun kindFor(url: String, kind: JobKind, quality: Int?): JobKind {
+        internal fun kindFor(url: String, kind: JobKind, quality: Int?, pageUrl: String? = null): JobKind {
+            if (kind != JobKind.STREAM && kind != JobKind.WEBVIEW && InBrowser.routes(url, pageUrl)) return JobKind.WEBVIEW
             val name = url.substringBefore('?').substringBefore('#').substringAfterLast('/')
             val video = Categories.categoryForFile(name) == "Video"
             return if (quality == Quality.AUDIO && kind == JobKind.FILE && video) JobKind.STREAM else kind
         }
 
         internal fun supportsQuality(job: DownloadJob): Boolean = when (job.kind) {
-            JobKind.FILE -> false
+            JobKind.FILE, JobKind.WEBVIEW -> false
             // Direct video files can enter STREAM for audio extraction only.
             JobKind.STREAM -> inferKind(job.url) == JobKind.STREAM
             JobKind.YTDLP -> inferKind(job.url) == JobKind.YTDLP

@@ -4,7 +4,12 @@
 (() => {
   const VIDEO_PATH = /^(?:\/[a-z]{2})?\/videos?\/(\d+)(?:\/|$)/i;
   const LISTING_PATH =
-    /^(?:\/[a-z]{2})?\/(?:creators|models|pornstars|channels|members|playlists|categories|tags|sites|search)\/[^/]+/i;
+    /^(?:\/[a-z]{2})?\/(?:onlyfans-creators|creators|models|pornstars|channels|members|users|playlists|categories|tags|sites|search)\/[^/]+/i;
+  // a video page addressed by slug only (no numeric id): /videos/<slug>/ , /de/video/<slug>/
+  const SLUG_PATH = /^(?:\/[a-z]{2})?\/videos?\/([^/]+)\/?$/i;
+  const RESERVED_SLUG = new Set(["page", "pages", "category", "categories", "tag", "tags", "popular", "latest", "new", "newest", "top", "best", "trending", "random", "upload", "search"]);
+  const PLAYER_MARKER = /<astro-island\b[^>]*OpenPlayer/i;
+  const PAGE_IN_PATH = /\/page\/(\d+)\/?$/i;
   // a playlist page: /playlists/<id>/<slug>/ ; its videos are the same path with ?video=<slug>
   const PLAYLIST_PATH = /^((?:\/[a-z]{2})?\/playlists\/[^/]+\/[^/]+)\/?$/i;
   const MARKERS = /data-block-id=|kt_player|\/get_file\/|KVS|Kernel Video Sharing/;
@@ -336,6 +341,14 @@
    * Links to single video pages, in page order, once per video id: [{id, url, title}].
    * On a /playlists/<id>/<slug>/ page, the same path with `?video=<slug>` is a video link too (id `pl:<slug>`).
    */
+  function decodeURIComponentSafe(s) {
+    try {
+      return decodeURIComponent(s);
+    } catch {
+      return s;
+    }
+  }
+
   function videoLinks(html, baseUrl) {
     const seen = new Set();
     const out = [];
@@ -344,6 +357,8 @@
       base = new URL(baseUrl);
     } catch {}
     const listKey = base && playlistKey(base.pathname);
+    // slug-only video links (/videos/<slug>/): on a listing path or a page with a player/KVS marker, never on a video page itself
+    const slugs = !!base && !SLUG_PATH.test(base.pathname) && !VIDEO_PATH.test(base.pathname) && (LISTING_PATH.test(base.pathname) || PLAYER_MARKER.test(html) || MARKERS.test(html));
     for (const m of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
       const a = attrs(m[1]);
       if (!a.href || /^(?:javascript|mailto|#)/i.test(a.href)) continue;
@@ -355,6 +370,15 @@
       }
       if (!/^https?:$/.test(url.protocol)) continue;
       const id = VIDEO_PATH.exec(url.pathname)?.[1];
+      const slugOnly = !id && slugs && url.host === base.host ? SLUG_PATH.exec(url.pathname)?.[1] : undefined;
+      if (slugOnly) {
+        const slug = decodeURIComponentSafe(slugOnly).toLowerCase();
+        if (RESERVED_SLUG.has(slug) || seen.has(`slug:${slug}`)) continue;
+        seen.add(`slug:${slug}`);
+        url.hash = "";
+        out.push({ id: `slug:${slug}`, url: url.href, title: cardTitle(a, m[2], slug.replace(/[-_]+/g, " ").trim()) });
+        continue;
+      }
       if (!id) {
         const slug = listKey && url.host === base.host && playlistKey(url.pathname) === listKey ? playlistVideo(url.href) : "";
         if (!slug || seen.has(`pl:${slug}`)) continue;
@@ -390,6 +414,8 @@
   function currentPage(pageUrl) {
     let page = 1;
     try {
+      const inPath = PAGE_IN_PATH.exec(new URL(pageUrl).pathname)?.[1];
+      if (inPath) page = Number(inPath);
       for (const [k, v] of new URL(pageUrl).searchParams) if ((FROM_KEY.test(k) || k === "page") && /^\d+$/.test(v)) page = Math.max(page, Number(v));
     } catch {}
     return page;
@@ -433,13 +459,28 @@
         if (!num || num <= current || url.host !== base.host || /^(?:javascript|mailto|#)/i.test(a.href)) return;
         if (!/^https?:$/.test(url.protocol) || (!PLAYLIST_PATH.test(url.pathname) && !n)) return;
         url.searchParams.delete("video");
-        url.searchParams.set("page", String(num));
+        if (!PAGE_IN_PATH.test(url.pathname)) url.searchParams.set("page", String(num));
+        url.hash = "";
+        numbered.push([num, url.href]);
+      } catch {}
+    };
+    const stripPage = (p) => p.replace(PAGE_IN_PATH, "/").replace(/\/+$/, "").toLowerCase();
+    // plain pagers of the listing itself: ?page=N or /page/N/ on the same path
+    const plainPage = (a) => {
+      try {
+        const url = new URL(a.href, baseUrl);
+        if (url.host !== base.host || !/^https?:$/.test(url.protocol) || isBack(a) || url.searchParams.has("video")) return;
+        if (stripPage(url.pathname) !== stripPage(base.pathname)) return;
+        const q = url.searchParams.get("page");
+        const num = Number(PAGE_IN_PATH.exec(url.pathname)?.[1] ?? (/^\d+$/.test(q ?? "") ? q : 0));
+        if (!num || num <= current) return;
         url.hash = "";
         numbered.push([num, url.href]);
       } catch {}
     };
     for (const m of html.matchAll(/<(a|link)\b([^>]*)>/gi)) {
       const a = attrs(m[2]);
+      if (m[1].toLowerCase() === "a" && a.href && !/^(?:javascript|mailto|#)/i.test(a.href)) plainPage(a);
       if (m[1].toLowerCase() === "a" && a.href && (/^\s*go to page\s+\d+\s*$/i.test(a["aria-label"] ?? "") || (a.href.includes("page=") && a.href.includes("video=")))) pageLink(a);
       if (/\bnext\b/i.test(a.rel ?? "")) add(first, a.href);
       else if (m[1].toLowerCase() === "a" && a["data-action"] === "ajax" && a["data-block-id"]) {
@@ -495,7 +536,77 @@
     return `${base || fallback}.mp4`;
   }
 
+  /**
+   * Send a list of videos to the app one at a time: each link is resolved just before it is sent
+   * (signed links expire, and a newer one can cancel older ones) and the next one waits until the
+   * app says the job is over. Everything with side effects is passed in, so tests can fake it.
+   *   resolve(link) -> item | null (throws to skip), send(item) -> {ok, id?, error?},
+   *   status(id) -> {ok, status?, downloaded?, error?}, sleep(ms), now(), stopped() -> bool,
+   *   progress({index, total, title, state}).
+   * An app that answers "Unknown request." to a status query is an old one: its next video is sent
+   * after a fixed gap instead.
+   */
+  async function runBatch(links, o) {
+    const pollMs = o.pollMs ?? 2000;
+    const idleMs = o.idleMs ?? 30 * 60 * 1000;
+    const gapMs = o.gapMs ?? 5000;
+    const now = o.now ?? Date.now;
+    const out = { sent: 0, failed: 0, skipped: 0, stopped: false, legacy: false, error: "" };
+    /** "done" or "failed" once the job is over. */
+    async function wait(id) {
+      if (!out.legacy && id == null) out.legacy = true;
+      if (out.legacy) return (await o.sleep(gapMs), "done");
+      let last = -1;
+      let since = now();
+      let misses = 0;
+      for (;;) {
+        await o.sleep(pollMs);
+        const r = await o.status(id);
+        if (!r?.ok) {
+          if (r?.error === "Unknown request.") return ((out.legacy = true), await o.sleep(gapMs), "done");
+          if (++misses >= 5) return (await o.sleep(gapMs), "done"); // cannot tell: do not stall the rest
+          continue;
+        }
+        misses = 0;
+        if (r.status === "done") return "done";
+        if (["failed", "cancelled", "gone"].includes(r.status)) return ((out.error ||= r.error ?? ""), "failed");
+        if (r.downloaded !== last) (last = r.downloaded, (since = now()));
+        else if (now() - since > idleMs) return ((out.error ||= "The download stalled."), "failed");
+      }
+    }
+    for (let i = 0; i < links.length; i++) {
+      if (o.stopped?.()) return ((out.stopped = true), out);
+      const link = links[i];
+      const tell = (state) => o.progress?.({ index: i + 1, total: links.length, title: link.title ?? "", state });
+      let result = "failed";
+      let resolved = false;
+      for (let attempt = 0; attempt < 2 && result === "failed"; attempt++) {
+        tell(attempt ? "retrying" : "resolving");
+        let item = null;
+        try {
+          item = await o.resolve(link); // a fresh link every time
+        } catch (error) {
+          out.error ||= error?.message ?? "";
+        }
+        if (!item) continue;
+        resolved = true;
+        tell("downloading");
+        const reply = await o.send(item);
+        if (!reply?.ok) {
+          out.error ||= reply?.error ?? "";
+          continue;
+        }
+        result = await wait(reply.id);
+      }
+      if (result === "done") out.sent++;
+      else if (resolved) out.failed++;
+      else out.skipped++;
+    }
+    return out;
+  }
+
   globalThis.GrabbitKVS = {
+    runBatch,
     parseFlashvars,
     decodeUrl,
     variants,
@@ -509,6 +620,7 @@
     siteOf,
     playlistVideo,
     isListing,
+    isListingPath: (pathname) => LISTING_PATH.test(String(pathname)),
     videoLinks,
     pagers,
     currentPage,

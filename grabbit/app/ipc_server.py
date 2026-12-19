@@ -111,6 +111,8 @@ def _answer(service: AppService, show, playlist, line: bytes) -> dict:
         kind = message.get("type") if isinstance(message, dict) else None
         if kind == "add":
             return {"ok": True, "id": _add(service, message)}
+        if kind == "status":  # how a job is doing, so the extension can add the next video after it
+            return _status(service, message)
         if kind == "playlist":  # only opens the dialog: the user still picks and confirms
             url = _text(message, "url")
             if _web_url(url) is None:
@@ -125,6 +127,21 @@ def _answer(service: AppService, show, playlist, line: bytes) -> dict:
         if not isinstance(error, ValueError):
             logging.exception("IPC request failed")
         return {"ok": False, "error": str(error)[:500]}
+
+
+def _status(service: AppService, message: dict) -> dict:
+    job_id = message.get("id")
+    if not isinstance(job_id, int) or isinstance(job_id, bool):
+        raise ValueError("id must be a number")
+    try:
+        job = service.manager.get(job_id)
+    except KeyError:  # removed by the user, or never there
+        return {"ok": True, "status": "gone"}
+    progress = job.downloaded / job.size if job.size else None
+    reply = {"ok": True, "status": job.status, "progress": progress, "downloaded": job.downloaded}
+    if job.error:
+        reply["error"] = job.error[:300]
+    return reply
 
 
 def _add(service: AppService, message: dict) -> int:

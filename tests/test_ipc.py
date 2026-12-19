@@ -328,3 +328,19 @@ async def test_a_page_title_is_kept_as_a_safe_fallback_name(server, service, mon
     assert title and "/" not in title and "\n" not in title and len(title) <= 100
     assert (await send({**message, "title": "  "}))["ok"]
     assert service.manager.get(2).title is None
+
+
+async def test_status_reports_how_the_job_is_doing(server, service):
+    job = (await send(add()))["id"]
+    reply = await send({"type": "status", "id": job})
+    assert reply["ok"] and reply["status"] in ("queued", "running", "failed")
+    assert "progress" in reply
+
+
+async def test_status_of_a_removed_job_is_gone(server):
+    assert await send({"type": "status", "id": 999}) == {"ok": True, "status": "gone"}
+
+
+@pytest.mark.parametrize("bad", [None, "1", True, 1.5])
+async def test_status_needs_a_job_number(server, bad):
+    assert (await send({"type": "status", "id": bad}))["ok"] is False
