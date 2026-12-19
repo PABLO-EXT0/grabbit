@@ -32,4 +32,12 @@ class DeadLinkRetryTest {
         // A 410 warning before a different error must not count.
         assertEquals(1 to "failed", run(9, "WARNING: m3u8: HTTP Error 410: Gone\nERROR: Video unavailable"))
     }
+
+    @Test fun aSpentSignedLinkIsFetchedAgain() {
+        assertEquals(2 to "saved", run(1, "HTTP Error 403"))
+    }
+
+    @Test fun aBotCheckIsNotRetried() {
+        assertEquals(1 to "failed", run(9, "HTTP Error 403: Sign in to confirm you're not a bot"))
+    }
 }
