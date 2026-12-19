@@ -140,3 +140,37 @@ test("mediaFromHtml: the page's own /get_video/ file beats an ad host's mp4", ()
   const item = page.mediaFromHtml(html, `${PB}?video=x`, "T");
   assert.deepEqual(item.variants.map((v) => v.height), [720]);
 });
+
+// ---- creator profile without a locale prefix (synthetic, fake tokens) ----
+const PROFILE_PLAIN = "https://pb.example.com/onlyfans-creators/jane-doe/";
+const pcard = (slug, t) => `<a class="_card_x" href="/videos/${slug}/"><video src="https://pb.example.com/get_video/1/aaaa/bbbb/${slug}_preview.mp4/"></video><span>${t}</span></a>`;
+const profilePlain = `<html><body><a href="${PROFILE_PLAIN}">Profile</a><a href="/videos/">All</a>
+  ${pcard("clip-one", "Clip one")}${pcard("clip-two", "Clip two")}${pcard("clip-three", "Clip three")}
+  <nav><a aria-label="Go to page 1" href="${PROFILE_PLAIN}">1</a><a aria-label="Go to page 2" href="${PROFILE_PLAIN}?page=2">2</a></nav></body></html>`;
+
+test("locale-less /onlyfans-creators/<slug>/ profile is path-shaped and earns the listing pill without markers", () => {
+  assert.equal(page.pathShaped(PROFILE_PLAIN), true);
+  assert.equal(page.pathShaped("https://pb.example.com/users/jane/"), true);
+  assert.equal(page.pathShaped("https://pb.example.com/blog/"), false);
+  const r = page.listingEarned(profilePlain, `${PROFILE_PLAIN}?per_page=12`, []);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.links.map((l) => l.id), ["slug:clip-one", "slug:clip-two", "slug:clip-three"]);
+});
+
+test("locale-less profile crawl pages through ?page=N and reads each video", async () => {
+  const seen = [];
+  const out = await page.crawlListing({
+    html: profilePlain,
+    pageUrl: PROFILE_PLAIN,
+    fetchText: async (u) => {
+      seen.push(u);
+      if (u === `${PROFILE_PLAIN}?page=2`) return `<html>${pcard("clip-four", "Clip four")}${pcard("clip-one", "Clip one")}</html>`;
+      return `<html><video src="https://pb.example.com/get_video/1/aaaa/bbbb/${u.split("/").filter(Boolean).pop()}_720p.mp4/"></video></html>`;
+    },
+    sleep: async () => {},
+    progress: () => {},
+    limits: { videos: 200, pages: 10, pauseMs: 0 },
+  });
+  assert.ok(seen.includes(`${PROFILE_PLAIN}?page=2`));
+  assert.deepEqual(out.items.map((i) => i.title), ["Clip one", "Clip two", "Clip three", "Clip four"]);
+});
