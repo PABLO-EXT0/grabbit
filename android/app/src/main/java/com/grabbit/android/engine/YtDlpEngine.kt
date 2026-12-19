@@ -2,9 +2,11 @@ package com.grabbit.android.engine
 
 import android.content.Context
 import android.webkit.CookieManager
+import android.webkit.WebSettings
 import com.grabbit.android.core.BrowserSession
 import com.grabbit.android.core.Categories
 import com.grabbit.android.core.FacebookResolver
+import com.grabbit.android.core.KvsResolver
 import com.grabbit.android.core.Quality
 import com.grabbit.android.core.StorageHelper
 import com.grabbit.android.data.model.DownloadJob
@@ -14,9 +16,13 @@ import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 object YtDlpEngine {
@@ -34,7 +40,98 @@ object YtDlpEngine {
         onProgress: (progress: Float, etaSeconds: Long, line: String) -> Unit
     ): Pair<String, Long> {
         StorageHelper.requireDownloadsAccess(context)
-        return downloadResolved(context, resolveShareLink(job), onProgress)
+        val resolved = resolveShareLink(job)
+        downloadKvs(context, resolved, onProgress)?.let { return it }
+        return downloadResolved(context, resolved, onProgress)
+    }
+
+    private val directCalls = ConcurrentHashMap<Long, Call>()
+
+    /**
+     * A KVS video page: the MP4 link is read with the in-app browser's cookies and user agent and fetched
+     * directly, with the page as Referer (hotlink protection). Null when the page is not a KVS video.
+     */
+    private fun downloadKvs(
+        context: Context,
+        job: DownloadJob,
+        onProgress: (progress: Float, etaSeconds: Long, line: String) -> Unit
+    ): Pair<String, Long>? {
+        if (!KvsResolver.isVideoUrl(job.url) || job.maxHeight == Quality.AUDIO) return null
+        val headers = parseHeaders(job.headersJson)
+        val fromBrowser = BrowserSession.HEADER in headers
+        val ua = headers["User-Agent"] ?: runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull()
+        val pageCookie = if (fromBrowser) runCatching { CookieManager.getInstance().getCookie(job.url) }.getOrNull() else null
+        val client = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
+        val variant = try {
+            KvsResolver.pick(KvsResolver.resolve(job.url, pageCookie, ua, client), job.maxHeight)
+        } catch (e: KvsResolver.NoVideoException) {
+            return null
+        } ?: return null
+
+        val workDir = workDir(context, job.id)
+        workDir.deleteRecursively()
+        workDir.mkdirs()
+        val file = File(workDir, "download.mp4")
+        val mediaCookie = if (fromBrowser) runCatching { CookieManager.getInstance().getCookie(variant.url) }.getOrNull() else null
+        val request = Request.Builder().url(variant.url)
+            .header("Referer", job.url)
+            .header("Accept-Encoding", "identity")
+            .apply { ua?.let { header("User-Agent", it) } }
+            .build()
+        val call = KvsResolver.scoped(client, variant.url, mediaCookie).newCall(request)
+        directCalls[job.id] = call
+        try {
+            call.execute().use { resp ->
+                // "HTTP Error 410" is what retryDeadLinks looks for: the next try signs a new link.
+                if (!resp.isSuccessful) throw IllegalStateException("HTTP Error ${resp.code}")
+                val body = resp.body ?: throw IllegalStateException("The server sent an empty file.")
+                check(!(body.contentType()?.subtype == "html")) {
+                    "The server sent a web page instead of the video (expired link, or the site needs a sign-in)."
+                }
+                val total = body.contentLength()
+                var done = 0L
+                var lastReport = 0L
+                val started = System.currentTimeMillis()
+                file.outputStream().use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    body.byteStream().use { input ->
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            out.write(buffer, 0, n)
+                            done += n
+                            val now = System.currentTimeMillis()
+                            if (total > 0 && now - lastReport >= 500) {
+                                lastReport = now
+                                val speed = done * 1000 / maxOf(1L, now - started)
+                                val eta = (total - done) / maxOf(1L, speed)
+                                onProgress(
+                                    done * 100f / total, eta,
+                                    "[download] %.1f%% of %.2fMiB at %.2fMiB/s".format(
+                                        done * 100.0 / total, total / 1048576.0, speed / 1048576.0
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                check(total < 0 || done == total) { "The download was cut off." }
+            }
+        } finally {
+            directCalls.remove(job.id)
+        }
+        check(file.length() > 0) { "The server sent an empty file." }
+
+        val slug = job.url.toHttpUrlOrNull()?.pathSegments?.lastOrNull { it.isNotEmpty() && !it.all(Char::isDigit) }
+        val named = File(workDir, Categories.withExtension(chosenTitle(job) ?: slug ?: "video", "mp4"))
+        val finished = if (file.renameTo(named)) named else file
+        val size = finished.length()
+        val subFolder = job.destDir.takeIf { it.isNotBlank() && it != "Downloads/Grabbit" }
+        val exported = StorageHelper.exportToDownloads(
+            context = context, sourceFile = finished, subFolder = subFolder, categorize = job.categorize
+        )
+        workDir.deleteRecursively()
+        return exported to size
     }
 
     private fun downloadResolved(
@@ -208,6 +305,7 @@ object YtDlpEngine {
     }
 
     fun cancel(jobId: Long) {
+        directCalls[jobId]?.cancel()
         runCatching {
             YoutubeDL.getInstance().destroyProcessById(processId(jobId))
         }

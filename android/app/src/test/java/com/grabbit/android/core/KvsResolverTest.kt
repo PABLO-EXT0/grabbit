@@ -1,0 +1,149 @@
+package com.grabbit.android.core
+
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class KvsResolverTest {
+    private val client = OkHttpClient()
+
+    private fun card(id: Int) =
+        """<a href="/videos/$id/clip-$id/" title="Clip $id"><img src="/t/$id.jpg" alt="Clip $id"></a>"""
+
+    private fun player(vars: String) =
+        "<html><script>kt_player('kt_player', 'x.swf', '100%', '100%', flashvars);</script>" +
+            "<script>var flashvars = { $vars };</script></html>"
+
+    @Test fun decodesScrambledLinks() {
+        val scrambled = "function/0/https://st1.example.com/get_file/7/0123456789abcdef0123456789abcdef/12000/12345/12345_720p.mp4/"
+        assertEquals(
+            "https://st1.example.com/get_file/7/69a8f4564fd83dcb773c12be1509ae20/12000/12345/12345_720p.mp4/",
+            KvsResolver.decodeUrl(scrambled, "\$518744617311584")
+        )
+        val plain = "https://st1.example.com/get_file/7/abc/1.mp4/"
+        assertEquals(plain, KvsResolver.decodeUrl(plain, "\$518744617311584"))
+    }
+
+    @Test fun flashvarsAndVariants() {
+        val html = player(
+            "video_title: 'A \\'quoted\\' title', license_code: '\$518744617311584', " +
+                "video_url: 'https:\\/\\/st1.example.com/get_file/1/a/1/2/2_480p.mp4/', video_url_text: '480p', " +
+                "video_alt_url: \"https://st1.example.com/get_file/1/b/1/2/2_1080p.mp4/\", video_alt_url_text: '1080p HD', " +
+                "video_alt_url2: '/get_file/1/c/1/2/2.mp4/'"
+        )
+        val vars = KvsResolver.parseFlashvars(html)
+        assertEquals("A 'quoted' title", vars["video_title"])
+        assertTrue(KvsResolver.isVideoPage(html))
+        val variants = KvsResolver.variants(vars, "https://site.test/videos/2/x/")
+        assertEquals(listOf(1080, 480, null), variants.map { it.height })
+        assertEquals("https://site.test/get_file/1/c/1/2/2.mp4/", variants.last().url)
+        assertEquals(480, KvsResolver.pick(variants, 720)?.height)
+        assertEquals(1080, KvsResolver.pick(variants, null)?.height)
+        assertEquals(480, KvsResolver.pick(variants.filter { it.height != null }, 240)?.height)
+        assertTrue(KvsResolver.parseFlashvars("<html>none</html>").isEmpty())
+    }
+
+    @Test fun videoLinksAreDeduplicatedInOrder() {
+        val html = card(5) + card(3) + card(5) + """<a href="/de/videos/9/x/">German</a><a href="https://other.test/videos/1/a/">no</a>"""
+        val links = KvsResolver.videoLinks(html, "https://site.test/models/anna/")
+        assertEquals(
+            listOf("https://site.test/videos/5/clip-5/", "https://site.test/videos/3/clip-3/", "https://site.test/de/videos/9/x/"),
+            links.map { it.url }
+        )
+        assertEquals("Clip 5", links[0].title)
+        assertEquals("German", links[2].title)
+    }
+
+    @Test fun pagers() {
+        val html = """<a rel="next" href="/models/anna/2/">2</a>
+            <div data-action="ajax" data-block-id="list_videos" data-parameters="sort_by:post_date;from:3">3</div>
+            <a data-action="ajax" data-block-id="list_videos" data-parameters="sort_by:post_date">sort</a>"""
+        val pagers = KvsResolver.pagers(html, "https://site.test/models/anna/")
+        assertEquals(2, pagers.size)
+        assertEquals("https://site.test/models/anna/2/", pagers[0].url)
+        assertEquals(3, pagers[1].page)
+        val ajax = pagers[1].url
+        assertTrue(ajax, "mode=async" in ajax && "function=get_block" in ajax && "block_id=list_videos" in ajax)
+        assertTrue(ajax, "sort_by=post_date" in ajax && "from=3" in ajax)
+    }
+
+    @Test fun challengePages() {
+        assertTrue(KvsResolver.isChallenge(403, "<html>blocked</html>"))
+        assertTrue(KvsResolver.isChallenge(200, "<html><title>Just a moment...</title></html>"))
+        assertTrue(KvsResolver.isChallenge(200, "<noscript>enable js</noscript>"))
+        assertFalse(KvsResolver.isChallenge(200, card(1)))
+        assertFalse(KvsResolver.isChallenge(403, player("video_url: 'x'")))
+    }
+
+    private class Site(val log: MutableList<RecordedRequest> = mutableListOf(), val pages: (RecordedRequest) -> MockResponse) :
+        Dispatcher() {
+        override fun dispatch(request: RecordedRequest): MockResponse {
+            synchronized(log) { log += request }
+            return pages(request)
+        }
+    }
+
+    @Test fun listingCrawlsRelNextAndAjaxPages() {
+        val site = Site { req ->
+            val path = req.path.orEmpty()
+            val body = when {
+                "from=3" in path -> card(5) + card(6)
+                path.startsWith("/models/anna/2/") ->
+                    card(3) + card(4) + """<div data-action="ajax" data-block-id="vids" data-parameters="from:3">3</div>"""
+                else -> card(1) + card(2) + """<a rel="next" href="/models/anna/2/">next</a>"""
+            }
+            MockResponse().setBody("<html>$body</html>")
+        }
+        MockWebServer().use { server ->
+            server.dispatcher = site
+            server.start()
+            val url = server.url("/models/anna/").toString()
+            val entries = KvsResolver.listListing(url, 50, "a=1", "TestAgent/1", client, pause = {})
+            assertEquals(listOf(1, 2, 3, 4, 5, 6), entries.map { it.url.trimEnd('/').substringBeforeLast('/').substringAfterLast('/').toInt() })
+            assertEquals(3, site.log.size)
+            assertTrue(site.log.all { it.getHeader("Cookie") == "a=1" && it.getHeader("User-Agent") == "TestAgent/1" })
+            assertEquals(3, KvsResolver.listListing(url, 3, null, null, client, pause = {}).size)
+        }
+    }
+
+    @Test fun resolveSendsCookieAndUserAgent() {
+        val site = Site {
+            MockResponse().setBody(player("video_url: 'https://st.test/get_file/1/a/1/2/2_720p.mp4/', video_url_text: '720p'"))
+        }
+        MockWebServer().use { server ->
+            server.dispatcher = site
+            server.start()
+            val variants = KvsResolver.resolve(server.url("/videos/2/x/").toString(), "cf=ok", "WebView/9", client)
+            assertEquals(listOf(720), variants.map { it.height })
+            val request = site.log.single()
+            assertEquals("cf=ok", request.getHeader("Cookie"))
+            assertEquals("WebView/9", request.getHeader("User-Agent"))
+        }
+    }
+
+    @Test fun resolveReportsChallengeAndNonKvsPages() {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setResponseCode(403).setBody("<html>Checking your browser</html>"))
+            server.enqueue(MockResponse().setBody("<html>plain page</html>"))
+            server.start()
+            val url = server.url("/videos/2/x/").toString()
+            try {
+                KvsResolver.resolve(url, null, null, client); error("expected challenge")
+            } catch (e: KvsResolver.ChallengeException) {
+                assertTrue(e.message!!.contains("GrabBit's browser"))
+            }
+            try {
+                KvsResolver.resolve(url, null, null, client); error("expected no video")
+            } catch (e: KvsResolver.NoVideoException) {
+                assertNull(null)
+            }
+        }
+    }
+}
