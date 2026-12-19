@@ -5,13 +5,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class DeadLinkRetryTest {
-    private fun run(failures: Int, error: String): Pair<Int, String> {
+    private fun run(failures: Int, message: String): Pair<Int, String> {
         var calls = 0
         var cleared = 0
         val result = runBlocking {
             runCatching {
                 YtDlpEngine.retryDeadLinks(pauseMs = 0, beforeRetry = { cleared++ }) {
-                    if (++calls <= failures) throw RuntimeException(error)
+                    if (++calls <= failures) throw RuntimeException(message)
                     "saved"
                 }
             }.getOrElse { "failed" }
