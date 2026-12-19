@@ -6,6 +6,8 @@ import com.grabbit.android.core.Categories
 import com.grabbit.android.core.DirectDiagnostics
 import com.grabbit.android.core.InBrowser
 import com.grabbit.android.core.KvsPage
+import com.grabbit.android.core.KvsResolver
+import com.grabbit.android.core.StorageCapture
 import com.grabbit.android.core.StorageHelper
 import com.grabbit.android.data.db.JobDao
 import com.grabbit.android.data.model.DownloadJob
@@ -21,6 +23,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
 import org.json.JSONObject
 import java.io.File
 import java.security.SecureRandom
@@ -41,10 +45,12 @@ interface BrowserHandle {
 object InBrowserDownloader {
     private val handles = java.util.concurrent.CopyOnWriteArrayList<BrowserHandle>()
     private val sessions = ConcurrentHashMap<Long, InBrowser.Session>()
+    private val resolvers = ConcurrentHashMap<Long, InBrowser.Resolver>()
     private val one = Mutex()
     private val random = SecureRandom()
     private val ackScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    internal const val IDLE_LIMIT_MS = 90_000L
+    /** How long the page may take to find the fresh /get_video/ link. */
+    internal const val RESOLVE_TIMEOUT_MS = 30_000L
 
     fun register(handle: BrowserHandle) { handles.addIfAbsent(handle) }
     fun unregister(handle: BrowserHandle) { handles.remove(handle) }
@@ -65,6 +71,24 @@ object InBrowserDownloader {
         s.ack(ackId, r == InBrowser.Accept.OK)
     }
 
+    fun onStage(jobId: Long, nonce: String?, stage: String?) {
+        val r = resolvers[jobId]
+        val s = sessions[jobId]
+        val ok = (r?.noteStage(jobId, nonce, stage) ?: false) || (s?.noteStage(jobId, nonce, stage) ?: false)
+        if (ok) DirectDiagnostics.recordInBrowser(jobId, "page-stage ${stage.orEmpty().take(40)}")
+    }
+
+    fun onResolved(jobId: Long, nonce: String?, url: String?, error: String?) {
+        resolvers[jobId]?.resolved(jobId, nonce, url, error)
+    }
+
+    /** Every request the WebView reports (intercepted, failed, HTTP error): feeds the storage-link capture. Never alters it. */
+    fun onRequestSeen(url: String?) {
+        if (StorageCapture.onRequest(url)) {
+            DirectDiagnostics.recordInBrowser(0, "captured-request", url)
+        }
+    }
+
     fun onEnd(jobId: Long, nonce: String?, status: Int, stage: String?, error: String?, chunks: Int, bytes: Long) {
         sessions[jobId]?.end(jobId, nonce, status, stage.orEmpty().take(20), error.orEmpty().take(200), chunks, bytes)
     }
@@ -73,6 +97,7 @@ object InBrowserDownloader {
 
     suspend fun download(
         context: Context,
+        httpClient: OkHttpClient,
         dao: JobDao,
         job: DownloadJob,
         onProgress: suspend (downloaded: Long, total: Long, percent: Float, speedBps: Long) -> Unit
@@ -80,7 +105,7 @@ object InBrowserDownloader {
         StorageHelper.requireDownloadsAccess(context)
         val pageUrl = job.pageUrl ?: error("This download has no video page to open.")
         val workDir = File(StorageHelper.stagingDir(context), "job_${job.id}")
-        val finished = fetch(dao, job, pageUrl, workDir, onProgress)
+        val finished = fetch(httpClient, dao, job, pageUrl, workDir, onProgress = onProgress)
         val subFolder = job.destDir.takeIf { it.isNotBlank() && it != "Downloads/Grabbit" }
         val exported = StorageHelper.exportToDownloads(context, finished, subFolder, job.categorize)
         workDir.deleteRecursively()
@@ -88,10 +113,12 @@ object InBrowserDownloader {
     }
 
     internal suspend fun fetch(
+        httpClient: OkHttpClient,
         dao: JobDao,
         job: DownloadJob,
         pageUrl: String,
         workDir: File,
+        cookieFor: (String) -> String? = { runCatching { android.webkit.CookieManager.getInstance().getCookie(it) }.getOrNull() },
         onProgress: suspend (downloaded: Long, total: Long, percent: Float, speedBps: Long) -> Unit
     ): File = one.withLock {
         workDir.mkdirs()
@@ -100,6 +127,7 @@ object InBrowserDownloader {
         var waiting = false
         var attempts = 0
         var backoff = 2_000L
+        var storageTried = false
         DirectDiagnostics.recordInBrowser(job.id, "start")
         while (true) {
             currentCoroutineContext().ensureActive()
@@ -115,6 +143,22 @@ object InBrowserDownloader {
             if (waiting) {
                 waiting = false
                 dao.updateStatus(job.id, JobStatus.RUNNING, null)
+            }
+            if (!storageTried) {
+                // Primary path: let the browser follow /get_video/, take the storage link it lands on, download that here.
+                when (val r = viaStorage(handle, httpClient, dao, job, pageUrl, workDir, cookieFor, onProgress)) {
+                    is Storage.Done -> return@withLock r.file
+                    Storage.Interrupted -> {
+                        if (++attempts > MAX_INTERRUPTS) error("The Browser tab kept interrupting the download.")
+                        delay(backoff)
+                        backoff = (backoff * 2).coerceAtMost(30_000L)
+                        continue
+                    }
+                    is Storage.Fallback -> {
+                        storageTried = true
+                        DirectDiagnostics.recordInBrowser(job.id, "fallback-in-page", null, 0, 0, 0, r.reason)
+                    }
+                }
             }
             val outcome = runOnce(handle, dao, job, pageUrl, part, onProgress)
             if (outcome == null) { // the tab went away or went quiet: wait for it and resume from the .part size
@@ -143,6 +187,112 @@ object InBrowserDownloader {
         named
     }
 
+    private sealed class Storage {
+        class Done(val file: File) : Storage()
+        class Fallback(val reason: String) : Storage()
+        object Interrupted : Storage()
+    }
+
+    private fun newNonce() = ByteArray(16).also { random.nextBytes(it) }.joinToString("") { "%02x".format(it) }
+
+    /** The page's own UA as a plain string (JSON-decoded), or null. */
+    private fun unquote(js: String?): String? =
+        js?.trim()?.takeIf { it.length >= 2 && it.startsWith('"') && it.endsWith('"') }
+            ?.let { runCatching { JSONObject("{\"v\":$it}").getString("v") }.getOrNull() }
+
+    /**
+     * The /get_video/ path. 1) the page finds the fresh signed link, 2) a hidden muted <video> makes the browser
+     * request it, 3) the storage URL it is redirected to is captured from the WebView's request callbacks,
+     * 4) OkHttp downloads that URL (one ranged GET, Referer = the video page, the WebView's UA and cookies).
+     * Fallback = the in-page chunked fetch: only when the storage link could not be captured or answered 403.
+     */
+    private suspend fun viaStorage(
+        handle: BrowserHandle,
+        httpClient: OkHttpClient,
+        dao: JobDao,
+        job: DownloadJob,
+        pageUrl: String,
+        workDir: File,
+        cookieFor: (String) -> String?,
+        onProgress: suspend (downloaded: Long, total: Long, percent: Float, speedBps: Long) -> Unit
+    ): Storage {
+        val nonce = newNonce()
+        val resolver = InBrowser.Resolver(job.id, nonce, pageUrl, handle::topUrl)
+        resolvers[job.id] = resolver
+        var capture: StorageCapture.Capture? = null
+        try {
+            val opts = JSONObject().put("jobId", job.id).put("nonce", nonce).put("pageUrl", pageUrl).put("maxHeight", job.maxHeight ?: 0)
+            DirectDiagnostics.recordInBrowser(job.id, "resolve-start")
+            if (handle.eval("(window.__grabbitDl.resolve($opts))")?.trim() != "true") {
+                return Storage.Fallback("the page could not start resolving")
+            }
+            val answer = withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
+                while (!resolver.result.isCompleted) {
+                    if (!handle.alive || !KvsPage.sameHost(handle.topUrl(), pageUrl)) return@withTimeoutOrNull null
+                    delay(100)
+                }
+                resolver.result.await()
+            }
+            if (answer == null) {
+                if (!handle.alive || !KvsPage.sameHost(handle.topUrl(), pageUrl)) {
+                    DirectDiagnostics.recordInBrowser(job.id, "interrupted", null, 0, 0, 0, "tab gone or left the site")
+                    return Storage.Interrupted
+                }
+                val why = "The page did not find the video link within ${RESOLVE_TIMEOUT_MS / 1000} s (" +
+                    (resolver.stage.ifBlank { "no report from the page" }) + ")."
+                DirectDiagnostics.recordInBrowser(job.id, "resolve-timeout", null, 0, 0, 0, why)
+                error(why)
+            }
+            if (answer.url == null) {
+                DirectDiagnostics.recordInBrowser(job.id, "resolve-failed", null, 0, 0, 0, answer.error)
+                error(InBrowser.failureText(0, "page", answer.error))
+            }
+            val fresh = answer.url
+            DirectDiagnostics.recordInBrowser(job.id, "resolved", fresh)
+
+            val cap = StorageCapture.Capture(job.id, pageUrl, System.currentTimeMillis())
+            capture = cap
+            StorageCapture.arm(cap)
+            val triggerJs = "(window.__grabbitDl.trigger(${job.id}, ${JSONObject.quote(fresh)}))"
+            DirectDiagnostics.recordInBrowser(job.id, "trigger", fresh)
+            if (handle.eval(triggerJs)?.trim() != "true") return Storage.Fallback("the page could not start the video request")
+            val storageUrl = withTimeoutOrNull(StorageCapture.WINDOW_MS) {
+                val nudge = withTimeoutOrNull(StorageCapture.FETCH_NUDGE_MS) { cap.result.await() }
+                if (nudge != null) nudge else {
+                    handle.eval("(window.__grabbitDl.nudge(${job.id}, ${JSONObject.quote(fresh)}))")
+                    cap.result.await()
+                }
+            }
+            runCatching { handle.eval("(window.__grabbitDl.untrigger(${job.id}))") }
+            StorageCapture.disarm(cap)
+            capture = null
+            if (storageUrl == null) return Storage.Fallback("no storage link seen within ${StorageCapture.WINDOW_MS / 1000} s")
+            DirectDiagnostics.recordInBrowser(job.id, "captured", storageUrl)
+
+            val ua = unquote(handle.eval("navigator.userAgent"))
+            val headers = JSONObject().put("Referer", pageUrl)
+            ua?.let { headers.put("User-Agent", it) }
+            val storageJob = job.copy(url = storageUrl, headersJson = headers.toString())
+            return try {
+                val file = SegmentedDownloader.fetch(httpClient, dao, storageJob, workDir, cookieFor, forceSingle = true, onProgress = onProgress)
+                DirectDiagnostics.recordInBrowser(job.id, "storage-done", storageUrl, 206, file.length(), 0)
+                Storage.Done(file)
+            } catch (e: IllegalStateException) {
+                val msg = e.message.orEmpty()
+                if (msg == KvsResolver.LINK_EXPIRED || msg.contains("403")) {
+                    DirectDiagnostics.recordInBrowser(job.id, "storage-refused", storageUrl, 403, 0, 0, msg)
+                    Storage.Fallback("the storage link answered 403")
+                } else {
+                    DirectDiagnostics.recordInBrowser(job.id, "storage-failed", storageUrl, 0, 0, 0, msg)
+                    throw e
+                }
+            }
+        } finally {
+            capture?.let { StorageCapture.disarm(it); runCatching { withContext(NonCancellable) { handle.eval("(window.__grabbitDl.untrigger(${job.id}))") } } }
+            resolvers.remove(job.id, resolver)
+        }
+    }
+
     private suspend fun ready(handle: BrowserHandle): Boolean =
         handle.eval("(typeof window.__grabbitDl==='object')")?.trim() == "true"
 
@@ -169,14 +319,22 @@ object InBrowserDownloader {
                 .put("jobId", job.id).put("nonce", nonce).put("pageUrl", pageUrl)
                 .put("maxHeight", job.maxHeight ?: 0).put("offset", offset).put("chunk", InBrowser.CHUNK_BYTES)
             val started = handle.eval("(window.__grabbitDl.start($opts))")?.trim() == "true"
-            if (!started) return null
+            if (!started) {
+                DirectDiagnostics.recordInBrowser(job.id, "page-refused-start", null, 0, 0, 0, "the page did not accept the job")
+                return null
+            }
             var lastReport = 0L
             while (!session.result.isCompleted) {
                 currentCoroutineContext().ensureActive()
                 delay(250)
-                if (!handle.alive || !KvsPage.sameHost(handle.topUrl(), pageUrl) || session.idleMs() > IDLE_LIMIT_MS) {
-                    DirectDiagnostics.recordInBrowser(job.id, "interrupted", session.freshUrl, 0, session.expected, session.chunks)
+                if (!handle.alive || !KvsPage.sameHost(handle.topUrl(), pageUrl)) {
+                    DirectDiagnostics.recordInBrowser(job.id, "interrupted", session.freshUrl, 0, session.expected, session.chunks, "tab gone or left the site")
                     return null
+                }
+                InBrowser.stallReason(session.hasStarted, session.idleMs(), session.stage)?.let { why ->
+                    // A silent page is a failure with a reason, not an endless "Starting…".
+                    DirectDiagnostics.recordInBrowser(job.id, "stalled", session.freshUrl, 0, session.expected, session.chunks, why)
+                    return InBrowser.Outcome(false, 0, "stalled", why, session.chunks, session.expected)
                 }
                 val now = System.currentTimeMillis()
                 if (now - lastReport >= 500) {
