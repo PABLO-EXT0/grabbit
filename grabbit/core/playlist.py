@@ -15,6 +15,7 @@ from urllib.parse import unquote
 from . import pagelinks
 from .api import _web_url
 from .osutil import find_tool, kill_group, own_session
+from .pagelinks import MANIFEST_SUFFIXES, MEDIA_SUFFIXES
 from .probe import filename_from, safe_name
 from .streams.base import DRM_MESSAGE, StreamError, best
 from .streams.facebook import LOGIN_REQUIRED, is_login_error, resolve
@@ -29,8 +30,6 @@ GENERIC = set(
     user users profile profiles playlist playlists c u list feed public shorts streams all
     page""".split()
 )
-MEDIA_SUFFIXES = set(".mp4 .m4v .webm .mkv .mov .ogv .mp3 .m4a .aac .ogg .opus .flac .wav".split())
-MANIFEST_SUFFIXES = {".m3u8", ".mpd"}
 LOGIN = r"private (video|playlist)|sign.?in\b|\blog.?in\b|registered users|members.only|--cookies"
 
 
@@ -84,7 +83,8 @@ def parse(data: dict, url: str, max_height: int | None = None, limit: int = LIMI
             entry = _link(info.get("webpage_url") or url, info, number)
         elif info.get("_type") in ("url", "url_transparent"):
             # shortcut: an entry that is itself a playlist fails as a job; list those too if asked
-            entry = _link(info.get("url"), info, number)
+            address = info.get("url")
+            entry = _link(address if _usable(address) else info.get("webpage_url"), info, number)
         elif (own := info.get("webpage_url")) and own not in pages:
             entry = _link(own, info, number)
         else:  # several videos on one page: that page's address would not tell them apart
@@ -92,7 +92,9 @@ def parse(data: dict, url: str, max_height: int | None = None, limit: int = LIMI
         if entry:
             entries.append(entry)
     if not entries:
-        raise PlaylistError(DRM_MESSAGE if protected else "No videos were found on this page.")
+        if protected:
+            raise PlaylistError(DRM_MESSAGE)
+        raise _Unlisted("No videos were found on this page.")
     digits = max(2, len(str(entries[-1].number)))
     entries = [replace(entry, digits=digits) for entry in entries]
     title = _title(data.get("title"))
@@ -159,8 +161,9 @@ async def _read_links(url: str, limit: int, otherwise: str) -> Playlist:
     found = list(links.videos.items())
     digits = max(2, len(str(min(len(found), limit))))
     entries = [
-        Entry(address, "ytdlp", _title(title), number, None, ".mp4", digits=digits)
+        replace(entry, digits=digits)
         for number, (address, title) in enumerate(found[:limit], 1)
+        if (entry := _link(address, {"title": title}, number)) is not None
     ]
     title = _without_site(_title(links.title), url) or _name_from(url)
     return Playlist(title, entries, len(found) > limit, guessed=True, note=links.note)

@@ -1,5 +1,6 @@
 package com.grabbit.android.engine
 
+import com.grabbit.android.data.model.JobKind
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -78,5 +79,42 @@ class PlaylistExtractorTest {
         assertEquals(true, result.single)
         assertEquals("https://example.com/watch/9", result.entries.single().url)
         assertEquals("webm", result.entries.single().ext)
+    }
+    @Test
+    fun sharedListingPageDoesNotOverrideEachMediaUrl() {
+        val json = """
+            {"_type":"playlist","webpage_url":"https://example.com/channel/x","entries":[
+              {"title":"Clip","webpage_url":"https://example.com/channel/x",
+                "url":"https://example.com/video.webm?source=playlist"},
+              {"title":"Stream","webpage_url":"https://example.com/channel/x",
+                "url":"https://example.com/episode.m3u8"},
+              {"_type":"url","url":"bare-id","webpage_url":"https://example.com/watch/3"}
+            ]}
+        """.trimIndent()
+        val entries = parse(json).entries
+        assertEquals(listOf(JobKind.FILE, JobKind.STREAM, JobKind.YTDLP), entries.map { it.kind })
+        assertEquals("https://example.com/video.webm?source=playlist", entries.first().url)
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun drmOnlyFormatsDoNotBecomePlaylistEntries() {
+        parse("""{"_type":"playlist","entries":[
+            {"webpage_url":"https://example.com/watch/locked","formats":[{"has_drm":true}]}
+        ]}""")
+    }
+    @Test
+    fun sharedListingKeepsClearWholeFileButNotProtectedOrSplitChoices() {
+        val json = """
+            {"_type":"playlist","entries":[
+              {"title":"Both","url":"https://example.com/protected.mp4","formats":[
+                {"url":"https://example.com/clear.mp4","vcodec":"avc1","acodec":"aac"},
+                {"url":"https://example.com/protected.mp4","has_drm":true}
+              ]},
+              {"title":"Split","url":"https://example.com/only-video.mp4","formats":[
+                {"url":"https://example.com/only-video.mp4","vcodec":"avc1","acodec":"none"}
+              ]}
+            ]}
+        """.trimIndent()
+        assertEquals(listOf("https://example.com/clear.mp4"), parse(json).entries.map { it.url })
     }
 }

@@ -8,12 +8,18 @@ import asyncio
 import re
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
+from pathlib import PurePosixPath
 from urllib.parse import urldefrag, urljoin, urlsplit
 
 import httpx
 
 from .. import __version__
 
+MEDIA_SUFFIXES = frozenset(
+    ".mp4 .m4v .webm .mkv .mov .ogv .mp3 .m4a .aac .ogg .opus .flac .wav".split()
+)
+MANIFEST_SUFFIXES = frozenset({".m3u8", ".mpd"})
+DIRECT_SUFFIXES = MEDIA_SUFFIXES | MANIFEST_SUFFIXES
 PAGES = 200  # never follow more "next" links than this
 PAUSE = 0.5  # seconds between pages, so a long list does not hammer the site
 MAX_BYTES = 5_000_000
@@ -44,6 +50,7 @@ class _Reader(HTMLParser):
         self.next = ""
         self.anchors: dict[str, dict] = {}  # href -> what the links to it say and show
         self.href = ""
+        self.player = None
         self.in_title = False
 
     def handle_starttag(self, tag, attrs):
@@ -57,6 +64,11 @@ class _Reader(HTMLParser):
                     self.href, {"title": "", "text": "", "alt": "", "image": False}
                 )
                 found["title"] = found["title"] or attrs.get("title", "").strip()
+        elif tag in ("video", "audio"):
+            self.player = {"title": attrs.get("title", "").strip(), "added": False}
+            self._source(attrs.get("src", ""))
+        elif tag == "source" and self.player is not None:
+            self._source(attrs.get("src", ""))
         elif tag == "img" and self.href:
             found = self.anchors[self.href]
             found["image"] = True
@@ -64,9 +76,25 @@ class _Reader(HTMLParser):
         elif tag == "title" and not self.title:
             self.in_title = True
 
+    def _source(self, src):
+        # Multiple <source> tags are alternatives for one player, not separate episodes.
+        if self.player["added"] or not src:
+            return
+        try:
+            direct = PurePosixPath(urlsplit(src).path).suffix.lower() in DIRECT_SUFFIXES
+        except ValueError:
+            return
+        if direct:
+            self.player["added"] = True
+            self.anchors.setdefault(
+                src, {"title": self.player["title"], "text": "", "alt": "", "image": False}
+            )
+
     def handle_endtag(self, tag):
         if tag == "a":
             self.href = ""
+        elif tag in ("video", "audio"):
+            self.player = None
         elif tag == "title":
             self.in_title = False
 
@@ -86,11 +114,14 @@ def parse(html: str, url: str) -> tuple[str, dict, str]:
     videos = {}
     for href, found in reader.anchors.items():
         address = _join(url, href)
-        if not (found["image"] and address and _same_site(address, url)):
+        if not (address and _same_site(address, url)):
             continue
         parts = urlsplit(address)
         path = parts.path + (f"?{parts.query}" if parts.query else "")
-        if VIDEO_PATH.match(path) and address != urldefrag(url).url:
+        direct = PurePosixPath(parts.path).suffix.lower() in DIRECT_SUFFIXES
+        if address != urldefrag(url).url and (
+            direct or (found["image"] and VIDEO_PATH.match(path))
+        ):
             # A text link to the same video often carries the title the thumbnail lacks.
             videos[address] = found["title"] or found["text"] or found["alt"] or _slug(parts.path)
     following = _join(url, reader.next) if reader.next else None

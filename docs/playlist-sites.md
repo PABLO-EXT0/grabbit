@@ -34,3 +34,8 @@ Known gaps:
 - Spotify and other DRM-only services are not listed; Grabbit does not download DRM content.
 - Sites that need a login for their lists are refused with the usual sign-in message.
 - yt-dlp is not bundled with Grabbit. It must be installed and on `PATH`.
+
+If an extractor cannot list a page, Grabbit can also read public media links and static
+HTML players on the listing. Direct files and HLS/DASH manifests use their normal download
+engines. A playlist generated only in the browser may still need the sniffer;
+this fallback does not unlock private or DRM-protected media.

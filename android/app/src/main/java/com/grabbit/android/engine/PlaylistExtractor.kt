@@ -6,6 +6,7 @@ import com.grabbit.android.core.Categories
 import com.grabbit.android.data.model.JobKind
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -48,6 +49,7 @@ object PlaylistExtractor {
     )
     private val MEDIA_SUFFIXES = setOf("mp4", "m4v", "webm", "mkv", "mov", "ogv", "mp3", "m4a", "aac", "ogg", "opus", "flac", "wav")
     private val MANIFEST_SUFFIXES = setOf("m3u8", "mpd")
+    private class ProtectedPlaylist : IllegalStateException("Protected (DRM) content can't be downloaded.")
 
     suspend fun extract(
         url: String,
@@ -63,7 +65,10 @@ object PlaylistExtractor {
         if (ytResult.isSuccess) {
             return@withContext ytResult.getOrThrow()
         }
-        // Fallback to page-link scanning when yt-dlp cannot list the page
+        val failure = ytResult.exceptionOrNull()
+        if (failure is CancellationException || failure is ProtectedPlaylist) throw failure
+        // Don't try another route for protected media.
+        if (failure?.message?.contains("DRM", ignoreCase = true) == true) throw failure
         val fallback = extractPageLinks(url, limit, existingUrls, withCookies(httpClient, url, cookies))
         if (fallback.entries.isNotEmpty()) {
             return@withContext fallback
@@ -115,9 +120,11 @@ object PlaylistExtractor {
         val root = JSONObject(text)
         val isSingle = root.optString("_type") != "playlist"
         val entries = mutableListOf<PlaylistEntry>()
+        var protected = false
 
         if (isSingle) {
-            val entryUrl = root.optString("webpage_url").ifBlank { url }
+            if (isProtected(root)) throw ProtectedPlaylist()
+            val entryUrl = webAddress(root.optString("webpage_url")) ?: url
             val title = root.optString("title").ifBlank { "Video" }
             val duration = root.optLong("duration", -1L).takeIf { it >= 0 }
             val ext = root.optString("ext").ifBlank { "mp4" }
@@ -132,10 +139,13 @@ object PlaylistExtractor {
             )
         } else {
             var num = 0
-            for (item in flatten(root)) {
+            for ((item, pages) in flatten(root, setOf(url))) {
                 if (num >= limit) break
-                if (item.optBoolean("_has_drm", false)) continue
-                val entryUrl = entryAddress(item) ?: continue
+                if (isProtected(item)) {
+                    protected = true
+                    continue
+                }
+                val entryUrl = entryAddress(item, pages) ?: continue
                 num++
                 val title = item.optString("title").ifBlank { "Video $num" }
                 val duration = item.optLong("duration", -1L).takeIf { it >= 0 }
@@ -153,6 +163,7 @@ object PlaylistExtractor {
         }
 
         if (entries.isEmpty()) {
+            if (protected) throw ProtectedPlaylist()
             throw IllegalStateException("No downloadable videos found on this page.")
         }
 
@@ -167,25 +178,50 @@ object PlaylistExtractor {
     }
 
     /** Every entry of a playlist, and of the playlists inside it (channels list tabs as playlists). */
-    private fun flatten(data: JSONObject): List<JSONObject> {
-        val arr = data.optJSONArray("entries") ?: return emptyList()
-        val out = mutableListOf<JSONObject>()
+    private fun flatten(
+        data: JSONObject, parents: Set<String>
+    ): Sequence<Pair<JSONObject, Set<String>>> = sequence {
+        val pages = parents + listOfNotNull(webAddress(data.optString("webpage_url")))
+        val arr = data.optJSONArray("entries") ?: return@sequence
         for (i in 0 until arr.length()) {
             val item = arr.optJSONObject(i) ?: continue
-            if (item.optString("_type") == "playlist") out += flatten(item) else out += item
+            if (item.optString("_type") == "playlist") yieldAll(flatten(item, pages))
+            else yield(item to pages)
         }
-        return out
     }
 
-    /** The address to download for one flat entry, or null when it has none. */
-    private fun entryAddress(item: JSONObject): String? {
+    private fun isProtected(item: JSONObject): Boolean {
+        if (item.optBoolean("_has_drm", false) || item.optBoolean("has_drm", false)) return true
+        val formats = item.optJSONArray("formats") ?: return false
+        val known = (0 until formats.length()).mapNotNull { formats.optJSONObject(it) }
+        return known.isNotEmpty() && known.all { it.optBoolean("has_drm", false) }
+    }
+
+    private fun webAddress(value: String): String? =
+        value.takeIf { it.toHttpUrlOrNull() != null }
+
+    /** Do not queue the listing URL as if it were the address of each video. */
+    private fun entryAddress(item: JSONObject, pages: Set<String>): String? {
         val type = item.optString("_type")
-        val candidate = if (type == "url" || type == "url_transparent") {
-            item.optString("url")
-        } else {
-            item.optString("webpage_url").ifBlank { item.optString("url") }
+        val page = webAddress(item.optString("webpage_url"))?.takeUnless { it in pages }
+        val url = webAddress(item.optString("url"))?.takeUnless { it in pages }
+        if (type == "url" || type == "url_transparent") return url ?: page
+        if (page != null) return page
+        // A selected URL can be just the video or audio half of a split format.
+        if (item.optJSONArray("requested_formats")?.length()?.let { it > 1 } == true) return null
+        val formats = item.optJSONArray("formats") ?: return url
+        for (i in formats.length() - 1 downTo 0) {
+            val format = formats.optJSONObject(i) ?: continue
+            if (format.optBoolean("has_drm", false)) continue
+            val manifest = webAddress(format.optString("manifest_url"))
+            if (manifest != null && mediaSuffix(manifest) in MANIFEST_SUFFIXES) return manifest
+            val address = webAddress(format.optString("url"))?.takeUnless { it in pages } ?: continue
+            val suffix = mediaSuffix(address)
+            if (suffix in MANIFEST_SUFFIXES ||
+                (suffix in MEDIA_SUFFIXES && format.optString("vcodec") != "none" &&
+                    format.optString("acodec") != "none")) return address
         }
-        return candidate.takeIf { it.startsWith("http") }
+        return null
     }
 
     /** A network interceptor sees every redirect hop, so the cookies never travel to another host. */
@@ -229,19 +265,21 @@ object PlaylistExtractor {
             val doc = Jsoup.parse(html, nextUrl)
             if (pageTitle.isBlank()) pageTitle = doc.title()
 
-            for (a in doc.select("a[href]")) {
+            for (a in doc.select("a[href], video, audio")) {
                 if (found.size >= limit) break
-                val absUrl = a.absUrl("href").substringBefore('#')
-                if (!absUrl.startsWith("http") || absUrl == nextUrl) continue
+                val anchor = a.normalName() == "a"
+                val absUrl = (if (anchor) a.absUrl("href") else {
+                    sequenceOf(a.absUrl("src")).plus(a.select("source[src]").asSequence().map { it.absUrl("src") })
+                        .firstOrNull { isDirect(it) }.orEmpty()
+                }).substringBefore('#')
+                if (webAddress(absUrl) == null || absUrl == nextUrl) continue
                 val uri = runCatching { URI(absUrl) }.getOrNull() ?: continue
                 if (baseHost != null && uri.host?.lowercase(Locale.ROOT) != baseHost) continue
 
                 val hasImg = a.selectFirst("img") != null
                 val pathAndQuery = (uri.rawPath ?: "") + (uri.rawQuery?.let { "?$it" } ?: "")
-                val ext = (uri.rawPath ?: "").substringAfterLast('.', "").lowercase(Locale.ROOT)
-                val isVideoLink = (hasImg && VIDEO_PATH_REGEX.containsMatchIn(pathAndQuery)) ||
-                    ext in MEDIA_SUFFIXES ||
-                    ext in MANIFEST_SUFFIXES
+                val isVideoLink = isDirect(absUrl) ||
+                    (anchor && hasImg && VIDEO_PATH_REGEX.containsMatchIn(pathAndQuery))
 
                 if (isVideoLink) {
                     val label = a.attr("title").ifBlank { a.text() }
@@ -252,7 +290,7 @@ object PlaylistExtractor {
             }
 
             val nextLink = doc.selectFirst("a[rel~=next], link[rel~=next]")?.absUrl("href")
-            nextUrl = nextLink?.takeIf { it.startsWith("http") }
+            nextUrl = nextLink?.takeIf { webAddress(it) != null && it.toHttpUrlOrNull()?.host == baseHost }
         }
 
         val entries = found.entries.mapIndexed { idx, (videoUrl, title) ->
@@ -261,7 +299,7 @@ object PlaylistExtractor {
                 url = videoUrl,
                 title = title,
                 durationSec = null,
-                ext = "mp4",
+                ext = mediaSuffix(videoUrl).takeIf { it in MEDIA_SUFFIXES } ?: "mp4",
                 kind = inferKind(videoUrl),
                 alreadyDownloaded = videoUrl in existingUrls
             )
@@ -276,8 +314,16 @@ object PlaylistExtractor {
         )
     }
 
+    private fun mediaSuffix(url: String): String =
+        url.toHttpUrlOrNull()?.encodedPath.orEmpty().substringAfterLast('.', "").lowercase(Locale.ROOT)
+
+    private fun isDirect(url: String): Boolean {
+        val suffix = mediaSuffix(url)
+        return suffix in MEDIA_SUFFIXES || suffix in MANIFEST_SUFFIXES
+    }
+
     private fun inferKind(url: String): JobKind {
-        val ext = url.substringBefore('?').substringBefore('#').substringAfterLast('.', "").lowercase()
+        val ext = mediaSuffix(url)
         return when {
             ext in MANIFEST_SUFFIXES -> JobKind.STREAM
             ext in MEDIA_SUFFIXES -> JobKind.FILE
