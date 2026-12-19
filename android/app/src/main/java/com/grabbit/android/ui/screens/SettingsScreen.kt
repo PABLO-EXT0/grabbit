@@ -77,6 +77,7 @@ fun SettingsScreen(
     onClipboardDetectChange: (Boolean) -> Unit,
     onUpdateYtDlp: () -> Unit,
     onWifiOnlyChange: (Boolean) -> Unit,
+    onCompressChange: (com.grabbit.android.data.prefs.CompressMode) -> Unit,
     onPlaylistLimitChange: (Int) -> Unit,
     update: UpdateState,
     onCheckUpdate: () -> Unit,
@@ -170,6 +171,30 @@ fun SettingsScreen(
                     quality = settings.maxHeight ?: Quality.BEST,
                     onSelect = { onMaxHeightChange(it.takeIf { chosen -> chosen != Quality.BEST }) }
                 )
+            }
+
+            SettingCard(title = "Compress after download", visible = show("compress", "encode", "size", "shrink", "video")) {
+                var expanded by remember { mutableStateOf(false) }
+                Text(
+                    "Re-encodes videos to save space. Uses battery.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = GrabbitColors.Muted
+                )
+                Spacer(Modifier.height(8.dp))
+                Box {
+                    OutlinedButton(onClick = { expanded = true }) { Text(settings.compress.label) }
+                    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                        com.grabbit.android.data.prefs.CompressMode.entries.forEach { mode ->
+                            DropdownMenuItem(
+                                text = { Text(mode.label) },
+                                onClick = {
+                                    onCompressChange(mode)
+                                    expanded = false
+                                }
+                            )
+                        }
+                    }
+                }
             }
 
             SettingCard(title = "Network", visible = show("network", "wifi", "wi-fi", "metered")) {

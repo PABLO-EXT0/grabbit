@@ -213,6 +213,7 @@ class MainActivity : ComponentActivity() {
                                 onCategorizeChange = viewModel::updateCategorize,
                                 onClipboardDetectChange = viewModel::updateClipboardDetect,
                                 onUpdateYtDlp = viewModel::updateYtDlp,
+                                onCompressChange = viewModel::updateCompress,
                                 onWifiOnlyChange = { viewModel.updateWifiOnly(it) },
                                 onPlaylistLimitChange = { viewModel.updatePlaylistLimit(it) },
                                 update = update,

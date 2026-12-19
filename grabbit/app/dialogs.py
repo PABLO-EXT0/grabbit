@@ -33,6 +33,13 @@ from .service import AppService
 
 log = logging.getLogger(__name__)
 
+COMPRESS_LABELS = {
+    "off": "Off",
+    "light": "Light (best quality)",
+    "balanced": "Balanced",
+    "small": "Small (smallest file)",
+}
+
 # Best is -1 in the combo box: Qt cannot look an item up by None.
 QUALITIES = (
     ("Best", -1),
@@ -338,6 +345,18 @@ class GeneralForm(_Folders, QWidget):
         self.theme.setCurrentIndex(max(0, self.theme.findData(service.manager.settings.theme)))
         self.theme.setAccessibleName("Theme")
         self.form.addRow("&Theme", self.theme)
+        self.compress = QComboBox()
+        for value, label in COMPRESS_LABELS.items():
+            self.compress.addItem(label, value)
+        self.compress.setCurrentIndex(
+            max(0, self.compress.findData(service.manager.settings.compress))
+        )
+        self.compress.setAccessibleName("Compress after download")
+        self.compress.setToolTip(
+            "Re-encode every finished video to H.265 to save space. Slow, uses the CPU,"
+            " and the original is kept if the result isn't smaller. Needs ffmpeg."
+        )
+        self.form.addRow("Compress after &download", self.compress)
         self.clipboard = QCheckBox("&Offer links I copy (clipboard watch)")
         self.clipboard.setChecked(service.settings.clipboard_watch)
         self.form.addRow("Clipboard", self.clipboard)
@@ -380,8 +399,9 @@ class GeneralForm(_Folders, QWidget):
         manager.max_jobs = self.max_jobs.value()
         manager.cookies_from_browser = self.sign_in.currentData()
         core = manager.settings
-        if core.theme != self.theme.currentData():
+        if (core.theme, core.compress) != (self.theme.currentData(), self.compress.currentData()):
             core.theme = self.theme.currentData()
+            core.compress = self.compress.currentData()
             manager.save_settings(core)
 
 
@@ -392,7 +412,7 @@ class SettingsDialog(_Form):
         self.general = GeneralForm(service)
         self.form.addRow(self.general)
         for name in (
-            "folder segments max_jobs categorize quality theme clipboard pause_metered"
+            "folder segments max_jobs categorize quality theme compress clipboard pause_metered"
             " sign_in auto_update version"
         ).split():
             setattr(self, name, getattr(self.general, name))
