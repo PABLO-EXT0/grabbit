@@ -8,6 +8,7 @@ import com.grabbit.android.core.Categories
 import com.grabbit.android.core.InBrowser
 import com.grabbit.android.core.Progress
 import com.grabbit.android.core.Quality
+import com.grabbit.android.core.RetryPolicy
 import com.grabbit.android.data.db.JobDao
 import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.model.JobKind
@@ -25,6 +26,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,6 +55,7 @@ class DownloadManager(
     val jobs: Flow<List<DownloadJob>> = dao.observeAll()
 
     private val activeTasks = ConcurrentHashMap<Long, Job>()
+    private val retries = ConcurrentHashMap<Long, Int>()
     private val queueMutex = Mutex()
     private val siteGate = SpacedGate(SITE_GAP_MS)
     private var lastNotificationMs = 0L
@@ -400,6 +403,7 @@ class DownloadManager(
             dao.updateFileInfo(job.id, finalPath, finalName.ifBlank { job.title })
             val size = (dao.getById(job.id)?.totalBytes ?: job.totalBytes).coerceAtLeast(1L)
             dao.updateProgress(job.id, size, size, 100f, 0L)
+            retries.remove(job.id)
             dao.updateStatus(job.id, JobStatus.DONE, null)
             memory.addFinished(job.url, finalPath)
             runCatching { Alerts.finished(context, job.id, finalName.ifBlank { job.title }, finalPath) }
@@ -408,6 +412,15 @@ class DownloadManager(
         } catch (e: Throwable) {
             // Pause/cancel kills yt-dlp, which throws its own exception: that is not a failure.
             currentCoroutineContext().ensureActive()
+            // Interrupted (screen off, network dropped): wait and queue it again instead of failing it.
+            val tried = retries[job.id] ?: 0
+            if (RetryPolicy.shouldRetry(e, tried)) {
+                retries[job.id] = tried + 1
+                delay(RetryPolicy.backoffMs(tried + 1))
+                dao.updateStatus(job.id, JobStatus.QUEUED, null)
+                return
+            }
+            retries.remove(job.id)
             val reason = YtDlpEngine.errorMessage(e.message)
             dao.updateStatus(job.id, JobStatus.FAILED, reason)
             runCatching { Alerts.failed(context, job.id, job.title, reason) }

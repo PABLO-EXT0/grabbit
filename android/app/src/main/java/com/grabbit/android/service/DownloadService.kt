@@ -59,6 +59,8 @@ class DownloadService : Service() {
     }
 
     private fun acquireLocks() {
+        // Renew the safety timeout on every update so a long batch never loses its wake lock mid-way.
+        if (wakeLock?.isHeld == true) runCatching { wakeLock?.acquire(60 * 60 * 1000L) }
         if (wakeLock?.isHeld != true) {
             val pm = getSystemService(PowerManager::class.java)
             wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Grabbit::DownloadWakeLock")?.apply {

@@ -191,6 +191,13 @@ private class WebViewHandle(private val webView: WebView) : BrowserHandle {
     @Volatile override var alive = true
     override fun topUrl(): String? = top
 
+    override fun keepRunning() {
+        webView.post {
+            if (!alive) return@post
+            runCatching { webView.onResume(); webView.resumeTimers() }
+        }
+    }
+
     override suspend fun eval(js: String): String? = kotlinx.coroutines.suspendCancellableCoroutine { cont ->
         webView.post {
             if (!alive) { cont.resumeWith(Result.success(null)); return@post }
