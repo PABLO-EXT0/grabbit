@@ -116,7 +116,7 @@
           if (found.size < K.LIMITS.videos && !found.has(link.id)) found.set(link.id, link);
         }
         say(`Found ${found.size}…`);
-        for (const next of K.pagers(html, pageUrl)) if (!seen.has(next)) (seen.add(next), queue.push(next));
+        for (const next of K.pagers(html, first, pageUrl)) if (!seen.has(next)) (seen.add(next), queue.push(next));
         if (found.size >= K.LIMITS.videos || !queue.length || pages >= K.LIMITS.pages) break;
         await pause();
         const url = queue.shift();
@@ -127,9 +127,9 @@
           break; // keep what we have
         }
         pages++;
-        // an ajax fragment's own pagers are relative to the listing, not the fragment URL
-        pageUrl = /[?&]mode=async\b/.test(url) ? first : url;
-        const added = K.videoLinks(html, pageUrl).filter((l) => !found.has(l.id)).length;
+        // an ajax fragment's links are relative to the listing; its URL tells pagers which page it is
+        pageUrl = url;
+        const added = K.videoLinks(html, /[?&]mode=async\b/.test(url) ? first : url).filter((l) => !found.has(l.id)).length;
         if (!added) break;
       }
       const items = [];
@@ -259,6 +259,9 @@
 
   function place() {
     const videos = new Set(document.querySelectorAll("video"));
+    // KVS players create their <video> late (or not at all before play): anchor on #kt_player meanwhile
+    const kt = document.getElementById("kt_player");
+    if (kt && !kt.querySelector("video")) videos.add(kt);
     for (const [video, host] of buttons) {
       if (!videos.has(video)) {
         host.remove();
