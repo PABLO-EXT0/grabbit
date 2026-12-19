@@ -392,3 +392,97 @@ async def test_percent_encoded_page_urls_match_the_plain_ones(server, service):
     assert (await send(first))["id"] == 1
     reply = await send(kvs_add("x", page_url="https://site.test/videos/caf\u00e9"))
     assert reply == {"ok": True, "skipped": "already downloaded"}
+
+
+def link_add(slug, **fields):
+    page = f"https://site.test/videos/{slug}/"
+    return {
+        "type": "add",
+        "url": page,
+        "page_url": page,
+        "dedupe": True,
+        "needs_link": True,
+        "title": f"Video {slug}",
+    } | fields
+
+
+async def test_a_page_job_waits_for_its_link_and_is_skipped_when_added_again(server, service):
+    reply = await send(link_add("a"))
+    assert reply["ok"] and reply["id"] == 1
+    job = service.manager.get(1)
+    assert (job.status, job.link_state, job.url) == (
+        "queued",
+        "need",
+        "https://site.test/videos/a/",
+    )
+    assert job.dest.endswith("Video a.mp4")
+    assert await send(link_add("a")) == {"ok": True, "skipped": "already downloaded"}
+    assert len(service.manager.list()) == 1
+
+
+async def test_links_wanted_hands_out_at_most_max_jobs_and_link_attaches(server, service):
+    service.manager.max_jobs = 2
+    for slug in "abc":
+        await send(link_add(slug))
+    wanted = await send({"type": "links_wanted"})
+    assert [j["id"] for j in wanted["jobs"]] == [1, 2]
+    assert wanted["jobs"][0]["page_url"] == "https://site.test/videos/a/"
+    again = await send({"type": "links_wanted"})  # the same two, nothing new
+    assert [j["id"] for j in again["jobs"]] == [1, 2]
+    reply = await send(
+        {
+            "type": "link",
+            "id": 1,
+            "url": "http://127.0.0.1:1/a.mp4",
+            "referer": "https://site.test/",
+            "cookies": "k=v",
+        }
+    )
+    assert reply == {"ok": True}
+    job = service.manager.get(1)
+    assert job.link_state == "have" and job.url == "http://127.0.0.1:1/a.mp4"
+    assert job.headers == {"Referer": "https://site.test/", "Cookie": "k=v"}
+    # job 1 holds a slot until it runs, so job 3 still waits
+    assert [j["id"] for j in (await send({"type": "links_wanted"}))["jobs"]] == [2]
+
+
+async def test_link_needs_a_waiting_job_and_a_web_address(server, service):
+    await send(link_add("a"))
+    assert not (await send({"type": "link", "id": 1, "url": "file:///etc/passwd"}))["ok"]
+    assert not (await send({"type": "link", "id": 9, "url": "http://x.test/a.mp4"}))["ok"]
+    assert (await send({"type": "link", "id": 1, "url": "http://x.test/a.mp4"}))["ok"]
+    assert not (await send({"type": "link", "id": 1, "url": "http://x.test/b.mp4"}))["ok"]
+
+
+async def test_link_failed_asks_again_and_gives_up_after_three(server, service):
+    await send(link_add("a"))
+    for _ in range(2):
+        await send({"type": "links_wanted"})
+        assert (await send({"type": "link_failed", "id": 1, "error": "nope"}))["ok"]
+        assert service.manager.get(1).link_state == "need"
+    await send({"type": "links_wanted"})
+    await send({"type": "link_failed", "id": 1, "error": "nope"})
+    job = service.manager.get(1)
+    assert job.status == "failed" and "nope" in job.error
+
+
+async def test_add_many_queues_a_whole_playlist_in_one_message(server, service):
+    await send(link_add("a"))
+    items = [{k: v for k, v in link_add(s).items() if k != "type"} for s in ("a", "b", "c")] + [
+        {"url": "ftp://bad"}
+    ]
+    reply = await send({"type": "add_many", "items": items})
+    assert reply["ok"], reply
+    got = reply["results"]
+    assert got[0] == {"ok": True, "skipped": "already downloaded"}
+    assert got[1]["id"] == 2 and got[2]["id"] == 3 and got[3]["ok"] is False
+    assert not (await send({"type": "add_many", "items": "x"}))["ok"]
+
+
+async def test_links_wanted_peek_asks_for_nothing_and_counts_the_waiting(server, service):
+    await send(link_add("a"))
+    await send(link_add("b"))
+    peek = await send({"type": "links_wanted", "peek": True})
+    assert peek == {"ok": True, "waiting": 2, "jobs": []}
+    assert service.manager.get(1).link_state == "need"
+    assert (await send({"type": "links_wanted"}))["waiting"] == 2

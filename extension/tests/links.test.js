@@ -1,0 +1,126 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import "../kvs.js";
+import { createLinkLoop } from "../links.js";
+import { linkMessage, pageJob } from "../bridge.js";
+
+const K = globalThis.GrabbitKVS;
+const links = (n) => Array.from({ length: n }, (_, i) => ({ id: String(i), url: `https://s.test/v/${i}/`, title: `T${i}` }));
+
+test("queueAll sends every video at once in chunks, without reading any page", async () => {
+  const calls = [];
+  const out = await K.queueAll(links(250), {
+    chunk: 100,
+    sendMany: async (chunk) => (calls.push(chunk.length), { ok: true, results: chunk.map(() => ({ ok: true, id: 1 })) }),
+    sleep: async () => {},
+  });
+  assert.deepEqual(calls, [100, 100, 50]);
+  assert.deepEqual([out.sent, out.skipped, out.failed], [250, 0, 0]);
+});
+
+test("queueAll counts skipped and failed videos apart and retries a lost chunk", async () => {
+  let n = 0;
+  const out = await K.queueAll(links(3), {
+    sendMany: async () =>
+      ++n === 1
+        ? { ok: false, error: "no app" }
+        : { ok: true, results: [{ ok: true, skipped: "already downloaded" }, { ok: true, id: 2 }, { ok: false, error: "bad" }] },
+    sleep: async () => {},
+  });
+  assert.equal(n, 2);
+  assert.deepEqual([out.sent, out.skipped, out.failed, out.error], [1, 1, 1, "no app"]);
+});
+
+test("queueAll gives up on a chunk after four tries", async () => {
+  const out = await K.queueAll(links(2), { sendMany: async () => ({ ok: false, error: "x" }), sleep: async () => {} });
+  assert.deepEqual([out.sent, out.failed], [0, 2]);
+});
+
+test("a page job carries the permalink as url and page_url, and asks to be deduped", () => {
+  assert.deepEqual(pageJob({ url: "https://s.test/v/1/", title: "A" }), {
+    url: "https://s.test/v/1/",
+    page_url: "https://s.test/v/1/",
+    title: "A",
+    dedupe: true,
+    needs_link: true,
+  });
+});
+
+test("the link message names the job and uses the video page as Referer", () => {
+  const m = linkMessage(7, {
+    url: "https://st.s.test/a.mp4", kind: "video", kvs: true, pageUrl: "https://s.test/v/1/",
+    userAgent: "UA", cookies: [{ name: "a", value: "1" }],
+  });
+  assert.deepEqual(m, { type: "link", id: 7, url: "https://st.s.test/a.mp4", referer: "https://s.test/v/1/", user_agent: "UA", cookies: "a=1" });
+});
+
+/** A fake app with `n` waiting jobs that hands out at most `slots` per poll. */
+function fakeApp(n, { slots = 3, failIds = new Set() } = {}) {
+  const waiting = new Set(Array.from({ length: n }, (_, i) => i + 1));
+  const asked = new Set();
+  const delivered = [];
+  const failed = [];
+  return {
+    delivered, failed,
+    async ask(m) {
+      if (m.type === "links_wanted") {
+        for (const id of waiting) if (asked.size < slots) asked.add(id);
+        return { ok: true, waiting: waiting.size, jobs: [...asked].map((id) => ({ id, page_url: `https://s.test/v/${id}/` })) };
+      }
+      if (m.type === "link_failed") return (failed.push(m.id), waiting.delete(m.id), asked.delete(m.id), { ok: true });
+      return { ok: false };
+    },
+    deliver: async (id) => (delivered.push(id), waiting.delete(id), asked.delete(id), { ok: true }),
+  };
+}
+
+test("the loop resolves each wanted job once, delivers it, and stops when the app has none waiting", async () => {
+  const app = fakeApp(7);
+  const resolved = [];
+  let idle = 0;
+  const loop = createLinkLoop({
+    ask: app.ask,
+    deliver: app.deliver,
+    resolve: async (job) => (resolved.push(job.id), { url: `https://st.s.test/${job.id}.mp4` }),
+    sleep: async () => {},
+    onIdle: () => void idle++,
+  });
+  await loop.run();
+  assert.deepEqual(resolved.sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7]);
+  assert.equal(app.delivered.length, 7);
+  assert.equal(idle, 1);
+  assert.equal(loop.running, false);
+});
+
+test("a job that cannot be resolved is reported to the app as failed", async () => {
+  const app = fakeApp(2);
+  const loop = createLinkLoop({
+    ask: app.ask,
+    deliver: app.deliver,
+    resolve: async (job) => {
+      if (job.id === 1) throw new Error("challenge");
+      return { url: "https://st.s.test/2.mp4" };
+    },
+    sleep: async () => {},
+  });
+  await loop.run();
+  assert.deepEqual(app.failed, [1]);
+  assert.deepEqual(app.delivered, [2]);
+});
+
+test("an old app (Unknown request) ends the loop at once; a vanished app after a few errors", async () => {
+  let calls = 0;
+  await createLinkLoop({ ask: async () => (calls++, { ok: false, error: "Unknown request." }), resolve() {}, deliver() {}, sleep: async () => {} }).run();
+  assert.equal(calls, 1);
+  calls = 0;
+  await createLinkLoop({ ask: async () => (calls++, { ok: false, error: "Grabbit is not running." }), resolve() {}, deliver() {}, sleep: async () => {} }).run();
+  assert.equal(calls, 5);
+});
+
+test("two runs at once share one loop", async () => {
+  const app = fakeApp(3);
+  let resolves = 0;
+  const loop = createLinkLoop({ ask: app.ask, deliver: app.deliver, resolve: async () => (resolves++, { url: "https://x.test/a.mp4" }), sleep: async () => {} });
+  await Promise.all([loop.run(), loop.run()]);
+  assert.equal(resolves, 3);
+});

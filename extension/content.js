@@ -103,6 +103,56 @@
     return { ...item, url: found.url, direct: !found.redirected };
   }
 
+  let direct = 0; // videos sent with the front-door link because no redirect was seen
+  const pause = () => new Promise((r) => setTimeout(r, globalThis.GrabbitKVS.LIMITS.pauseMs));
+  // one request at a time, same origin, with the user's own session
+  async function get(url) {
+    const K = globalThis.GrabbitKVS;
+    if (new URL(url).origin !== location.origin) throw new Error("other site");
+    const response = await fetch(url, { credentials: "include" });
+    const text = await response.text();
+    if (K.isChallenge(text, response.status)) throw new Error(K.CHALLENGE_MESSAGE);
+    if (!response.ok) throw new Error(`The site answered ${response.status}.`);
+    return text;
+  }
+  /** Resolve one video page right now: signed links are minted per page load and expire. */
+  async function resolveFresh(link) {
+    // one video page at a time over every tab of the browser (see background.js)
+    let token = null;
+    try {
+      token = (await chrome.runtime.sendMessage({ type: "kvsLock" }))?.token ?? null;
+    } catch {}
+    try {
+      return await resolveLocked(link);
+    } finally {
+      if (token != null) chrome.runtime.sendMessage({ type: "kvsUnlock", token }).catch(() => {});
+    }
+  }
+  async function resolveLocked(link) {
+    const K = globalThis.GrabbitKVS;
+    await pause();
+    const page = await get(link.url);
+    const info = K.resolve(page, link.url);
+    const best = info.variants[0];
+    if (!best && info.onlyPreview) throw new Error(K.PREVIEW_MESSAGE);
+    if (!best) return null;
+    const title = (info.via === "flashvars" && info.title) || link.title || info.title;
+    const item = await withStorageLink({ url: best.url, pageUrl: link.url, title, filename: K.fileName(title) });
+    if (item.direct) direct++;
+    return item;
+  }
+
+  // the background asks for a waiting video's file link (see links.js): resolved here, with this site's session
+  chrome.runtime.onMessage.addListener((message, _sender, reply) => {
+    if (message?.type !== "kvsResolveLink" || window !== top) return;
+    (async () => {
+      if (new URL(message.url).origin !== location.origin) return { error: "Not from this site." };
+      const item = await resolveFresh({ url: message.url, title: message.title });
+      return item ? { url: item.url, title: item.title, filename: item.filename } : { error: "No video found on the page." };
+    })().then(reply, (error) => reply({ error: error?.message || "The page could not be read." }));
+    return true;
+  });
+
   // "Download all videos" on KVS listing pages (profiles, playlists, categories, search)
   let allHost;
   function makeAllControl() {
@@ -127,16 +177,6 @@
       status.textContent = text;
       status.style.display = text ? "block" : "none";
     };
-    const pause = () => new Promise((r) => setTimeout(r, K.LIMITS.pauseMs));
-    // one request at a time, same origin, with the user's own session
-    async function get(url) {
-      if (new URL(url).origin !== location.origin) throw new Error("other site");
-      const response = await fetch(url, { credentials: "include" });
-      const text = await response.text();
-      if (K.isChallenge(text, response.status)) throw new Error(K.CHALLENGE_MESSAGE);
-      if (!response.ok) throw new Error(`The site answered ${response.status}.`);
-      return text;
-    }
     async function run() {
       const found = new Map();
       const queue = [];
@@ -169,31 +209,6 @@
       }
       return [...found.values()];
     }
-    /** Resolve one video page right now: signed links are minted per page load and expire. */
-    async function resolveFresh(link) {
-      // one video page at a time over every tab of the browser (see background.js)
-      let token = null;
-      try {
-        token = (await chrome.runtime.sendMessage({ type: "kvsLock" }))?.token ?? null;
-      } catch {}
-      try {
-        return await resolveLocked(link);
-      } finally {
-        if (token != null) chrome.runtime.sendMessage({ type: "kvsUnlock", token }).catch(() => {});
-      }
-    }
-    async function resolveLocked(link) {
-      await pause();
-      const page = await get(link.url);
-      const info = K.resolve(page, link.url);
-      const best = info.variants[0];
-      if (!best && info.onlyPreview) throw new Error(K.PREVIEW_MESSAGE);
-      if (!best) return null;
-      const title = (info.via === "flashvars" && info.title) || link.title || info.title;
-      const item = await withStorageLink({ url: best.url, pageUrl: link.url, title, filename: K.fileName(title) });
-      if (item.direct) direct++;
-      return item;
-    }
     const ask = async (message) => {
       try {
         return await chrome.runtime.sendMessage(message);
@@ -201,8 +216,31 @@
         return { ok: false, error: "Reload the page and try again." };
       }
     };
-    let direct = 0; // videos sent with the front-door link because no redirect was seen
+    /** Every video goes into the app's queue at once; each file link is found when its turn comes. */
+    async function queueAll(links) {
+      const result = await K.queueAll(links, {
+        sendMany: (items) => ask({ type: "kvsQueueMany", items }),
+        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+        stopped: () => stopping,
+        progress: ({ index, total }) => say(`Queued ${index}/${total}…`),
+      });
+      const handled = result.sent + result.skipped;
+      if (!handled && !result.stopped) throw new Error(result.error || "No videos could be queued.");
+      const queued = result.sent + result.skipped;
+      say(
+        (result.stopped ? "Stopped. " : "") +
+          `All ${queued} queued in Grabbit (${result.skipped} already had)` +
+          (result.failed ? `, ${result.failed} failed${result.error ? `: ${result.error}` : ""}` : "") +
+          ". Keep the browser open: it finds each video's link when Grabbit starts it.",
+      );
+    }
     async function download(links) {
+      const can = await ask({ type: "kvsCanQueue" });
+      if (can?.queue) return queueAll(links);
+      if (!can?.legacy && can?.error && !/Reload/.test(can.error)) throw new Error(can.error);
+      return downloadOneByOne(links);
+    }
+    async function downloadOneByOne(links) {
       direct = 0;
       const result = await K.sendAll(links, {
         resolve: resolveFresh,
