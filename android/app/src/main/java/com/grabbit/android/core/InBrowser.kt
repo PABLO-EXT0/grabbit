@@ -35,11 +35,28 @@ object InBrowser {
     /** The message for a failed in-page download. */
     fun failureText(status: Int, stage: String, error: String): String = when {
         stage == "write" -> WRITE_FAILED
+        stage == "stalled" -> error
+        stage == "page" && error.isNotBlank() && !error.contains("bot check") && status !in 400..599 ->
+            "Couldn't get the video link from the page: ${DirectDiagnostics.redact(error)}"
         status == 403 -> REFUSED_403
         status == 410 -> KvsResolver.LINK_EXPIRED
         status in 400..599 -> "Server refused the download (HTTP $status)"
         error.contains("bot check") -> "The site showed a bot check. Open it in the Browser tab, pass it, then resume."
         else -> "Download from the browser failed${if (stage.isNotBlank()) " ($stage)" else ""}: ${DirectDiagnostics.redact(error)}"
+    }
+
+    /** No page activity at all for this long before the first byte: the job fails instead of hanging at "Starting…". */
+    const val START_STALL_MS = 30_000L
+    /** Silence between chunks once the page has started. */
+    const val CHUNK_STALL_MS = 90_000L
+
+    /** Why a run in the page counts as stalled, or null while it is fine. [stage] is the page's last reported step. */
+    fun stallReason(started: Boolean, idleMs: Long, stage: String): String? {
+        val limit = if (started) CHUNK_STALL_MS else START_STALL_MS
+        if (idleMs <= limit) return null
+        val where = if (stage.isBlank()) "no report from the page" else "stuck at: $stage"
+        return if (started) "The page stopped sending data for ${limit / 1000} s ($where)."
+        else "The page did not start the download within ${limit / 1000} s ($where)."
     }
 
     /** Where a resumed download continues: the bytes already in the .part file (0 when none). */
@@ -70,6 +87,7 @@ object InBrowser {
         @Volatile var chunks = 0; private set
         @Volatile var freshUrl: String? = null; private set
         @Volatile var lastActivity: Long = now(); private set
+        @Volatile var stage: String = ""; private set
         @Volatile private var started = false
         @Volatile private var finished = false
         /** Set by the downloader: tells the page its chunk was stored (or not). */
@@ -143,6 +161,14 @@ object InBrowser {
         }
 
         val complete: Boolean get() = finished
+        val hasStarted: Boolean get() = started
+
+        /** The page's progress note (diagnostics only; it does not count as activity). */
+        fun noteStage(jobId: Long, nonce: String?, text: String?): Boolean {
+            if (check(jobId, nonce) != null) return false
+            stage = text.orEmpty().filterNot { it.isISOControl() }.take(60)
+            return true
+        }
 
         fun end(jobId: Long, nonce: String?, status: Int, stage: String, error: String, pageChunks: Int, pageBytes: Long) {
             if (check(jobId, nonce) != null) return
@@ -150,5 +176,39 @@ object InBrowser {
         }
 
         fun idleMs(): Long = now() - lastActivity
+    }
+
+    /**
+     * The page's answer to "find the fresh /get_video/ link": a URL on the job's site or an error text.
+     * Same job id / nonce / tab checks as [Session].
+     */
+    class Resolver(
+        val jobId: Long,
+        private val nonce: String,
+        private val jobPageUrl: String,
+        private val topUrl: () -> String?
+    ) {
+        class Answer(val url: String?, val error: String)
+        val result = CompletableDeferred<Answer>()
+        @Volatile var stage: String = ""; private set
+
+        private fun ok(jobId: Long, nonce: String?) =
+            jobId == this.jobId && nonce != null && nonce == this.nonce && KvsPage.sameHost(topUrl(), jobPageUrl)
+
+        fun noteStage(jobId: Long, nonce: String?, text: String?): Boolean {
+            if (!ok(jobId, nonce)) return false
+            stage = text.orEmpty().filterNot { it.isISOControl() }.take(60)
+            return true
+        }
+
+        fun resolved(jobId: Long, nonce: String?, url: String?, error: String?): Boolean {
+            if (!ok(jobId, nonce)) return false
+            val err = error.orEmpty().take(200)
+            return when {
+                err.isNotBlank() -> result.complete(Answer(null, err))
+                url != null && NavigationPolicy.isWebUrl(url) && KvsPage.sharesSite(url, jobPageUrl) -> result.complete(Answer(url, ""))
+                else -> result.complete(Answer(null, "the page returned an unusable link"))
+            }
+        }
     }
 }

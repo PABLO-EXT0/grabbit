@@ -64,6 +64,7 @@ object SegmentedDownloader {
         job: DownloadJob,
         workDir: File,
         cookieFor: (String) -> String? = ::browserCookies,
+        forceSingle: Boolean = false,
         onProgress: suspend (downloaded: Long, total: Long, percent: Float, speedBps: Long) -> Unit
     ): File {
         val net = Net(httpClient, job.url, cookieFor)
@@ -72,7 +73,7 @@ object SegmentedDownloader {
             .filterKeys { !it.equals("Range", true) && it != BrowserSession.HEADER } +
             ("Accept-Encoding" to "identity")
         val urlName = job.url.substringBefore('#').substringBefore('?').substringAfterLast('/')
-        if (isPlayerSigned(job.url)) return fetchSingle(net, dao, job, headers, workDir, urlName, onProgress)
+        if (forceSingle || isPlayerSigned(job.url)) return fetchSingle(net, dao, job, headers, workDir, urlName, onProgress)
         val probe = probeUrl(net, job.url, headers)
         val expectsFile = urlName.substringAfterLast('.', "").lowercase() !in setOf("html", "htm", "php")
         check(!(expectsFile && probe.contentType == "text/html" && probe.fileName == null)) {

@@ -233,6 +233,13 @@ private class VideoTapBridge(
         InBrowserDownloader.onBegin(jobId, nonce, url, status, total, offset)
 
     @android.webkit.JavascriptInterface
+    fun dlStage(jobId: Long, nonce: String?, stage: String?) = InBrowserDownloader.onStage(jobId, nonce, stage)
+
+    @android.webkit.JavascriptInterface
+    fun dlResolved(jobId: Long, nonce: String?, url: String?, error: String?) =
+        InBrowserDownloader.onResolved(jobId, nonce, url, error)
+
+    @android.webkit.JavascriptInterface
     fun dlChunk(jobId: Long, nonce: String?, offset: Long, b64: String?, total: Long, done: Boolean, ackId: Int) =
         InBrowserDownloader.onChunk(jobId, nonce, offset, b64, total, done, ackId)
 
@@ -853,8 +860,9 @@ fun BrowserSnifferScreen(
                                             v: WebView?,
                                             req: WebResourceRequest?
                                         ): WebResourceResponse? {
-                                            if (!BrowserOptions.requestSniffer) return super.shouldInterceptRequest(v, req)
                                             val reqUrl = req?.url?.toString() ?: return null
+                                            InBrowserDownloader.onRequestSeen(reqUrl) // observe only; never proxied or blocked
+                                            if (!BrowserOptions.requestSniffer) return super.shouldInterceptRequest(v, req)
                                             if (SniffFilter.isMediaUrl(reqUrl)) {
                                                 val cookies = runCatching {
                                                     CookieManager.getInstance().getCookie(reqUrl)
@@ -937,6 +945,7 @@ fun BrowserSnifferScreen(
                                 request: WebResourceRequest?,
                                 error: WebResourceError?
                             ) {
+                                InBrowserDownloader.onRequestSeen(request?.url?.toString())
                                 diagnostics.receivedError(
                                     request?.isForMainFrame == true,
                                     request?.url?.toString(),
@@ -950,6 +959,7 @@ fun BrowserSnifferScreen(
                                 request: WebResourceRequest?,
                                 errorResponse: WebResourceResponse?
                             ) {
+                                InBrowserDownloader.onRequestSeen(request?.url?.toString())
                                 diagnostics.httpError(
                                     request?.isForMainFrame == true,
                                     errorResponse?.statusCode ?: 0,
@@ -989,6 +999,7 @@ fun BrowserSnifferScreen(
                                 val reqUrl = request?.url?.toString() ?: return null
                                 // Always remember media requests for the tap button (URL only), even with the sniffer off.
                                 recordMediaRequest(reqUrl)
+                                InBrowserDownloader.onRequestSeen(reqUrl) // observe only; storage hosts and media are never proxied
                                 if (!BrowserOptions.requestSniffer) return super.shouldInterceptRequest(view, request)
                                 if (SniffFilter.isMediaUrl(reqUrl)) {
                                     val cookies = runCatching {
