@@ -1,0 +1,111 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
+package com.grabbit.android.engine
+
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
+import com.grabbit.android.data.prefs.CompressMode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import java.io.File
+import kotlin.coroutines.resume
+
+/** Re-encodes a finished video to H.265 (H.264 if the device has no HEVC encoder) with Media3 Transformer. */
+object VideoCompressor {
+    private const val TAG = "VideoCompressor"
+    private val VIDEO_EXT = setOf("mp4", "mkv", "webm", "mov")
+
+    /** Target bitrate in bits/s from pixels, capped at the source bitrate. */
+    internal fun targetBitrate(width: Int, height: Int, fps: Float, bpp: Double, sourceBitrate: Long?): Int {
+        val raw = (bpp * width * height * fps).toLong().coerceAtLeast(100_000L)
+        val capped = if (sourceBitrate != null && sourceBitrate > 0) minOf(raw, sourceBitrate) else raw
+        return capped.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
+
+    /** Returns the path of the final file: the compressed one if it replaced the original, else [path]. Never throws except on cancellation. */
+    suspend fun compress(context: Context, path: String, mode: CompressMode): String {
+        val src = File(path)
+        if (mode == CompressMode.OFF || !src.isFile || src.extension.lowercase() !in VIDEO_EXT) return path
+        val tmp = File(src.parentFile, ".${src.nameWithoutExtension}.grabbit-compress.mp4")
+        try {
+            val bitrate = withContext(Dispatchers.IO) { probeBitrate(src, mode) } ?: return path
+            tmp.delete()
+            val ok = withContext(Dispatchers.Main) { transcode(context, src, tmp, bitrate) }
+            if (!ok || !tmp.isFile || tmp.length() <= 0L || tmp.length() >= src.length()) {
+                tmp.delete()
+                return path
+            }
+            val dest = File(src.parentFile, src.nameWithoutExtension + ".mp4")
+            if (dest != src && dest.exists()) { tmp.delete(); return path }
+            if (!src.delete()) { tmp.delete(); return path }
+            if (!tmp.renameTo(dest)) {
+                // Keep the compressed result rather than lose both.
+                tmp.copyTo(dest, overwrite = true); tmp.delete()
+            }
+            return dest.absolutePath
+        } catch (e: CancellationException) {
+            tmp.delete()
+            throw e
+        } catch (e: Throwable) {
+            Log.w(TAG, "compression failed for $path", e)
+            tmp.delete()
+            return path
+        }
+    }
+
+    private fun probeBitrate(src: File, mode: CompressMode): Int? {
+        val r = MediaMetadataRetriever()
+        return try {
+            r.setDataSource(src.absolutePath)
+            fun num(k: Int) = r.extractMetadata(k)?.toLongOrNull()
+            val w = num(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toInt() ?: return null
+            val h = num(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toInt() ?: return null
+            val fps = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE)?.toFloatOrNull()
+                ?.takeIf { it > 0f } ?: 30f
+            targetBitrate(w, h, fps, mode.bitsPerPixel, num(MediaMetadataRetriever.METADATA_KEY_BITRATE))
+        } catch (e: Exception) {
+            Log.w(TAG, "probe failed", e); null
+        } finally {
+            runCatching { r.release() }
+        }
+    }
+
+    /** Must run on the main looper thread. */
+    private suspend fun transcode(context: Context, src: File, out: File, bitrate: Int): Boolean =
+        suspendCancellableCoroutine { cont ->
+            val transformer = Transformer.Builder(context)
+                .setVideoMimeType(MimeTypes.VIDEO_H265)
+                .setEncoderFactory(
+                    DefaultEncoderFactory.Builder(context)
+                        .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate).build())
+                        .setEnableFallback(true)
+                        .build()
+                )
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        if (cont.isActive) cont.resume(true)
+                    }
+
+                    override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                        Log.w(TAG, "transform error", exportException)
+                        if (cont.isActive) cont.resume(false)
+                    }
+                })
+                .build()
+            cont.invokeOnCancellation { Handler(Looper.getMainLooper()).post { runCatching { transformer.cancel() } } }
+            transformer.start(MediaItem.fromUri(android.net.Uri.fromFile(src)), out.absolutePath)
+        }
+}

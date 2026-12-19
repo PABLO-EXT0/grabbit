@@ -81,6 +81,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         settingsRepo.setThemeMode(mode)
     }
 
+    fun updateCompress(mode: com.grabbit.android.data.prefs.CompressMode) = viewModelScope.launch {
+        settingsRepo.setCompress(mode)
+    }
+
     fun updateWifiOnly(enabled: Boolean) = viewModelScope.launch {
         settingsRepo.setWifiOnly(enabled)
         downloadManager.pumpQueue()
