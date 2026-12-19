@@ -124,3 +124,10 @@ test("two runs at once share one loop", async () => {
   await Promise.all([loop.run(), loop.run()]);
   assert.equal(resolves, 3);
 });
+
+test("a resolve that never answers (its tab was closed) is given up on and reported", async () => {
+  const app = fakeApp(1);
+  const loop = createLinkLoop({ ask: app.ask, deliver: app.deliver, resolve: () => new Promise(() => {}), sleep: (ms) => new Promise((r) => setTimeout(r, 1)), jobMs: 20 });
+  await loop.run();
+  assert.deepEqual(app.failed, [1]);
+});
