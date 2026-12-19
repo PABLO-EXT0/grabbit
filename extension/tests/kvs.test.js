@@ -84,8 +84,12 @@ test("pagers treats + as a separator", () => {
 
 test("isChallenge", () => {
   assert.ok(K.isChallenge("<html><title>Just a moment...</title></html>", 200));
-  assert.ok(K.isChallenge("<html></html>", 403));
-  assert.ok(K.isChallenge("<noscript>enable js</noscript>", 200));
+  assert.ok(!K.isChallenge("<html></html>", 403)); // a bare 403 is not a browser check
+  assert.ok(!K.isChallenge("<p>Our weekly challenge</p>", 200));
+  assert.ok(!K.isChallenge("<p>challenge</p>" + "x".repeat(60000), 403));
+  assert.ok(K.isChallenge("<p>Please solve the challenge</p>", 403));
+  assert.ok(K.isChallenge('<link href="/.bunny-shield/a.css">', 200));
+  assert.ok(K.isChallenge("<noscript>enable js</noscript>", 403));
   assert.ok(!K.isChallenge(fixture("listing.html"), 200));
   assert.ok(!K.isChallenge("<html>" + "x".repeat(5000) + "</html>", 200));
 });
@@ -164,4 +168,13 @@ test("real pimpbunny page is a bot challenge", () => {
   assert.ok(K.isChallenge(html, 403));
   assert.ok(K.isChallenge(html, 200));
   assert.ok(!K.isVideoPage("https://pimpbunny.com/videos/1/x/", html));
+});
+
+test("back and first links are not pagers", () => {
+  const html =
+    '<div class="pagination"><a class="first" href="/de/creators/a/?from=1">1</a>' +
+    '<a rel="prev" href="/de/creators/a/?from=2">2</a><a class="prev" href="/de/creators/a/?from=2">p</a>' +
+    '<a href="/de/creators/a/?from=4">4</a></div>';
+  const url = "https://s.test/de/creators/a/?from=3";
+  assert.deepEqual(K.pagers(html, url, url), ["https://s.test/de/creators/a/?from=4"]);
 });

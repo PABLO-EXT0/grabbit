@@ -44,7 +44,20 @@ object KvsResolver {
     private val URL_KEY = Regex("^video_(alt_)?url\\d*$")
     private val HEIGHT = Regex("(\\d{3,4})\\s*p?", RegexOption.IGNORE_CASE)
     private val URL_HEIGHT = Regex("[_/.-](\\d{3,4})p?[_.]", RegexOption.IGNORE_CASE)
-    private val MARKERS = listOf("bunny", "shield", "challenge", "cf-chl", "just a moment")
+    // well-known browser checks: enough on their own
+    private val STRONG_MARKERS = listOf(
+        "bunny-shield", "bunny shield", "bunnyshield", "shield-templates", "cf-chl", "cf_chl",
+        "challenge-platform", "just a moment", "checking your browser", "ddos-guard"
+    )
+    // generic words: only a blocked answer with a small body makes them a check
+    private val WEAK_MARKERS = listOf("challenge", "captcha", "shield")
+    private const val SMALL_BODY = 50_000
+    private const val SCAN_CHARS = 100_000
+    private val BLOCK_ERROR = Regex(
+        "\\b(403|429|503)\\b|forbidden|too many requests|unable to download|blocked|cloudflare|challenge",
+        RegexOption.IGNORE_CASE
+    )
+    private val BACK_LINK = Regex("\\b(prev|previous|first)\\b", RegexOption.IGNORE_CASE)
     private val GENERIC_ALT = setOf("", "image", "thumb", "thumbnail", "img", "preview", "photo", "picture")
     private val SKIP_PATH = Regex("/(login-required|members|signup|login)(/|$)", RegexOption.IGNORE_CASE)
     private val VIDEO_HREF = Regex("href=[\"'][^\"']*/videos?/\\d+", RegexOption.IGNORE_CASE)
@@ -210,6 +223,7 @@ object KvsResolver {
         val out = ArrayList<Pager>()
         val plain = doc.select("a[rel~=next], link[rel~=next], .pagination a.next, .pagination .next a, li.next a, a.next")
         for (el in plain) {
+            if (BACK_LINK.containsMatchIn(el.attr("rel") + " " + el.className())) continue  // forward only
             if (el.attr("data-block-id").isNotBlank()) continue
             val href = el.absUrl("href").substringBefore('#')
             val url = href.toHttpUrlOrNull() ?: continue
@@ -249,10 +263,16 @@ object KvsResolver {
 
     fun isChallenge(status: Int, html: String): Boolean {
         if ("flashvars" in html || "kt_player(" in html || VIDEO_HREF.containsMatchIn(html)) return false
-        if (status in setOf(403, 429, 503)) return true
-        val lower = html.lowercase(Locale.ROOT)
-        return MARKERS.any { it in lower } || ("<noscript" in lower && html.length < 2_000)
+        val head = html.take(SCAN_CHARS).lowercase(Locale.ROOT)
+        if (STRONG_MARKERS.any { it in head }) return true
+        // a bare 403/429 or the word "challenge" alone is not a browser check
+        if (status !in setOf(403, 429, 503) || html.length >= SMALL_BODY) return false
+        val tiny = html.replace(Regex("<[^>]+>"), "").trim().length < 400
+        return WEAK_MARKERS.any { it in head } || ("<noscript" in head && tiny)
     }
+
+    /** Whether a yt-dlp failure reads like the site refusing us (so a seen browser check explains it). */
+    fun looksBlocked(error: String?): Boolean = error != null && BLOCK_ERROR.containsMatchIn(error)
 
     // ---- network ----------------------------------------------------------------------------------------
 
@@ -268,7 +288,14 @@ object KvsResolver {
     }
 
     /** One page, with the browser's cookie and user agent; null when the request fails. */
-    fun fetch(url: String, cookie: String?, userAgent: String?, client: OkHttpClient, referer: String? = null): Page? {
+    fun fetch(
+        url: String,
+        cookie: String?,
+        userAgent: String?,
+        client: OkHttpClient,
+        referer: String? = null,
+        maxBytes: Long = MAX_BYTES
+    ): Page? {
         if (url.toHttpUrlOrNull() == null) return null
         val request = Request.Builder().url(url)
             .header("User-Agent", userAgent?.takeIf { it.isNotBlank() } ?: USER_AGENT)
@@ -277,7 +304,7 @@ object KvsResolver {
             .build()
         return runCatching {
             scoped(client, url, cookie).newCall(request).execute().use { resp ->
-                Page(resp.request.url.toString(), resp.code, resp.peekBody(MAX_BYTES).string(), resp.headers("Set-Cookie"))
+                Page(resp.request.url.toString(), resp.code, resp.peekBody(maxBytes).string(), resp.headers("Set-Cookie"))
             }
         }.getOrNull()
     }

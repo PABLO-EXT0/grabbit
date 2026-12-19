@@ -89,8 +89,11 @@ async def download_link(db: Database, job: Job, client, **options) -> None:
     await download(db, job, client, **options)
 
 
-async def _kvs_direct(db: Database, job: Job, client, **options) -> bool:
-    """Download a KVS video page's MP4 itself, no yt-dlp. False if the page is not one."""
+async def _kvs_direct(db: Database, job: Job, client, seen: dict | None = None, **options) -> bool:
+    """Download a KVS video page's MP4 itself, no yt-dlp. False if the page is not one.
+
+    A page that is not confirmed KVS, or that shows a browser check, is left to yt-dlp;
+    `seen["challenge"]` then tells the caller about the check."""
     page = job.page_url or job.url
     if job.max_height == 0 or not kvs.worth_trying(page):
         return False
@@ -98,7 +101,9 @@ async def _kvs_direct(db: Database, job: Job, client, **options) -> bool:
         try:
             video = await kvs.resolve(page, client, job.headers)
         except kvs.Challenge:
-            raise
+            if seen is not None:
+                seen["challenge"] = True
+            return False  # yt-dlp may still get through
         except StreamError:
             return False  # let yt-dlp try
         if video is None:
@@ -130,10 +135,20 @@ async def _kvs_direct(db: Database, job: Job, client, **options) -> bool:
 async def download_ytdlp(
     db: Database, job: Job, client, *, retries: int, backoff: float, interval: float, report
 ) -> None:
+    seen: dict = {}
     if await _kvs_direct(
-        db, job, client, retries=retries, backoff=backoff, interval=interval, report=report
+        db, job, client, seen, retries=retries, backoff=backoff, interval=interval, report=report
     ):
         return
+    try:
+        await _download_with_ytdlp(db, job, seen, interval=interval, retries=retries, report=report)
+    except StreamError as error:
+        if seen.get("challenge") and str(error) != DRM_MESSAGE:
+            raise StreamError(kvs.CHALLENGE) from error
+        raise
+
+
+async def _download_with_ytdlp(db: Database, job: Job, seen: dict, *, retries, interval, report):
     program = find_tool("yt-dlp")
     if not program:
         raise StreamError("yt-dlp is not installed.")

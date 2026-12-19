@@ -335,3 +335,75 @@ def test_a_video_page_without_readable_settings_is_not_a_listing():
         f'<a href="/videos/{n}/v/">v</a>' for n in range(3)
     )
     assert kvs.classify(200, html, "https://s.test/videos/9/x/") is None
+
+
+# --- review fixes ---------------------------------------------------------------------------------
+
+
+def test_a_bare_block_or_the_word_challenge_is_not_a_browser_check():
+    assert not kvs.is_challenge(403, "<html><body>Forbidden</body></html>")
+    assert not kvs.is_challenge(429, "<p>Too many requests</p>")
+    assert not kvs.is_challenge(200, "<p>Our weekly challenge: bake bread.</p>")
+    assert not kvs.is_challenge(403, "<p>challenge</p>" + "x" * 60_000)
+    assert kvs.is_challenge(403, "<p>Please solve the challenge</p>")
+    assert kvs.is_challenge(200, "<title>Just a moment...</title>")
+    assert kvs.is_challenge(200, '<link href="/.bunny-shield/assets/x.css">')
+
+
+def test_back_and_first_links_are_not_pagers():
+    html = (
+        '<div class="pagination"><a class="first" href="/x/?from=1">1</a>'
+        '<a rel="prev" href="/x/?from=2">2</a><a class="prev" href="/x/?from=2">p</a>'
+        '<a class="next" href="/x/?from=4">4</a></div>'
+    )
+    base = "https://s.test/de/creators/a/?from=3"
+    assert kvs.next_pages(html, base, base) == ["https://s.test/x/?from=4"]
+
+
+class _Job:
+    max_height = None
+    page_url = ""
+    headers: dict = {}
+
+
+async def test_a_non_kvs_page_that_refuses_the_prefetch_goes_to_ytdlp(site):
+    from grabbit.core.streams.ytdlp import _kvs_direct
+
+    site.pages["/videos/123/x"] = lambda q, h: (403, "text/html", "<p>Forbidden</p>")
+    job = _Job()
+    job.url = site.base + "/videos/123/x"
+    seen: dict = {}
+    async with httpx.AsyncClient() as client:
+        assert await _kvs_direct(None, job, client, seen) is False
+    assert not seen
+
+
+async def test_a_challenge_falls_back_to_ytdlp_and_is_remembered(site):
+    from grabbit.core.streams.ytdlp import _kvs_direct
+
+    site.pages["/videos/124/x"] = lambda q, h: (403, "text/html", CHALLENGE)
+    job = _Job()
+    job.url = site.base + "/videos/124/x"
+    seen: dict = {}
+    async with httpx.AsyncClient() as client:
+        assert await _kvs_direct(None, job, client, seen) is False
+    assert seen == {"challenge": True}
+
+
+async def test_ytdlps_own_error_is_kept_unless_it_looks_blocked(site, monkeypatch):
+    site.pages["/de/creators/blocked2/"] = lambda q, h: (403, "text/html", CHALLENGE)
+    url = site.base + "/de/creators/blocked2/"
+
+    async def signin(*args, **kwargs):
+        raise PlaylistError("Sign in to view this video")
+
+    monkeypatch.setattr(playlist, "_ask_ytdlp", signin)
+    with pytest.raises(PlaylistError, match="Sign in"):
+        await playlist.list_playlist(url)
+
+    async def forbidden(*args, **kwargs):
+        raise PlaylistError("HTTP Error 403: Forbidden")
+
+    monkeypatch.setattr(playlist, "_ask_ytdlp", forbidden)
+    with pytest.raises(PlaylistError, match="checks your browser"):
+        await playlist.list_playlist(url)

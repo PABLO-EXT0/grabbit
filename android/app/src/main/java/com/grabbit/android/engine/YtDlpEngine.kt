@@ -1,5 +1,6 @@
 package com.grabbit.android.engine
 
+import kotlinx.coroutines.CancellationException
 import android.content.Context
 import android.webkit.CookieManager
 import android.webkit.WebSettings
@@ -41,8 +42,21 @@ object YtDlpEngine {
     ): Pair<String, Long> {
         StorageHelper.requireDownloadsAccess(context)
         val resolved = resolveShareLink(job)
-        downloadKvs(context, resolved, onProgress)?.let { return it }
-        return downloadResolved(context, resolved, onProgress)
+        var challenged = false
+        try {
+            downloadKvs(context, resolved, onProgress)?.let { return it }
+        } catch (e: KvsResolver.ChallengeException) {
+            challenged = true  // not necessarily KVS: yt-dlp goes first
+        }
+        try {
+            return downloadResolved(context, resolved, onProgress)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // yt-dlp's own error stays unless it reads like being blocked
+            if (challenged && KvsResolver.looksBlocked(e.message)) throw KvsResolver.ChallengeException()
+            throw e
+        }
     }
 
     private val directCalls = ConcurrentHashMap<Long, Call>()

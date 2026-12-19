@@ -35,9 +35,16 @@ LISTING_PATH = re.compile(
 )
 # what a listing page of a KVS site carries; without one of these it is not taken for KVS
 FINGERPRINT = re.compile(r"data-block-id=|kernel-video-sharing|kt_player|list-videos", re.I)
+# well-known browser checks: enough on their own
 CHALLENGE_MARKERS = re.compile(
-    r"bunny|shield|challenge|cf-chl|just a moment|checking your browser|ddos-guard", re.I
+    r"bunny[-_ ]?shield|shield-templates|cf-chl|cf_chl|challenge-platform|just a moment"
+    r"|checking your browser|ddos-guard",
+    re.I,
 )
+# generic words: only a blocked answer with a small body makes them a check
+WEAK_MARKERS = re.compile(r"challenge|captcha|shield", re.I)
+SMALL_BODY = 50_000
+SCAN_BYTES = 100_000
 BLOCKED = (403, 429, 503)
 # links of a page's chrome that are never another page of the list
 NOT_A_PAGE = re.compile(
@@ -210,6 +217,10 @@ class _Links(HTMLParser):
         if tag in ("a", "link"):
             href = attrs.get("href", "").strip()
             usable = href and not href.startswith(("#", "javascript:"))
+            if {"prev", "previous", "first"} & (
+                set(classes) | set(attrs.get("rel", "").lower().split())
+            ):
+                usable = False  # the crawl only goes forward
             if "next" in attrs.get("rel", "").lower().split() and usable:
                 self.pages.insert(0, href)
             elif tag == "a" and usable and not ajax and (self._depth or "next" in classes):
@@ -381,13 +392,13 @@ def is_challenge(status: int, html: str) -> bool:
     """A page with nothing to download that looks like a browser check."""
     if parse_flashvars(html).get("video_url") or video_links(html, "http://x.test/"):
         return False
-    small = len(html) < 20000
+    head = html[:SCAN_BYTES]
+    if CHALLENGE_MARKERS.search(head):
+        return True
+    if status not in BLOCKED or len(html) >= SMALL_BODY:
+        return False  # a bare 403/429 or the word "challenge" alone is not a browser check
     tiny = len(re.sub(r"<[^>]+>", "", html).strip()) < 400
-    return (
-        status in BLOCKED
-        or (small and bool(CHALLENGE_MARKERS.search(html)))
-        or ("<noscript" in html.lower() and tiny)
-    )
+    return bool(WEAK_MARKERS.search(head)) or ("<noscript" in html.lower() and tiny)
 
 
 def classify(status: int, html: str, url: str) -> str | None:
@@ -401,7 +412,9 @@ def classify(status: int, html: str, url: str) -> str | None:
     return "challenge" if is_challenge(status, html) else None
 
 
-async def load(client: httpx.AsyncClient, url: str, headers: dict | None = None):
+async def load(
+    client: httpx.AsyncClient, url: str, headers: dict | None = None, limit: int = MAX_BYTES
+):
     """(status, text, final address) of a page. Cookies stay with the page's own host."""
     sent = {k: v for k, v in (headers or {}).items() if k.lower() not in ("range", "host")}
     if not any(k.lower() == "user-agent" for k in sent):
@@ -412,7 +425,7 @@ async def load(client: httpx.AsyncClient, url: str, headers: dict | None = None)
             body = bytearray()
             async for chunk in response.aiter_bytes():
                 body += chunk
-                if len(body) > MAX_BYTES:
+                if len(body) > limit:
                     break
             encoding = response.charset_encoding or "utf-8"
             status, final = response.status_code, str(response.url)

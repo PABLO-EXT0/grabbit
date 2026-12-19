@@ -77,9 +77,13 @@ class KvsResolverTest {
     }
 
     @Test fun challengePages() {
-        assertTrue(KvsResolver.isChallenge(403, "<html>blocked</html>"))
+        assertFalse(KvsResolver.isChallenge(403, "<html>blocked</html>"))
+        assertFalse(KvsResolver.isChallenge(200, "<p>Our weekly challenge</p>"))
+        assertFalse(KvsResolver.isChallenge(403, "<p>challenge</p>" + "x".repeat(60_000)))
+        assertTrue(KvsResolver.isChallenge(403, "<p>Please solve the challenge</p>"))
+        assertTrue(KvsResolver.isChallenge(200, "<link href=\"/.bunny-shield/a.css\">"))
         assertTrue(KvsResolver.isChallenge(200, "<html><title>Just a moment...</title></html>"))
-        assertTrue(KvsResolver.isChallenge(200, "<noscript>enable js</noscript>"))
+        assertTrue(KvsResolver.isChallenge(403, "<noscript>enable js</noscript>"))
         assertFalse(KvsResolver.isChallenge(200, card(1)))
         assertFalse(KvsResolver.isChallenge(403, player("video_url: 'x'")))
     }
@@ -133,6 +137,7 @@ class KvsResolverTest {
     @Test fun resolveReportsChallengeAndNonKvsPages() {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setResponseCode(403).setBody("<html>Checking your browser</html>"))
+            server.enqueue(MockResponse().setResponseCode(403).setBody("<html>Forbidden</html>"))
             server.enqueue(MockResponse().setBody("<html>plain page</html>"))
             server.start()
             val url = server.url("/videos/2/x/").toString()
@@ -140,6 +145,11 @@ class KvsResolverTest {
                 KvsResolver.resolve(url, null, null, client); error("expected challenge")
             } catch (e: KvsResolver.ChallengeException) {
                 assertTrue(e.message!!.contains("GrabBit's browser"))
+            }
+            try {
+                KvsResolver.resolve(url, null, null, client); error("expected no video (bare 403)")
+            } catch (e: KvsResolver.NoVideoException) {
+                assertNull(null)
             }
             try {
                 KvsResolver.resolve(url, null, null, client); error("expected no video")
@@ -260,5 +270,19 @@ class KvsResolverTest {
                 assertNull(first.getHeader("Range"))
             }
         }
+    }
+
+    @Test fun backAndFirstLinksAreNotPagers() {
+        val html = """<div class="pagination"><a class="first next" href="/x/?from=1">1</a>
+            <a rel="prev next" href="/x/?from=2">2</a><a class="next" href="/x/?from=4">4</a></div>"""
+        val urls = KvsResolver.pagers(html, "https://s.test/models/a/?from=3").map { it.url }
+        assertEquals(listOf("https://s.test/x/?from=4"), urls)
+    }
+
+    @Test fun onlyBlockLikeYtDlpErrorsAreBlamedOnTheCheck() {
+        assertTrue(KvsResolver.looksBlocked("ERROR: HTTP Error 403: Forbidden"))
+        assertFalse(KvsResolver.looksBlocked("ERROR: Sign in to confirm you're not a bot"))
+        assertFalse(KvsResolver.looksBlocked("ERROR: Unsupported URL: https://x.test/videos/1/"))
+        assertFalse(KvsResolver.looksBlocked(null))
     }
 }

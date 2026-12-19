@@ -8,6 +8,7 @@ import {
   pickItem,
   references,
 } from "./detect.js";
+import { kvsItem } from "./kvsitem.js";
 import { takeOver } from "./takeover.js";
 import { backgroundCheck, dropStaleUpdate, reloadIfOutdated } from "./update.js";
 
@@ -199,38 +200,10 @@ async function download(tabId, item) {
   return sendToApp({ ...item, cookies: await cookiesFor(item.url, tabId) });
 }
 
-const webUrl = (u) => {
-  try {
-    return /^https?:$/.test(new URL(u).protocol);
-  } catch {
-    return false;
-  }
-};
-
-/** Cookies for several URLs, each cookie once. */
-async function cookiesBoth(tabId, ...urls) {
-  const seen = new Map();
-  for (const u of urls) {
-    for (const c of await cookiesFor(u, tabId)) seen.set(`${c.domain}|${c.path}|${c.name}`, c);
-  }
-  return [...seen.values()];
-}
-
-/** A KVS video: its best link, the video page as Referer and page_url. Sent like a normal add. */
-async function sendKvs(tabId, { url, pageUrl, title, filename }) {
-  if (!webUrl(url) || !webUrl(pageUrl)) return { ok: false, error: "Not a web address." };
-  const item = {
-    url,
-    kind: "video",
-    kvs: true,
-    tabTitle: String(title ?? "").slice(0, 200),
-    filename: typeof filename === "string" ? filename.replace(/[\\/:*?"<>|\x00-\x1f]+/g, " ").trim().slice(0, 150) : undefined,
-    pageUrl,
-    userAgent: navigator.userAgent,
-    // the video page (session) and the MP4 host (it may be another host, or redirect to one)
-    cookies: await cookiesBoth(tabId, url, pageUrl),
-  };
-  return sendToApp(item);
+/** A KVS video, sent like a normal add. */
+async function sendKvs(tabId, video) {
+  const item = await kvsItem(video, (u) => cookiesFor(u, tabId), navigator.userAgent);
+  return item ? sendToApp(item) : { ok: false, error: "Not a web address." };
 }
 
 async function handle(message, sender) {

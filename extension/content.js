@@ -133,6 +133,7 @@
         if (!added) break;
       }
       const items = [];
+      let challenged = 0;
       let n = 0;
       for (const link of found.values()) {
         say(`Resolving ${++n} of ${found.size}…`);
@@ -145,10 +146,11 @@
           const title = flash.video_title || link.title;
           items.push({ url: best.url, pageUrl: link.url, title, filename: K.fileName(title) });
         } catch (error) {
-          if (error.message === K.CHALLENGE_MESSAGE) throw error;
+          // skip this video, keep the ones collected
+          if (error.message === K.CHALLENGE_MESSAGE) challenged++;
         }
       }
-      if (!items.length) throw new Error("No videos could be read from this list.");
+      if (!items.length) throw new Error(challenged ? K.CHALLENGE_MESSAGE : "No videos could be read from this list.");
       say(`Sending ${items.length}…`);
       const reply = await chrome.runtime.sendMessage({ type: "kvsBatch", items });
       if (!reply?.sent) throw new Error(reply?.error || "Not sent.");
@@ -170,14 +172,24 @@
     return host;
   }
 
+  const listingChecked = new Map(); // url -> is a KVS listing
   function placeAll() {
     const K = globalThis.GrabbitKVS;
     if (!K || window !== top || allHost?.isConnected || hiddenSites.includes(location.hostname)) return;
-    try {
-      if (!K.isListing(location.href, document.documentElement.outerHTML)) return;
-    } catch {
-      return;
+    // cheap check first: only KVS-looking pages (kt_player, list blocks) are serialized and read, once per URL
+    const url = location.href;
+    if (listingChecked.get(url) === false) return;
+    if (!listingChecked.has(url)) {
+      let listing = false;
+      try {
+        const kvsPage =
+          document.querySelector("#kt_player, [id^=kt_player], [data-block-id], .list-videos") ||
+          [...document.scripts].some((s) => s.textContent.includes("kt_player"));
+        listing = !!kvsPage && K.isListing(url, document.documentElement.outerHTML);
+      } catch {}
+      listingChecked.set(url, listing);
     }
+    if (!listingChecked.get(url)) return;
     allHost = makeAllControl();
     document.documentElement.append(allHost);
   }

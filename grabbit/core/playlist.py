@@ -37,6 +37,14 @@ GENERIC = set(
 LOGIN = r"private (video|playlist)|sign.?in\b|\blog.?in\b|registered users|members.only|--cookies"
 
 
+PREFETCH_BYTES = 2_000_000
+_BLOCKED = re.compile(
+    r"\b(?:403|429|503)\b|forbidden|too many requests|unable to download|blocked|cloudflare"
+    r"|challenge|nothing readable",
+    re.I,
+)
+
+
 class PlaylistError(ValueError):
     """The page can't be listed; the message is for the user."""
 
@@ -157,8 +165,10 @@ async def list_playlist(
                     return parse(await _ask_ytdlp(url, limit, browser), url, limit=limit)
                 except _Unlisted as unlisted:
                     return await _read_links(url, limit, str(unlisted))
-            except PlaylistError:
-                if blocked:
+            except PlaylistError as error:
+                # only a failure that looks like being blocked is put down to the browser check;
+                # yt-dlp's own sign-in, DRM or unsupported-site message stays
+                if blocked and _BLOCKED.search(str(error)):
                     raise PlaylistError(str(blocked)) from None
                 raise
     except TimeoutError:
@@ -174,7 +184,7 @@ async def _kvs(url: str, limit: int, browser: str = "") -> Playlist | None:
         headers["Cookie"] = cookie  # sent to this site only, as the yt-dlp path does
     async with httpx.AsyncClient(timeout=30) as client:
         try:
-            status, html, final = await kvs.load(client, url, headers)
+            status, html, final = await kvs.load(client, url, headers, PREFETCH_BYTES)
         except StreamError:
             return None  # the old path asks again
         kind = kvs.classify(status, html, final)

@@ -215,6 +215,11 @@
     return page;
   }
 
+  /** A previous/first link: the crawl only goes forward. */
+  function isBack(a) {
+    return /\b(?:prev|previous|first)\b/i.test(`${a.rel ?? ""} ${a.class ?? ""}`);
+  }
+
   /**
    * URLs of further listing pages: rel=next first, then pagination links, then KVS ajax blocks.
    * `baseUrl` is the listing; `pageUrl` the page `html` came from (differs for ajax fragments).
@@ -259,7 +264,7 @@
       const window = html.slice(m.index, m.index + 4000);
       for (const link of window.matchAll(/<a\b([^>]*)>/gi)) {
         const a = attrs(link[1]);
-        if (a["data-action"] !== "ajax") add(rest, a.href);
+        if (a["data-action"] !== "ajax" && !isBack(a)) add(rest, a.href);
       }
     }
     for (const m of html.matchAll(/<a\b([^>]*)>/gi)) {
@@ -272,9 +277,11 @@
   /** The page is a bot check, not content (never solved here). */
   function isChallenge(html, status = 200) {
     if (isVideoPage("https://x.test/videos/1/", html) || videoLinks(html, "https://x.test/").length) return false;
-    if ([403, 429, 503].includes(status)) return true;
-    if (/just a moment|cf-chl|challenge-platform|bunny|shield|challenge/i.test(html)) return true;
-    return /<noscript/i.test(html) && html.length < 3000;
+    const head = html.slice(0, 100000);
+    if (/just a moment|cf-chl|challenge-platform|bunny[-_ ]?shield|shield-templates|checking your browser|ddos-guard/i.test(head)) return true;
+    // a bare 403/429 or the word "challenge" alone is not enough: a small blocked page with a marker is
+    if (![403, 429, 503].includes(status) || html.length >= 50000) return false;
+    return /challenge|captcha|shield/i.test(head) || (/<noscript/i.test(html) && html.replace(/<[^>]+>/g, "").trim().length < 400);
   }
 
   function isListing(url, html) {
