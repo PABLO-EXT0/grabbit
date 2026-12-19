@@ -96,7 +96,7 @@ async def test_stopping_after_too_many_pages_is_said(monkeypatch):
 @pytest.mark.parametrize(
     "answer, message",
     [
-        ((403, ""), "refused"),
+        ((403, ""), "blocks apps with a browser check.*Download all videos"),
         ((401, ""), "refused"),
         ((302, "/login?back=1"), "refused"),
         ((429, ""), "limiting"),

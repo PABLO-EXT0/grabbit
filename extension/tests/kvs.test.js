@@ -284,3 +284,50 @@ test("pagers: Go to page N links go forward only, keep per_page, drop ?video=", 
   assert.deepEqual(K.pagers(html, p2, p2), [`${PB}?page=3&per_page=12`]);
   assert.ok(K.pagers(html, url, url).every((u) => !u.includes("video=")));
 });
+
+// ---- Astro-like profile pages: slug-only video links, pagers ----
+
+const PROFILE = "https://pb.example.com/de/onlyfans-creators/jane-doe/";
+const card = (slug, title) => `<a class="_card_x" href="/de/videos/${slug}/"><img alt="${title}"><span class="_title_x">${title}</span></a>`;
+const profileHtml = (extra = "", page = 1) => `<html><body>
+  <astro-island component-url="/_astro/Header.js" props="{}"></astro-island>
+  <a href="${PROFILE}">Profile</a>
+  <a href="/de/videos/">All videos</a><a href="/de/videos/page/2/">p2</a><a href="/de/videos/popular/">Popular</a>
+  <a href="/de/categories/amateur/">Amateur</a>
+  ${card("first-clip", "First clip")}${card("second-clip", "Second clip")}${card("first-clip", "First clip again")}
+  <a href="https://other.test/de/videos/foreign/">x</a>
+  <nav><a aria-label="Go to page 1" href="${PROFILE}">1</a>
+  <a aria-label="Go to page 2" href="${PROFILE}?page=2">2</a><a aria-label="Go to page 3" href="${PROFILE}?page=3">3</a></nav>
+  ${extra}</body></html>`;
+
+test("onlyfans-creators and users are listing paths", () => {
+  assert.equal(K.isListingPath("/de/onlyfans-creators/jane-doe/"), true);
+  assert.equal(K.isListingPath("/users/jane/"), true);
+  assert.equal(K.isListingPath("/de/videos/some-slug/"), false);
+});
+
+test("videoLinks: slug-only links on a profile page, deduped, current page and non-video links excluded", () => {
+  const links = K.videoLinks(profileHtml(), PROFILE);
+  assert.deepEqual(links.map((l) => l.id), ["slug:first-clip", "slug:second-clip"]);
+  assert.equal(links[0].url, "https://pb.example.com/de/videos/first-clip/");
+  assert.equal(links[1].title, "Second clip");
+  assert.ok(K.isListing(PROFILE, profileHtml()));
+});
+
+test("slug links need a listing path or a player/KVS marker, and never count on a video page", () => {
+  const html = `<a href="/videos/a-1/">A</a><a href="/videos/b-2/">B</a>`;
+  assert.equal(K.videoLinks(html, "https://s.test/about/").length, 0);
+  const island = `<astro-island component-url="/_astro/OpenPlayer.x.js" props="{}"></astro-island>`;
+  assert.equal(K.videoLinks(island + html, "https://s.test/about/").length, 2);
+  assert.equal(K.videoLinks(html, "https://s.test/tags/x/").length, 2);
+  assert.equal(K.videoLinks(island + html, "https://s.test/de/videos/current-clip/").length, 0);
+});
+
+test("pagers: Go to page N, ?page=N, /page/N/ and rel=next, forward only", () => {
+  assert.deepEqual(K.pagers(profileHtml(), PROFILE), [`${PROFILE}?page=2`, `${PROFILE}?page=3`]);
+  assert.deepEqual(K.pagers(profileHtml(), PROFILE, `${PROFILE}?page=2`), [`${PROFILE}?page=3`]);
+  const plain = `<a href="/de/onlyfans-creators/jane-doe/page/2/">2</a><a href="/de/onlyfans-creators/jane-doe/page/3/">3</a><a href="/de/onlyfans-creators/other/page/2/">o</a>`;
+  assert.deepEqual(K.pagers(plain, PROFILE), [`${PROFILE}page/2/`, `${PROFILE}page/3/`]);
+  assert.deepEqual(K.pagers(plain, PROFILE, `${PROFILE}page/2/`), [`${PROFILE}page/3/`]);
+  assert.deepEqual(K.pagers(`<link rel="next" href="${PROFILE}?page=2">`, PROFILE), [`${PROFILE}?page=2`]);
+});

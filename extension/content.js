@@ -176,13 +176,14 @@
   function placeAll() {
     const K = globalThis.GrabbitKVS;
     if (!K || window !== top || allHost?.isConnected || hiddenSites.includes(location.hostname)) return;
-    // cheap check first: only KVS-looking pages (kt_player, list blocks) are serialized and read, once per URL
+    // cheap check first: only listing paths and KVS/Astro-looking pages (kt_player, list blocks, OpenPlayer) are serialized and read, once per URL
     const url = location.href;
     if (listingChecked.get(url) === false) return;
     if (!listingChecked.has(url)) {
       let listing = false;
       try {
         const kvsPage =
+          K.isListingPath(location.pathname) ||
           document.querySelector("#kt_player, [id^=kt_player], [data-block-id], .list-videos, astro-island") ||
           [...document.scripts].some((s) => s.textContent.includes("kt_player"));
         listing = !!kvsPage && K.isListing(url, document.documentElement.outerHTML);
