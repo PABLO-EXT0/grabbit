@@ -104,7 +104,20 @@
     return { page: deps.pageUrl, items: items };
   }
 
-  var api = { liveFlashvars: liveFlashvars, singlePayload: singlePayload, crawlListing: crawlListing };
+  /** Cheap fingerprint of a KVS page (player element, kt_player( call, or KVS listing markup). window.flashvars alone is not enough. */
+  function looksLikeKvs(doc) {
+    try {
+      if (doc.querySelector('#kt_player, [id^="kt_player"]')) return true;
+      if (doc.querySelector('[data-block-id][data-action="ajax"], .list-videos')) return true;
+      var list = doc.getElementsByTagName('script');
+      for (var i = 0; i < list.length; i++) {
+        if (!list[i].src && list[i].textContent && list[i].textContent.indexOf('kt_player(') >= 0) return true;
+      }
+    } catch (e) { /* not a page we can read */ }
+    return false;
+  }
+
+  var api = { looksLikeKvs: looksLikeKvs, liveFlashvars: liveFlashvars, singlePayload: singlePayload, crawlListing: crawlListing };
   if (typeof module !== 'undefined' && module.exports) { module.exports = api; return; }
   if (!K || root.__grabbitKvsPage) return;
   root.__grabbitKvsPage = api;
@@ -222,8 +235,11 @@
 
   /** Which buttons a page earns: the player's own video, and/or the list of videos it links to. */
   function evaluate() {
+    if (busy) return;
     var key = root.location.href + '|' + doc.getElementsByTagName('script').length + '|' + doc.getElementsByTagName('a').length;
-    if (busy || key === lastKey) return;
+    if (key === lastKey) return;
+    // Nothing else runs (no outerHTML, no regexes) unless the page looks like KVS.
+    if (!looksLikeKvs(doc)) { if (host) host.style.display = 'none'; return; }
     lastKey = key;
     var video = false;
     var listing = false;
@@ -239,6 +255,25 @@
     host.style.display = 'block';
   }
 
-  setInterval(evaluate, 1500);
+  // On load, two retries for late scripts, and on URL changes (SPA navigation): no fixed polling loop.
+  var retries = 0;
+  function recheck() { lastKey = ''; retries = 0; evaluate(); schedule(); }
+  function schedule() {
+    var delays = [1500, 4000];
+    if (retries >= delays.length) return;
+    var wait = delays[retries++] - (retries > 1 ? delays[retries - 2] : 0);
+    setTimeout(function () { evaluate(); schedule(); }, wait);
+  }
+  ['popstate', 'hashchange'].forEach(function (t) { root.addEventListener(t, function () { setTimeout(recheck, 300); }); });
+  ['pushState', 'replaceState'].forEach(function (name) {
+    var orig = root.history && root.history[name];
+    if (typeof orig !== 'function') return;
+    root.history[name] = function () {
+      var r = orig.apply(this, arguments);
+      setTimeout(recheck, 300);
+      return r;
+    };
+  });
   evaluate();
+  schedule();
 })(typeof globalThis !== 'undefined' ? globalThis : window);

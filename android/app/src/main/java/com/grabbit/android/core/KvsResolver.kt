@@ -197,6 +197,12 @@ object KvsResolver {
         return parsed.queryParameter("video")?.trim()?.takeIf { it.isNotEmpty() }
     }
 
+    /** Addresses certain enough to read before yt-dlp: /videos/<id>/ and playlist ?video= links. Slug-only paths wait for a yt-dlp failure. */
+    fun isPrefetchUrl(url: String): Boolean {
+        val path = url.toHttpUrlOrNull()?.encodedPath ?: return false
+        return playlistVideo(url) != null || VIDEO_PATH.containsMatchIn(path)
+    }
+
     fun isVideoUrl(url: String): Boolean {
         val path = url.toHttpUrlOrNull()?.encodedPath ?: return false
         if (playlistVideo(url) != null) return true

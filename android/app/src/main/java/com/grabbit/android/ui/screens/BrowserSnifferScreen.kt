@@ -176,6 +176,10 @@ private fun loadWithUserAgent(view: WebView, url: String) {
  * window.GrabbitBridge for the per-video button. Called on a JavaBridge thread; every call is logged
  * and answered (toast), never dropped silently.
  */
+private const val KVS_TAP_WINDOW_MS = 3_000L
+
+private class PendingKvs(val items: List<KvsPage.Item>, val pageUrl: String, val title: String)
+
 private class VideoTapBridge(
     private val webView: WebView,
     private val onKvs: (json: String) -> Unit,
@@ -435,6 +439,12 @@ fun BrowserSnifferScreen(
     var showBookmarks by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+    // A batch of KVS videos the page asked for: nothing is queued until the user confirms (null = no dialog).
+    var pendingKvs by remember { mutableStateOf<PendingKvs?>(null) }
+    // Items queued since the current page started loading (main thread only).
+    val kvsQueued = remember { IntArray(1) }
+    // Time of the last real finger-up on the WebView (main thread); gates single-video taps.
+    val lastTouchUp = remember { LongArray(1) }
     var webViewGeneration by remember { mutableIntStateOf(0) }
     var videoButtonsOn by remember { mutableStateOf(BrowserOptions.videoButtons) }
     var uaMode by remember { mutableStateOf(BrowserOptions.userAgentMode) }
@@ -616,16 +626,40 @@ fun BrowserSnifferScreen(
                         val videoScript = loadVideoButtonScript(ctx)
                         val kvsScriptText = loadKvsScript(ctx)
                         val webView = this
+                        // Observe only (never consume): the time of the user's last real touch release.
+                        setOnTouchListener { _, ev ->
+                            if (ev.actionMasked == android.view.MotionEvent.ACTION_UP) {
+                                lastTouchUp[0] = android.os.SystemClock.uptimeMillis()
+                            }
+                            false
+                        }
                         // Runs on a JavaBridge thread; the bridge hops to the main thread. Trust only the WebView's own URL.
                         addJavascriptInterface(
                             VideoTapBridge(webView, onKvs = { json ->
                                 val url = webView.url.orEmpty()
-                                val items = KvsPage.parse(json, url)
-                                diagnostics.log("kvs", "queue items=${items.size} page=${BrowserCompat.hostOf(url)}")
-                                if (items.isEmpty()) {
+                                val parsed = KvsPage.parse(json, url)
+                                val room = KvsPage.MAX_ITEMS - kvsQueued[0]
+                                val items = parsed.take(maxOf(room, 0))
+                                diagnostics.log("kvs", "request items=${parsed.size} room=$room page=${BrowserCompat.hostOf(url)}")
+                                if (parsed.isEmpty()) {
                                     Toast.makeText(context, "No downloadable video found on this page.", Toast.LENGTH_LONG).show()
+                                } else if (items.isEmpty()) {
+                                    Toast.makeText(context, "Download limit for this page reached. Reload the page to add more.", Toast.LENGTH_LONG).show()
+                                } else if (items.size > 1) {
+                                    // A page script can call the bridge: only the user's own OK queues a batch, one dialog at a time.
+                                    if (pendingKvs == null) {
+                                        pendingKvs = PendingKvs(items, url, webView.title.orEmpty())
+                                    } else {
+                                        diagnostics.log("kvs", "batch ignored: dialog pending")
+                                    }
                                 } else {
-                                    downloadKvsItems(items, url, webView.title.orEmpty(), currentUa)
+                                    val sinceTouch = android.os.SystemClock.uptimeMillis() - lastTouchUp[0]
+                                    if (lastTouchUp[0] == 0L || sinceTouch > KVS_TAP_WINDOW_MS) {
+                                        diagnostics.log("kvs", "single ignored: no recent touch (${sinceTouch}ms)")
+                                    } else {
+                                        kvsQueued[0] += 1
+                                        downloadKvsItems(items, url, webView.title.orEmpty(), currentUa)
+                                    }
                                 }
                             }) { src, permalink, candidates, label ->
                                 val url = webView.url
@@ -802,6 +836,7 @@ fun BrowserSnifferScreen(
 
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 diagnostics.log("page", "started $url")
+                                kvsQueued[0] = 0
                                 // Server redirects and back/forward skip shouldOverrideUrlLoading; fix the UA and reload once.
                                 if (view != null && NavigationPolicy.isWebUrl(url) && syncUserAgent(view, url)) {
                                     view.stopLoading()
@@ -935,6 +970,29 @@ fun BrowserSnifferScreen(
             onOpen = { navigateTo(it.url) },
             onRemove = null,
             onDismiss = { showHistory = false }
+        )
+    }
+
+    pendingKvs?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { pendingKvs = null },
+            containerColor = GrabbitColors.Glass,
+            title = { Text("Download videos?") },
+            text = { Text("Download ${pending.items.size} videos from ${BrowserCompat.hostOf(pending.pageUrl) ?: "this site"}?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingKvs = null
+                    val room = KvsPage.MAX_ITEMS - kvsQueued[0]
+                    val items = pending.items.take(maxOf(room, 0))
+                    if (items.isNotEmpty()) {
+                        kvsQueued[0] += items.size
+                        downloadKvsItems(items, pending.pageUrl, pending.title, currentUa)
+                    }
+                }) { Text("Download", color = GrabbitColors.AccentInk) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingKvs = null }) { Text("Cancel", color = GrabbitColors.Muted) }
+            }
         )
     }
 

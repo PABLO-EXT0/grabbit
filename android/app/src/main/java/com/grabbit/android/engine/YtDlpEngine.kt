@@ -45,7 +45,7 @@ object YtDlpEngine {
         var challenged = false
         var triedKvs = false
         try {
-            triedKvs = KvsResolver.isVideoUrl(resolved.url) && resolved.maxHeight != Quality.AUDIO
+            triedKvs = KvsResolver.isPrefetchUrl(resolved.url) && resolved.maxHeight != Quality.AUDIO
             downloadKvs(context, resolved, onProgress)?.let { return it }
         } catch (e: KvsResolver.ChallengeException) {
             challenged = true  // not necessarily KVS: yt-dlp goes first
@@ -78,7 +78,7 @@ object YtDlpEngine {
         onProgress: (progress: Float, etaSeconds: Long, line: String) -> Unit,
         byContent: Boolean = false
     ): Pair<String, Long>? {
-        if ((!byContent && !KvsResolver.isVideoUrl(job.url)) || job.maxHeight == Quality.AUDIO) return null
+        if ((!byContent && !KvsResolver.isPrefetchUrl(job.url)) || job.maxHeight == Quality.AUDIO) return null
         val headers = parseHeaders(job.headersJson)
         val fromBrowser = BrowserSession.HEADER in headers
         val ua = headers["User-Agent"] ?: runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull()
