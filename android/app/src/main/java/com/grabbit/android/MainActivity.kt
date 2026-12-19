@@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
@@ -26,11 +27,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.invisibleToUser
+import androidx.compose.ui.semantics.semantics
 import androidx.core.content.ContextCompat
 import com.grabbit.android.core.Links
 import com.grabbit.android.core.StorageHelper
@@ -96,6 +103,7 @@ class MainActivity : ComponentActivity() {
                 val update by updates.state.collectAsState()
 
                 var currentTab by remember { mutableStateOf("downloads") }
+                var browserNavToken by remember { mutableIntStateOf(0) }
                 var playlistDialogUrl by remember { mutableStateOf<String?>(null) }
                 var playlistFromBrowser by remember { mutableStateOf(false) }
                 val browser by viewModel.browser.collectAsState()
@@ -130,6 +138,61 @@ class MainActivity : ComponentActivity() {
                     androidx.compose.foundation.layout.Box(
                         modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding)
                     ) {
+                        // The Browser tab stays composed under the others: its WebView (page, cookies, running
+                        // in-browser downloads) must survive tab switches. Hidden = transparent and swallowing touches.
+                        val browserVisible = currentTab == "browser"
+                        androidx.compose.foundation.layout.Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { alpha = if (browserVisible) 1f else 0f }
+                                .then(if (browserVisible) Modifier else Modifier.pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                                    }
+                                })
+                                .semantics { if (!browserVisible) invisibleToUser() }
+                        ) {
+                                BrowserSnifferScreen(
+                                    currentUrl = browserUrl,
+                                    currentTitle = browserTitle,
+                                    sniffedMedia = sniffedMedia,
+                                    onPageChanged = viewModel::updateBrowserPage,
+                                    onMediaSniffed = viewModel::onMediaSniffed,
+                                    onDownloadSniffed = { media ->
+                                        viewModel.enqueueSingle(
+                                            url = media.url,
+                                            title = media.title,
+                                            kind = media.kind,
+                                            headersJson = media.headersJson,
+                                            pageUrl = media.pageUrl
+                                        )
+                                        currentTab = "downloads"
+                                    },
+                                    onDownloadCurrentPage = { url, title ->
+                                        viewModel.downloadBrowserPage(url, title)
+                                        currentTab = "downloads"
+                                    },
+                                    onDownloadVideo = { plan, pageUrl, title, ua, onResult ->
+                                        viewModel.downloadVideoFromPage(plan, pageUrl, title, ua, onResult)
+                                    },
+                                    onDownloadKvs = { items, pageUrl, title, ua ->
+                                        viewModel.downloadKvsFromPage(items, pageUrl, title, ua)
+                                    },
+                                    onGetPlaylistFromPage = { url ->
+                                        playlistFromBrowser = true
+                                        playlistDialogUrl = url
+                                    },
+                                    browser = browser,
+                                    onVisit = { url, title -> viewModel.recordVisit(url, title) },
+                                    onToggleBookmark = { viewModel.toggleBookmark(it) },
+                                    onSetStartPage = viewModel::setStartPage,
+                                    onClearHistory = { viewModel.clearHistory() },
+                                    onClearSniffed = viewModel::clearSniffedMedia,
+                                    onNukeSession = viewModel::resetBrowserUrl,
+                                    visible = currentTab == "browser",
+                                    navToken = browserNavToken
+                                )
+                        }
                         when (currentTab) {
                             "downloads" -> DownloadsScreen(
                                 jobs = jobs,
@@ -161,48 +224,11 @@ class MainActivity : ComponentActivity() {
                                     linkCopied = viewModel::onLinkCopied,
                                     openPage = { url ->
                                         viewModel.updateBrowserPage(url)
+                                        browserNavToken++
                                         currentTab = "browser"
                                     },
                                     rename = viewModel::renameFile
                                 )
-                            )
-                            "browser" -> BrowserSnifferScreen(
-                                currentUrl = browserUrl,
-                                currentTitle = browserTitle,
-                                sniffedMedia = sniffedMedia,
-                                onPageChanged = viewModel::updateBrowserPage,
-                                onMediaSniffed = viewModel::onMediaSniffed,
-                                onDownloadSniffed = { media ->
-                                    viewModel.enqueueSingle(
-                                        url = media.url,
-                                        title = media.title,
-                                        kind = media.kind,
-                                        headersJson = media.headersJson,
-                                        pageUrl = media.pageUrl
-                                    )
-                                    currentTab = "downloads"
-                                },
-                                onDownloadCurrentPage = { url, title ->
-                                    viewModel.downloadBrowserPage(url, title)
-                                    currentTab = "downloads"
-                                },
-                                onDownloadVideo = { plan, pageUrl, title, ua, onResult ->
-                                    viewModel.downloadVideoFromPage(plan, pageUrl, title, ua, onResult)
-                                },
-                                onDownloadKvs = { items, pageUrl, title, ua ->
-                                    viewModel.downloadKvsFromPage(items, pageUrl, title, ua)
-                                },
-                                onGetPlaylistFromPage = { url ->
-                                    playlistFromBrowser = true
-                                    playlistDialogUrl = url
-                                },
-                                browser = browser,
-                                onVisit = { url, title -> viewModel.recordVisit(url, title) },
-                                onToggleBookmark = { viewModel.toggleBookmark(it) },
-                                onSetStartPage = viewModel::setStartPage,
-                                onClearHistory = { viewModel.clearHistory() },
-                                onClearSniffed = viewModel::clearSniffedMedia,
-                                onNukeSession = viewModel::resetBrowserUrl
                             )
                             "settings" -> SettingsScreen(
                                 settings = settings,

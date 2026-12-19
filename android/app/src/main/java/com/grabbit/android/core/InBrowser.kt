@@ -24,6 +24,19 @@ object InBrowser {
         return "/get_video/" in "/$path"
     }
 
+    /** Waits before asking a rate-limiting site again (30 s, 60 s, 120 s, then 5 min); after the last one the job fails. */
+    val RATE_BACKOFF_MS = listOf(30_000L, 60_000L, 120_000L, 300_000L, 300_000L, 300_000L)
+    const val RATE_LIMIT_TEXT = "Site is rate-limiting, waiting..."
+    /** Minimum gap between two in-browser job starts. */
+    const val START_GAP_MS = 3_000L
+
+    /** True when the page's resolve error means the site answered 403/429 or showed a bot check (wait, never get around it). */
+    fun isRateLimited(error: String?): Boolean {
+        val e = error.orEmpty()
+        return e.startsWith("HTTP 403") || e.startsWith("HTTP 429") || e.contains("page HTTP 403") ||
+            e.contains("page HTTP 429") || e.contains("bot check", ignoreCase = true)
+    }
+
     fun waitingText(host: String?) = "Waiting for GrabBit's Browser tab on ${host ?: "the site"}"
 
     /** Hard cap for one in-browser job. */

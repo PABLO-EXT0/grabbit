@@ -71,6 +71,7 @@ object KvsResolver {
         RegexOption.IGNORE_CASE
     )
     private val BACK_LINK = Regex("\\b(prev|previous|first)\\b", RegexOption.IGNORE_CASE)
+    const val PREVIEW_ONLY = "Only a preview clip found (no full video on this page)."
     private val GENERIC_ALT = setOf("", "image", "thumb", "thumbnail", "img", "preview", "photo", "picture")
     private val SKIP_PATH = Regex("/(login-required|members|signup|login)(/|$)", RegexOption.IGNORE_CASE)
     private val VIDEO_HREF = Regex("href=[\"'][^\"']*/videos?/\\d+", RegexOption.IGNORE_CASE)
@@ -212,7 +213,7 @@ object KvsResolver {
     }
 
     /** The qualities of an OpenPlayer page: props.sources, else props.initialSource. Never the ad (vast) link. Best first. */
-    fun openPlayerSources(html: String, baseUrl: String? = null): List<Variant> {
+    fun openPlayerSources(html: String, baseUrl: String? = null, withPreview: Boolean = false): List<Variant> {
         val found = LinkedHashMap<String, Int?>()
         for (props in openPlayerProps(html)) {
             fun add(src: Any?, label: Any?) {
@@ -228,7 +229,7 @@ object KvsResolver {
             (props["sources"] as? List<*>)?.forEach { addEntry(it) }
             if (found.isEmpty()) addEntry(props["initialSource"])
         }
-        return sameSiteFirst(found.map { Variant(it.value, it.key) }, baseUrl).sortedByDescending { it.height ?: 0 }
+        return sameSiteFirst(found.map { Variant(it.value, it.key) }.fullOnly(withPreview), baseUrl).sortedByDescending { it.height ?: 0 }
     }
 
     /** The title an OpenPlayer island carries, if any. */
@@ -236,7 +237,7 @@ object KvsResolver {
         openPlayerProps(html).firstNotNullOfOrNull { p -> listOf("title", "videoTitle", "name").firstNotNullOfOrNull { (p[it] as? String)?.trim()?.takeIf(String::isNotEmpty) } }
 
     /** The page's live `<video id=videoplayer>` / `<source>` files from the page's own site. */
-    fun videoTagSources(html: String, baseUrl: String?): List<Variant> {
+    fun videoTagSources(html: String, baseUrl: String?, withPreview: Boolean = false): List<Variant> {
         val doc = Jsoup.parse(html, baseUrl.orEmpty())
         val tags = doc.select("video[src], video source[src], source[src]").sortedByDescending { it.id() == "videoplayer" }
         val found = LinkedHashMap<String, Int?>()
@@ -247,8 +248,18 @@ object KvsResolver {
             if (!SniffFilter.isMediaUrl(url)) continue
             found.putIfAbsent(url, heightOf(el.attr("title").ifBlank { el.attr("label") }, url))
         }
-        return found.map { Variant(it.value, it.key) }.sortedByDescending { it.height ?: 0 }
+        return found.map { Variant(it.value, it.key) }.fullOnly(withPreview).sortedByDescending { it.height ?: 0 }
     }
+
+    /** Previews, trailers and thumbnails (judged by file name) are never a video to save; dropped unless [withPreview]. */
+    private fun List<Variant>.fullOnly(withPreview: Boolean): List<Variant> =
+        if (withPreview) this else filterNot { SniffFilter.isTeaser(it.url) }
+
+    /** True when the page offers a preview clip but no full video. */
+    fun onlyPreview(html: String, baseUrl: String?): Boolean =
+        pageVariants(html, baseUrl).isEmpty() &&
+            (variants(parseFlashvars(html), baseUrl, true).isNotEmpty() || openPlayerSources(html, baseUrl, true).isNotEmpty() ||
+                videoTagSources(html, baseUrl, true).isNotEmpty())
 
     /** What a video page offers: flashvars first, then OpenPlayer props, then the `<video>` tag. */
     fun pageVariants(html: String, baseUrl: String?): List<Variant> {
@@ -259,7 +270,7 @@ object KvsResolver {
     }
 
     /** Every quality the player offers, best first. Links are made absolute against [baseUrl]. */
-    fun variants(flashvars: Map<String, String>, baseUrl: String? = null): List<Variant> {
+    fun variants(flashvars: Map<String, String>, baseUrl: String? = null, withPreview: Boolean = false): List<Variant> {
         val license = flashvars["license_code"].orEmpty()
         val base = baseUrl?.toHttpUrlOrNull()
         val found = LinkedHashMap<String, Int?>()
@@ -273,7 +284,7 @@ object KvsResolver {
                 ?: URL_HEIGHT.find(url.substringBefore('?'))?.groupValues?.get(1)?.toIntOrNull()
             found.putIfAbsent(url, height)
         }
-        return found.map { Variant(it.value, it.key) }.sortedByDescending { it.height ?: 0 }
+        return found.map { Variant(it.value, it.key) }.fullOnly(withPreview).sortedByDescending { it.height ?: 0 }
     }
 
     /** The best variant not above [maxHeight] (null, or 0 and below, means no limit); else the smallest above. */
@@ -482,6 +493,7 @@ object KvsResolver {
         val list = pageVariants(page.html, page.url)
         if (list.isEmpty()) {
             if (isChallenge(page.status, page.html)) throw ChallengeException()
+            if (onlyPreview(page.html, page.url)) throw NoVideoException(PREVIEW_ONLY)
             throw NoVideoException("No video found on this page.")
         }
         return Resolved(list, page.url, page.setCookies)

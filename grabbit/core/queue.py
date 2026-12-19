@@ -499,6 +499,8 @@ class JobQueue:
                     self.db.update(job_id, size=size, downloaded=size)
             replace(part, path)
             self.db.update(job_id, status="done", path=path)
+            if job.dedupe:  # only jobs added with dedupe are remembered as finished
+                self.db.mark_finished(job.page_url)
         log.info("job %s done: %s", job_id, path)
         self._ran = True
         _remove_parts(job)

@@ -87,4 +87,21 @@ class KvsPageTest {
     @Test fun challengeMessageNamesTheBrowserTab() {
         assertTrue(KvsResolver.CHALLENGE.contains("GrabBit's Browser tab"))
     }
+
+    @Test fun permalinkItemsParseAndChooseWithoutVariants() {
+        val j = """{"items":[{"title":"One","referer":"${page}?video=one","permalink":true,"variants":[]},{"title":"Two","referer":"${page}?video=two","permalink":true}]}"""
+        val items = KvsPage.parse(j, page)
+        assertEquals(2, items.size)
+        assertTrue(items.all { it.permalink })
+        val chosen = KvsPage.choose(items, 720)
+        assertEquals("${page}?video=one", chosen[0].url)
+        assertTrue(chosen[0].permalink)
+        assertEquals("01 - One.mp4", chosen[0].title)
+    }
+
+    @Test fun capFitsAFullProfile() {
+        assertTrue(KvsPage.MAX_ITEMS >= 500)
+        val many = """{"items":[${(0 until 138).joinToString(",") { """{"title":"v$it","referer":"${page}?video=v$it","permalink":true}""" }}]}"""
+        assertEquals(138, KvsPage.parse(many, page).size)
+    }
 }

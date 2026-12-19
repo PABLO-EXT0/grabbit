@@ -260,7 +260,7 @@ class DownloadManager(
                     task.start()
                 }
 
-                if (activeTasks.isEmpty()) {
+                if (activeTasks.isEmpty() && !keepServiceFor(pending, held)) {
                     runCatching { DownloadService.stop(context) }
                 } else {
                     val first = toStart.firstOrNull() ?: pending.firstOrNull()
@@ -268,7 +268,7 @@ class DownloadManager(
                         runCatching {
                             DownloadService.update(
                                 context,
-                                activeTasks.size,
+                                activeTasks.size.coerceAtLeast(1),
                                 first.progressPercent.toInt(),
                                 first.title
                             )
@@ -378,6 +378,13 @@ class DownloadManager(
         // shortcut: fixed limits for every site; make them settings if one still refuses.
         private const val MAX_SITE_JOBS = 2
         private const val SITE_GAP_MS = 5_000L
+
+        /**
+         * In-browser (webview) jobs queued or running keep the foreground service alive even in the gaps
+         * between jobs, so the process (and the WebView doing the work) isn't killed in the background.
+         */
+        internal fun keepServiceFor(pending: List<DownloadJob>, held: Boolean): Boolean =
+            !held && pending.any { it.kind == JobKind.WEBVIEW && (it.status == JobStatus.QUEUED || it.status == JobStatus.RUNNING) }
 
         /** The queued jobs to start now: oldest first, with page downloads held to MAX_SITE_JOBS. */
         internal fun pickStarts(pending: List<DownloadJob>, active: Set<Long>, slots: Int): List<DownloadJob> {

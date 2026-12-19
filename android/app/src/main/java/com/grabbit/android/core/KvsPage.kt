@@ -7,15 +7,16 @@ import org.json.JSONObject
  * page sends is untrusted: only http(s) links, at most [MAX_ITEMS] videos, referers on the page's own site.
  */
 object KvsPage {
-    const val MAX_ITEMS = 200
+    const val MAX_ITEMS = 500
     const val MAX_JSON = 2_000_000
     private const val MAX_VARIANTS = 12
     private const val MAX_TITLE = 200
 
-    data class Item(val title: String, val referer: String, val variants: List<KvsResolver.Variant>)
+    /** [permalink]: only the video page is known (no links); the link is resolved when the download starts. */
+    data class Item(val title: String, val referer: String, val variants: List<KvsResolver.Variant>, val permalink: Boolean = false)
 
     /** One video to download: [url] with [referer], named [title]. */
-    data class Chosen(val url: String, val referer: String, val title: String, val height: Int? = null)
+    data class Chosen(val url: String, val referer: String, val title: String, val height: Int? = null, val permalink: Boolean = false)
 
     /** [json] is `{items:[{title, referer, variants:[{url, height}]}]}`; bad entries are dropped, never fatal. */
     fun parse(json: String?, pageUrl: String?): List<Item> {
@@ -27,6 +28,8 @@ object KvsPage {
                 val o = arr.optJSONObject(i) ?: return@mapNotNull null
                 val referer = o.optString("referer", pageUrl.orEmpty()).takeIf { NavigationPolicy.isWebUrl(it) } ?: pageUrl!!
                 if (BrowserCompat.hostOf(referer) != pageHost) return@mapNotNull null
+                val title = o.optString("title", "").filterNot { it.isISOControl() }.trim().take(MAX_TITLE)
+                if (o.optBoolean("permalink", false)) return@mapNotNull Item(title, referer, emptyList(), permalink = true)
                 val vs = o.optJSONArray("variants") ?: return@mapNotNull null
                 val variants = (0 until minOf(vs.length(), MAX_VARIANTS)).mapNotNull { j ->
                     val v = vs.optJSONObject(j) ?: return@mapNotNull null
@@ -35,7 +38,6 @@ object KvsPage {
                     KvsResolver.Variant(v.optInt("height", 0).takeIf { it in 1..10_000 }, url)
                 }
                 if (variants.isEmpty()) return@mapNotNull null
-                val title = o.optString("title", "").filterNot { it.isISOControl() }.trim().take(MAX_TITLE)
                 Item(title, referer, variants)
             }
         } catch (e: Exception) {
@@ -47,9 +49,11 @@ object KvsPage {
     fun choose(items: List<Item>, maxHeight: Int?, numbered: Boolean = items.size > 1): List<Chosen> {
         val digits = maxOf(2, items.size.toString().length)
         return items.mapIndexedNotNull { i, item ->
-            val pick = KvsResolver.pick(item.variants.sortedByDescending { it.height ?: 0 }, maxHeight) ?: return@mapIndexedNotNull null
+            val pick = if (item.permalink) null
+            else KvsResolver.pick(item.variants.sortedByDescending { it.height ?: 0 }, maxHeight) ?: return@mapIndexedNotNull null
             val base = Categories.safeFileName(item.title.ifBlank { "Video ${i + 1}" }, "Video ${i + 1}")
             val named = if (numbered) String.format(java.util.Locale.US, "%0${digits}d - %s", i + 1, base) else base
+            if (pick == null) return@mapIndexedNotNull Chosen(item.referer, item.referer, Categories.withExtension(named, "mp4"), null, permalink = true)
             Chosen(pick.url, item.referer, Categories.withExtension(named, "mp4"), pick.height)
         }
     }

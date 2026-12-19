@@ -28,6 +28,13 @@ class BatchAndSniffTest {
         assertEquals(listOf(1L), DownloadManager.pickStarts(queued, emptySet(), 1).map { it.id })
     }
 
+    @Test fun serviceStaysForQueuedOrRunningInBrowserJobs() {
+        assertTrue(DownloadManager.keepServiceFor(listOf(job(1, JobKind.WEBVIEW)), held = false))
+        assertFalse(DownloadManager.keepServiceFor(listOf(job(1, JobKind.WEBVIEW)), held = true))
+        assertFalse(DownloadManager.keepServiceFor(listOf(job(1, JobKind.FILE)), held = false))
+        assertFalse(DownloadManager.keepServiceFor(emptyList(), held = false))
+    }
+
     @Test fun onlyUntouchedQueuedVideoSourcesCanChangeQuality() {
         val queued = job(1, JobKind.YTDLP)
         assertTrue(DownloadManager.canChangeQueuedQuality(queued))

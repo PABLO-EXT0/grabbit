@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS segments (
     PRIMARY KEY (job_id, idx)
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS finished_videos (
+    page_key TEXT PRIMARY KEY,
+    finished_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 """
 # Columns added after the first release; databases from before get them on open.
 ADDED_COLUMNS = {
@@ -49,6 +53,7 @@ ADDED_COLUMNS = {
     "title": "TEXT",  # the page's title: a fallback name for a yt-dlp page download
     "speed_profile": "TEXT",  # a profile's name, from a site rule: an extra cap for this job
     "compressed_from": "INTEGER",  # size before a later compression; NULL or 0: never compressed
+    "dedupe": "INTEGER NOT NULL DEFAULT 0",  # added with dedupe: its page is remembered once done
 }
 
 
@@ -74,6 +79,7 @@ class Job:
     title: str | None = None
     speed_profile: str | None = None
     compressed_from: int | None = None
+    dedupe: int = 0
 
 
 @dataclass
@@ -97,6 +103,12 @@ class Database:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.execute("PRAGMA secure_delete=ON")  # a removed job's cookies are overwritten
+        fresh = (
+            self._db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='finished_videos'"
+            ).fetchone()
+            is None
+        )
         self._db.executescript(SCHEMA)
         self._db.create_function("host_of", 1, _host_of, deterministic=True)
         self._db.create_function("category_of", 1, _category_of, deterministic=True)
@@ -105,6 +117,8 @@ class Database:
             for name, definition in ADDED_COLUMNS.items():
                 if name not in have:
                     self._db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
+            if fresh:  # finished_videos is new: remember what earlier jobs already downloaded
+                self._backfill_finished()
 
     @contextmanager
     def transaction(self):
@@ -129,10 +143,11 @@ class Database:
         categorize: bool = False,
         title: str | None = None,
         speed_profile: str | None = None,
+        dedupe: bool = False,
     ) -> int:
         return self._db.execute(
             "INSERT INTO jobs (url, headers, dest, segments, kind, max_height, page_url,"
-            " categorize, title, speed_profile) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " categorize, title, speed_profile, dedupe) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 url,
                 json.dumps(headers),
@@ -144,6 +159,7 @@ class Database:
                 categorize,
                 title,
                 speed_profile,
+                int(dedupe),
             ),
         ).lastrowid
 
@@ -260,8 +276,44 @@ class Database:
     def set_setting(self, key: str, value: str) -> None:
         self._db.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (key, value))
 
+    def _backfill_finished(self) -> None:
+        rows = self._db.execute(
+            "SELECT page_url FROM jobs WHERE status = 'done' AND page_url IS NOT NULL"
+        ).fetchall()
+        for row in rows:
+            if key := page_key(row["page_url"]):
+                self._db.execute(
+                    "INSERT OR IGNORE INTO finished_videos (page_key) VALUES (?)", (key,)
+                )
+
+    def mark_finished(self, page_url: str | None) -> None:
+        """Remember that the video on this page was downloaded (survives removing the job)."""
+        if key := page_key(page_url):
+            self._db.execute("INSERT OR REPLACE INTO finished_videos (page_key) VALUES (?)", (key,))
+
+    def is_finished(self, page_url: str | None) -> bool:
+        key = page_key(page_url)
+        return bool(key) and (
+            self._db.execute("SELECT 1 FROM finished_videos WHERE page_key = ?", (key,)).fetchone()
+            is not None
+        )
+
     def close(self) -> None:
         self._db.close()
+
+
+def page_key(url: str | None) -> str:
+    """A stable key for a video's page: no scheme or fragment. A `video=` parameter is the whole
+    query; without one the full query stays (it may name the video, e.g. ?id=7)."""
+    if not url:
+        return ""
+    parts = urlsplit(url.strip())
+    if not parts.netloc:
+        return ""
+    keep = [p for p in parts.query.split("&") if p.startswith("video=")]
+    path = parts.path.rstrip("/")
+    query = f"?{keep[0]}" if keep else (f"?{parts.query}" if parts.query else "")
+    return f"{(parts.hostname or '').lower()}{path}{query}"
 
 
 def _job(row: sqlite3.Row) -> Job:

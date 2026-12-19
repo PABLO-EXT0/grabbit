@@ -211,8 +211,18 @@ async function sendKvs(tabId, video) {
  * is asked to make the request (a fetch, then a hidden <video> if that shows nothing) and the
  * redirect is read from webRequest. "" if none was seen.
  */
+const previewUrl = (u) => /(^|[-_.\/])(previews?|trailers?|thumbs?|thumbnails?|sprites?)([-_.\/]|$)/i.test(safePath(u));
+function safePath(u) {
+  try {
+    return decodeURIComponent(new URL(u).pathname);
+  } catch {
+    return String(u);
+  }
+}
+
 async function redirectOf(tabId, url, pageUrl) {
   let found = "";
+  if (previewUrl(url)) return "";
   let wake = () => {};
   let tracked = url;
   const good = (target) => {
@@ -223,17 +233,18 @@ async function redirectOf(tabId, url, pageUrl) {
     }
   };
   const take = (target) => {
-    if (found || !good(target)) return false;
+    if (found || !good(target) || previewUrl(target)) return false; // never a preview clip
     found = target;
     wake();
     return true;
   };
   const onRedirect = (d) => {
-    if (d.tabId === tabId && d.url === tracked && !take(d.redirectUrl)) tracked = d.redirectUrl;
+    if (d.tabId === tabId && d.url === tracked && !take(d.redirectUrl) && !previewUrl(d.redirectUrl)) tracked = d.redirectUrl;
   };
   // a hidden <video> loads the storage link itself: it is a media request to another host of the site
   const onRequest = (d) => {
-    if (d.tabId === tabId && d.type === "media") take(d.url);
+    // only the requested video's own chain counts: the page's hover/autoplay previews are ignored
+    if (d.tabId === tabId && d.type === "media" && !previewUrl(d.url)) take(d.url);
   };
   const filter = { urls: ["https://*/*"], tabId };
   chrome.webRequest.onBeforeRedirect.addListener(onRedirect, filter);

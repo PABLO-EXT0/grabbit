@@ -143,6 +143,7 @@ class Manager:
         categorize: bool = False,
         title: str | None = None,
         apply_rules: bool = True,
+        dedupe: bool = False,
     ) -> int:
         """Queue a download into `dest` (a directory or a file name) and return its id.
 
@@ -208,6 +209,7 @@ class Manager:
             categorize,
             title,
             rule.profile if rule else None,
+            dedupe,
         )
         self._queue.emit(job_id)
         return job_id
@@ -303,6 +305,18 @@ class Manager:
     def list(self) -> list[Job]:
         self._queue.recover()
         return self._db.list()
+
+    def already_have(self, page_url: str | None) -> bool:
+        """True if the video on this page was downloaded before or is queued or running now."""
+        from .db import page_key
+
+        key = page_key(page_url)
+        if not key:
+            return False
+        if self._db.is_finished(page_url):
+            return True
+        live = {"queued", "running", "paused"}
+        return any(j.status in live and page_key(j.page_url) == key for j in self._db.list())
 
     def active(self) -> list[int]:
         """Ids of the jobs this manager is downloading right now."""
