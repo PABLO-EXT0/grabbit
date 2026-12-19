@@ -9,10 +9,12 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from .osutil import find_tool, quiet
+from .osutil import find_tool, low_priority, lower_priority, quiet
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +54,46 @@ async def _run(*command: str) -> tuple[int, bytes]:
     return process.returncode, out
 
 
+def encoder_threads(x265: bool) -> list[str]:
+    n = str(thread_count())
+    if x265:
+        return ["-x265-params", f"pools={n}:frame-threads=1", "-threads", n]
+    return ["-threads", n]
+
+
+def thread_count() -> int:
+    """Half the cores (at least one), so a compression leaves the rest of the PC alone."""
+    return max(1, (os.cpu_count() or 2) // 2)
+
+
+async def _run_ffmpeg(
+    command: list[str], on_progress: Callable[[float], None] | None, total: float
+):
+    """Run ffmpeg at low priority, reporting out_time / total through `on_progress`."""
+    process = await asyncio.create_subprocess_exec(
+        *command,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        **(quiet() | low_priority()),
+    )
+    lower_priority(process.pid)
+    try:
+        assert process.stdout is not None
+        async for raw in process.stdout:
+            key, _, value = raw.decode(errors="replace").strip().partition("=")
+            if on_progress and total > 0 and key in ("out_time_us", "out_time_ms"):
+                with contextlib.suppress(ValueError):
+                    on_progress(min(1.0, max(0.0, int(value) / 1e6 / total)))
+        await process.wait()
+    except BaseException:  # cancelled: don't leave ffmpeg running
+        with contextlib.suppress(ProcessLookupError):
+            process.kill()
+        await process.wait()
+        raise
+    return process.returncode
+
+
 async def has_x265(ffmpeg: str) -> bool:
     if ffmpeg not in _encoders:
         try:
@@ -62,14 +104,20 @@ async def has_x265(ffmpeg: str) -> bool:
     return _encoders[ffmpeg]
 
 
-async def _probe(ffprobe: str, src: Path) -> list[dict]:
+async def _probe(ffprobe: str, src: Path) -> tuple[list[dict], float]:
     code, out = await _run(
         ffprobe, "-v", "error", "-of", "json", str(src),
-        "-show_entries", "stream=index,codec_type,codec_name:stream_disposition=attached_pic",
+        "-show_entries",
+        "stream=index,codec_type,codec_name:stream_disposition=attached_pic:format=duration",
     )  # fmt: skip
     if code != 0:
         raise ValueError("unreadable")
-    return json.loads(out).get("streams", [])
+    data = json.loads(out)
+    try:
+        duration = float(data.get("format", {}).get("duration") or 0)
+    except ValueError:
+        duration = 0.0
+    return data.get("streams", []), duration
 
 
 def _size(path: Path) -> int:
@@ -90,8 +138,17 @@ def remove_stale_tmp(src: Path) -> None:
         src.with_name(src.name + TMP_SUFFIX).unlink()
 
 
-async def compress_video(src: Path, preset: str, ffmpeg: str, ffprobe: str | None = None) -> Result:
-    """Compress `src` (maybe a `.part` file) into a sibling temp file; `src` is never touched."""
+async def compress_video(
+    src: Path,
+    preset: str,
+    ffmpeg: str,
+    ffprobe: str | None = None,
+    on_progress: Callable[[float], None] | None = None,
+) -> Result:
+    """Compress `src` (maybe a `.part` file) into a sibling temp file; `src` is never touched.
+
+    ffmpeg runs at low priority on half the cores; `on_progress` gets the fraction done (0..1).
+    """
     if preset not in CRF:
         return Result("skipped", "off")
     suffix = _final_suffix(src)
@@ -107,7 +164,7 @@ async def compress_video(src: Path, preset: str, ffmpeg: str, ffprobe: str | Non
         ffprobe = ffprobe or find_tool("ffprobe")
         if not ffprobe:
             return Result("failed", "ffprobe is not installed", before)
-        streams = await _probe(ffprobe, src)
+        streams, duration = await _probe(ffprobe, src)
         videos = [
             s
             for s in streams
@@ -123,11 +180,12 @@ async def compress_video(src: Path, preset: str, ffmpeg: str, ffprobe: str | Non
         if not mkv and any(s.get("codec_name") not in _TEXT_SUBS for s in subs):
             return Result("skipped", "image subtitles", before)
         x265 = await has_x265(ffmpeg)
-        command = [ffmpeg, "-v", "error", "-y", "-i", str(src)]
+        command = [ffmpeg, "-v", "error", "-nostats", "-progress", "pipe:1", "-y", "-i", str(src)]
         for s in videos + audios + subs:  # cover art and data streams are left out
             command += ["-map", f"0:{s['index']}"]
         command += ["-c:v", "libx265" if x265 else "libx264", "-preset", "medium"]
         command += ["-crf", str((CRF if x265 else CRF_X264)[preset]), "-pix_fmt", "yuv420p"]
+        command += encoder_threads(x265)
         if x265 and not mkv:
             command += ["-tag:v", "hvc1"]
         for n, s in enumerate(audios):
@@ -140,7 +198,7 @@ async def compress_video(src: Path, preset: str, ffmpeg: str, ffprobe: str | Non
         if not mkv:
             command += ["-movflags", "+faststart"]
         command += ["-f", "matroska" if mkv else "mp4", str(tmp)]
-        code, _ = await _run(*command)
+        code = await _run_ffmpeg(command, on_progress, duration)
         after = await asyncio.to_thread(_size, tmp)
         if code != 0 or after == 0:
             return Result("failed", f"ffmpeg exited {code}", before)

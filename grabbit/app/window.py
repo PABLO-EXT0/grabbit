@@ -57,7 +57,7 @@ from . import joblist, power, theme
 from .batch import BatchDialog
 from .commands import CommandPalette
 from .dialogs import AddDialog, QualityDialog, SettingsDialog, chosen_height
-from .pages import HistoryPage, SchedulerPage, SettingsPage
+from .pages import CompressPage, HistoryPage, SchedulerPage, SettingsPage
 from .playlist_dialog import PlaylistDialog, duration_text
 from .service import FINISHED, AppService
 from .widgets import SpeedGraph
@@ -272,8 +272,15 @@ class MainWindow(QMainWindow):
         self.pages = QStackedWidget()
         self.scheduler = SchedulerPage(service)
         self.history = HistoryPage(service)
+        self.compress_page = CompressPage(service)
         self.settings_page = SettingsPage(service)
-        for page in (downloads, self.scheduler, self.history, self.settings_page):
+        for page in (
+            downloads,
+            self.scheduler,
+            self.history,
+            self.compress_page,
+            self.settings_page,
+        ):
             # Ignored: a tall page must not keep the window from being made short.
             page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
             self.pages.addWidget(page)
@@ -420,6 +427,7 @@ class MainWindow(QMainWindow):
             ("queue", "Queue"),
             ("scheduler", "Scheduler"),
             ("history", "History"),
+            ("compress", "Compress"),
             ("settings", "Settings"),
         ):
             button = QPushButton(label)
@@ -816,7 +824,7 @@ class MainWindow(QMainWindow):
         if (item := self.sender()) is not None:
             self.set_profile(item.data())
 
-    PAGES = {"downloads": 0, "queue": 0, "scheduler": 1, "history": 2, "settings": 3}
+    PAGES = {"downloads": 0, "queue": 0, "scheduler": 1, "history": 2, "compress": 3, "settings": 4}
 
     def _navigated(self, button) -> None:
         self.show_page(button.property("page"))
@@ -830,6 +838,8 @@ class MainWindow(QMainWindow):
             self._filtered()
         if key == "history":
             self.history.reload()
+        if key == "compress":
+            self.compress_page.reload()
 
     # --- palette, batch add, drops, clipboard
 
@@ -845,6 +855,7 @@ class MainWindow(QMainWindow):
             ("Open scheduler", partial(self.show_page, "scheduler")),
             ("Open history", partial(self.show_page, "history")),
             ("Search history", self._search_history),
+            ("Open compress", partial(self.show_page, "compress")),
         ]
         for profile in manager.settings.profiles:
             found.append(

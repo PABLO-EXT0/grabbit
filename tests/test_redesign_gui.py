@@ -251,3 +251,48 @@ def test_clipboard_ignores_own_copies_and_reoffers_after_a_minute(qapp, service,
     w._clipboard_changed()
     assert len(notices) == 2
     w.close()
+
+
+async def test_compress_page_lists_and_compresses(qapp, service, tmp_path):
+    import shutil
+
+    import pytest
+
+    from grabbit.app.pages import CompressPage
+
+    from .media import AAC, AUDIO, ffmpeg
+
+    if not shutil.which("ffmpeg"):
+        pytest.skip("needs ffmpeg")
+    service.manager.hold(True)
+    clip = tmp_path / "clip.mp4"
+    ffmpeg(
+        tmp_path,
+        *("-f", "lavfi", "-i", "testsrc2=size=320x240:rate=15:duration=2"),
+        *AUDIO,
+        *("-c:v", "libx264", "-preset", "ultrafast", "-b:v", "3M", "-pix_fmt", "yuv420p"),
+        *AAC,
+        str(clip),
+    )
+    job = service.add_download(DEAD + "clip.mp4")
+    service.manager._db.update(job, status="done", path=str(clip), size=clip.stat().st_size)
+    other = service.add_download(DEAD + "a.zip")
+    service.manager._db.update(other, status="done")
+    page = CompressPage(service)
+    page.reload()
+    assert page.table.rowCount() == 1
+    assert page.table.item(0, 3).text() == "Not compressed"
+    assert page.preset.currentData() == "balanced"
+    page.select_all.click()
+    page.start.click()
+    assert page.table.item(0, 3).text() == "Queued"
+    for _ in range(400):
+        if not service.manager.compressing:
+            break
+        await asyncio.sleep(0.05)
+    await asyncio.sleep(0.1)
+    assert service.manager._db.get(job).compressed_from
+    assert page.table.rowCount() == 0  # hidden once compressed
+    page.hide_done.setChecked(False)
+    assert page.table.item(0, 3).text().startswith("Compressed")
+    page.deleteLater()

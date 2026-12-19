@@ -1,5 +1,6 @@
 """The sidebar pages besides the download list: Scheduler, History and Settings."""
 
+import asyncio
 import os
 from dataclasses import replace
 from functools import partial
@@ -25,14 +26,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from grabbit.core.__main__ import printable, size_text
-from grabbit.core.categories import EXTENSIONS
+from grabbit.core.__main__ import human, printable, size_text
+from grabbit.core.categories import EXTENSIONS, category
 from grabbit.core.ratelimit import SpeedProfile
 from grabbit.core.rules import SiteRule
 from grabbit.core.schedule import ON_FINISH, ScheduleRule
 
 from . import joblist, theme
-from .dialogs import GeneralForm
+from .dialogs import COMPRESS_LABELS, GeneralForm
 from .service import AppService
 
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -328,6 +329,171 @@ class HistoryPage(QWidget):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self.reload()
+
+
+class CompressPage(QWidget):
+    """Compress finished videos later, one at a time, at low priority."""
+
+    def __init__(self, service: AppService, parent=None):
+        super().__init__(parent)
+        self.service = service
+        self.status: dict[int, str] = {}  # live text per job id, from the compress events
+        self.jobs: list = []
+        self._listener: asyncio.Task | None = None
+        page, layout = _page(
+            "Compress",
+            "Shrink finished videos to H.265. Originals are kept unless the result is smaller.",
+        )
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(page)
+        self.hide_done = QCheckBox("Hide already compressed")
+        self.hide_done.setChecked(True)
+        self.select_all = QPushButton("Select all")
+        self.select_none = QPushButton("Select none")
+        self.preset = QComboBox()
+        self.preset.setAccessibleName("Compression preset")
+        for value, label in COMPRESS_LABELS.items():
+            if value != "off":
+                self.preset.addItem(label, value)
+        default = service.manager.settings.compress
+        self.preset.setCurrentIndex(
+            max(0, self.preset.findData(default if default != "off" else "balanced"))
+        )
+        self.start = QPushButton("Compress selected")
+        self.start.setDefault(True)
+        self.stop = QPushButton("Stop")
+        for button in (self.select_all, self.select_none, self.start, self.stop):
+            button.setAutoDefault(False)
+        row = QHBoxLayout()
+        row.addWidget(self.hide_done)
+        row.addWidget(self.select_all)
+        row.addWidget(self.select_none)
+        row.addStretch()
+        row.addWidget(self.preset)
+        row.addWidget(self.start)
+        row.addWidget(self.stop)
+        layout.addLayout(row)
+        self.table = _table(("", "Name", "Size", "Status"))
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setColumnWidth(0, 32)
+        self.table.setColumnWidth(1, 360)
+        self.table.setColumnWidth(2, 100)
+        layout.addWidget(self.table, 1)
+        note = QLabel("Runs at low priority so you can keep using your PC.")
+        note.setObjectName("meta")
+        layout.addWidget(note)
+        self.hide_done.toggled.connect(self.reload)
+        self.select_all.clicked.connect(partial(self._check_all, True))
+        self.select_none.clicked.connect(partial(self._check_all, False))
+        self.start.clicked.connect(self.compress_selected)
+        self.stop.clicked.connect(self.stop_all)
+
+    def _candidates(self) -> list:
+        found = []
+        for job in (j for j in self.service.manager.list() if j.status == "done"):
+            if not job.path or category(job.path.name) != "Video" or not job.path.is_file():
+                continue
+            if self.hide_done.isChecked() and job.compressed_from and job.id not in self.status:
+                continue
+            found.append(job)
+        return found
+
+    def _status_text(self, job) -> str:
+        if job.id in self.status:
+            return self.status[job.id]
+        if job.compressed_from:
+            now = job.path.stat().st_size if job.path and job.path.is_file() else job.size
+            return f"Compressed {human(job.compressed_from)} -> {human(now)}"
+        return "Not compressed"
+
+    def reload(self, *_) -> None:
+        checked = set(self.checked_ids())
+        self.jobs = self._candidates()
+        self.table.setRowCount(len(self.jobs))
+        for row, job in enumerate(self.jobs):
+            box = QTableWidgetItem()
+            box.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+            box.setCheckState(
+                Qt.CheckState.Checked if job.id in checked else Qt.CheckState.Unchecked
+            )
+            self.table.setItem(row, 0, box)
+            size = job.path.stat().st_size if job.path and job.path.is_file() else job.size
+            for column, text in (
+                (1, joblist.name(job)),
+                (2, human(size)),
+                (3, self._status_text(job)),
+            ):
+                self.table.setItem(row, column, QTableWidgetItem(printable(text)))
+
+    def checked_ids(self) -> list[int]:
+        return [
+            self.jobs[row].id
+            for row in range(min(self.table.rowCount(), len(self.jobs)))
+            if (item := self.table.item(row, 0)) and item.checkState() == Qt.CheckState.Checked
+        ]
+
+    def _check_all(self, on: bool) -> None:
+        state = Qt.CheckState.Checked if on else Qt.CheckState.Unchecked
+        for row in range(self.table.rowCount()):
+            self.table.item(row, 0).setCheckState(state)
+
+    def compress_selected(self) -> None:
+        ids = self.checked_ids()
+        if not ids:
+            return
+        queue = self.service.manager.subscribe_compress()
+        accepted = self.service.manager.compress_later(ids, self.preset.currentData())
+        if not accepted:
+            self.service.manager.unsubscribe_compress(queue)
+            return
+        for job_id in accepted:
+            self.status[job_id] = "Queued"
+        self.reload()
+        if self._listener is None or self._listener.done():
+            self._listener = asyncio.ensure_future(self._listen(queue))
+        else:
+            self.service.manager.unsubscribe_compress(queue)
+
+    def stop_all(self) -> None:
+        asyncio.ensure_future(self.service.manager.cancel_compress())
+
+    async def _listen(self, queue) -> None:
+        manager = self.service.manager
+        try:
+            while True:
+                self.apply(await queue.get())
+                if queue.empty() and not manager.compressing:
+                    break
+        finally:
+            manager.unsubscribe_compress(queue)
+
+    def apply(self, event) -> None:
+        text = {
+            "queued": "Queued",
+            "compressing": f"Compressing {event.pct}%",
+            "compressed": f"Compressed {human(event.before)} -> {human(event.after)}",
+            "skipped": f"Skipped: {event.reason}",
+            "failed": f"Failed: {event.reason}",
+            "cancelled": "Stopped",
+        }[event.state]
+        if event.state in ("compressed", "cancelled"):
+            self.status.pop(event.job_id, None)  # the table now reads it from the database
+            self.reload()
+            return
+        self.status[event.job_id] = text
+        for row, job in enumerate(self.jobs):
+            if job.id == event.job_id and (item := self.table.item(row, 3)):
+                item.setText(printable(self.status.get(job.id, "Not compressed")))
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.reload()
+
+    def closeEvent(self, event) -> None:
+        if self._listener:
+            self._listener.cancel()
+        super().closeEvent(event)
 
 
 class _ProfileEditor(_Editor):

@@ -1,0 +1,169 @@
+"""Compress finished downloads later, one at a time (the Compress tab's engine)."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from collections import deque
+from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import dataclass
+from pathlib import Path
+
+from .compress import compress_video, remove_stale_tmp
+from .db import Database
+from .osutil import find_tool, replace
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class CompressEvent:
+    job_id: int
+    state: str  # queued, compressing, compressed, skipped, failed or cancelled
+    pct: int = 0  # while compressing
+    before: int = 0
+    after: int = 0
+    reason: str = ""
+
+
+class CompressQueue:
+    """Event-loop thread only. `lock` takes a job's lock (None when someone else holds it)."""
+
+    def __init__(self, db: Database, lock: Callable[[int], object | None]):
+        self.db = db
+        self._lock = lock
+        self.subscribers: set[asyncio.Queue[CompressEvent]] = set()
+        self._pending: deque[tuple[int, str]] = deque()
+        self._worker: asyncio.Task | None = None
+        self._current: int | None = None
+
+    def subscribe(self, maxsize: int = 1000) -> asyncio.Queue[CompressEvent]:
+        queue: asyncio.Queue[CompressEvent] = asyncio.Queue(maxsize)
+        self.subscribers.add(queue)
+        return queue
+
+    def unsubscribe(self, queue: asyncio.Queue) -> None:
+        self.subscribers.discard(queue)
+
+    def _emit(self, job_id: int, state: str, **fields) -> None:
+        event = CompressEvent(job_id, state, **fields)
+        for queue in self.subscribers:
+            with suppress(asyncio.QueueFull):
+                queue.put_nowait(event)
+
+    @property
+    def busy(self) -> bool:
+        return self._current is not None or bool(self._pending)
+
+    def enqueue(self, job_ids: list[int], preset: str) -> list[int]:
+        """Queue finished jobs whose file exists; returns the ids that were accepted."""
+        accepted = []
+        waiting = {job_id for job_id, _ in self._pending} | {self._current}
+        for job_id in job_ids:
+            try:
+                job = self.db.get(job_id)
+            except KeyError:
+                continue
+            if job.status != "done" or not job.path or not job.path.is_file():
+                continue
+            if job_id in waiting:
+                continue
+            self._pending.append((job_id, preset))
+            accepted.append(job_id)
+            self._emit(job_id, "queued")
+        if accepted and (self._worker is None or self._worker.done()):
+            self._worker = asyncio.get_running_loop().create_task(self._work())
+        return accepted
+
+    async def cancel(self) -> None:
+        """Stop the running compression (the original stays) and forget the waiting ones."""
+        for job_id, _ in self._pending:
+            self._emit(job_id, "cancelled")
+        self._pending.clear()
+        await self._stop_worker()
+
+    async def close(self) -> None:
+        self._pending.clear()
+        await self._stop_worker()
+
+    async def _stop_worker(self) -> None:
+        worker, self._worker = self._worker, None
+        if worker and not worker.done():
+            worker.cancel()
+            await asyncio.wait([worker])
+
+    async def _work(self) -> None:
+        while self._pending:
+            job_id, preset = self._pending.popleft()
+            self._current = job_id
+            try:
+                await self._one(job_id, preset)
+            except asyncio.CancelledError:
+                self._emit(job_id, "cancelled")
+                raise
+            except Exception as error:
+                log.warning("compress job %s: %r", job_id, error, exc_info=True)
+                self._emit(job_id, "failed", reason=repr(error))
+            finally:
+                self._current = None
+
+    async def _one(self, job_id: int, preset: str) -> None:
+        lock = self._lock(job_id)
+        if lock is None:
+            self._emit(job_id, "skipped", reason="in use")
+            return
+        try:
+            job = self.db.get(job_id)
+            if job.status != "done" or not job.path or not job.path.is_file():
+                self._emit(job_id, "skipped", reason="file is gone")
+                return
+            ffmpeg = find_tool(os.environ.get("GRABBIT_FFMPEG", "ffmpeg"))
+            if not ffmpeg:
+                self._emit(job_id, "failed", reason="ffmpeg is not installed")
+                return
+            self._emit(job_id, "compressing", pct=0)
+            last = -1
+
+            def progress(fraction: float) -> None:
+                nonlocal last
+                pct = int(fraction * 100)
+                if pct != last:
+                    last = pct
+                    self._emit(job_id, "compressing", pct=pct)
+
+            try:
+                result = await compress_video(job.path, preset, ffmpeg, on_progress=progress)
+            except asyncio.CancelledError:
+                remove_stale_tmp(job.path)
+                raise
+            if result.status != "compressed" or result.output is None:
+                self._emit(
+                    job_id,
+                    result.status,
+                    reason=result.reason,
+                    before=result.before,
+                    after=result.after,
+                )
+                return
+            after = self._swap(job_id, result.output, result.before)
+            if after is None:
+                with suppress(OSError):
+                    result.output.unlink()
+                self._emit(job_id, "skipped", reason="file changed")
+            else:
+                self._emit(job_id, "compressed", before=result.before, after=after)
+        finally:
+            lock.close()  # type: ignore[attr-defined]
+
+    def _swap(self, job_id: int, tmp: Path, before: int) -> int | None:
+        with self.db.transaction():
+            job = self.db.get(job_id)
+            if job.status != "done" or not job.path or not job.path.is_file():
+                return None
+            replace(tmp, job.path)  # the original is untouched until this very step
+            after = job.path.stat().st_size
+            fields = {"size": after, "downloaded": after} if job.kind == "file" else {}
+            self.db.update(job_id, compressed_from=before, **fields)
+        return after

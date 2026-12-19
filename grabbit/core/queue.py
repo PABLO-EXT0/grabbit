@@ -444,7 +444,7 @@ class JobQueue:
     async def _compress(self, job_id: int) -> None:
         """Shrink the finished file before it is renamed; never fails the download."""
         preset = self.settings.compress
-        if preset == "off":
+        if preset == "off" or not self.settings.compress_after_download:
             return
         try:
             job = self.db.get(job_id)
