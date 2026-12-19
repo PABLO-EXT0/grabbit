@@ -229,3 +229,37 @@ test("runBatch sends the storage link from the resolver, or the fallback", async
   assert.deepEqual(sent, [STORE, GET + "1"]);
   assert.equal(out.sent, 2);
 });
+
+test("sendAll sends every video without waiting for downloads and counts skips", async () => {
+  const sent = [];
+  const out = await K.sendAll(links(5), {
+    resolve: async (l) => ({ url: `https://m.test/${l.id}`, pageUrl: l.url }),
+    send: async (item) => (sent.push(item.url), item.url.endsWith("/2") ? { ok: true, skipped: "already downloaded" } : { ok: true, id: sent.length }),
+    sleep: async () => assert.fail("no waiting for a current app"),
+  });
+  assert.equal(sent.length, 5);
+  assert.deepEqual({ sent: out.sent, skipped: out.skipped, failed: out.failed }, { sent: 4, skipped: 1, failed: 0 });
+});
+
+test("sendAll retries once, counts failures and stops on request", async () => {
+  let calls = 0;
+  const out = await K.sendAll(links(4), {
+    resolve: async (l) => (l.id === "1" ? null : { url: `https://m.test/${l.id}` }),
+    send: async () => ({ ok: true, id: ++calls }),
+    sleep: async () => {},
+    stopped: () => calls >= 2,
+  });
+  assert.deepEqual({ sent: out.sent, failed: out.failed, stopped: out.stopped }, { sent: 2, failed: 1, stopped: true });
+});
+
+test("sendAll gives an old app a gap after each video", async () => {
+  const gaps = [];
+  const out = await K.sendAll(links(2), {
+    resolve: async (l) => ({ url: `https://m.test/${l.id}` }),
+    send: async () => ({ ok: true }),
+    sleep: async (ms) => void gaps.push(ms),
+    gapMs: 7,
+  });
+  assert.equal(out.legacy, true);
+  assert.deepEqual(gaps, [7, 7]);
+});

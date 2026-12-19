@@ -191,20 +191,25 @@
     let direct = 0; // videos sent with the front-door link because no redirect was seen
     async function download(links) {
       direct = 0;
-      const result = await K.runBatch(links, {
+      const result = await K.sendAll(links, {
         resolve: resolveFresh,
         send: (item) => ask({ type: "kvsAdd", item }),
-        status: (id) => ask({ type: "kvsStatus", id }),
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
         stopped: () => stopping,
         progress: ({ index, total, title, state }) =>
-          say(`${state === "resolving" ? "Getting" : state === "retrying" ? "Retrying" : "Downloading"} ${index}/${total}${title ? ` — ${title}` : ""}`),
+          say(`${state === "retrying" ? "Retrying" : "Sending"} ${index}/${total}${title ? ` — ${title}` : ""}`),
       });
-      if (!result.sent && !result.stopped) throw new Error(result.error || "No videos could be read from this list.");
+      const handled = result.sent + result.skipped;
+      if (!handled && !result.stopped) throw new Error(result.error || "No videos could be read from this list.");
+      const skipped = result.skipped ? `, skipped ${result.skipped} already downloaded` : "";
+      const bad = result.failed ? ` ${result.failed} could not be sent${result.error ? `: ${result.error}` : ""}.` : "";
       say(
-        `${result.stopped ? "Stopped. " : ""}Sent ${result.sent} of ${links.length} to Grabbit.` +
-          (result.failed + result.skipped ? ` ${result.failed + result.skipped} skipped${result.error ? `: ${result.error}` : ""}.` : "") +
-          (direct ? ` ${direct} sent without a storage link (no redirect seen).` : ""),
+        result.stopped
+          ? `Stopped. Sent ${result.sent}${skipped} of ${links.length}.${bad}`
+          : result.failed || result.skipped
+            ? `Sent ${result.sent}${skipped}.${bad} You can close this tab.`
+            : `All ${result.sent} sent to Grabbit - you can close this tab.` +
+              (direct ? ` ${direct} sent without a storage link (no redirect seen).` : ""),
       );
     }
     let stopping = false;

@@ -671,7 +671,51 @@
     return out;
   }
 
+  /**
+   * Send every video to the app right away, one resolve after another and without waiting for the
+   * downloads (so the tab can be closed once this returns). The app queues them and answers
+   * {ok, skipped} for a video it already has. An app that answers without a job id is an old one:
+   * it gets a fixed gap after each video, as it can only take them one at a time.
+   *   resolve(link) -> item | null, send(item) -> {ok, id?, skipped?, error?}, sleep(ms),
+   *   stopped() -> bool, progress({index, total, title, state}).
+   */
+  async function sendAll(links, o) {
+    const gapMs = o.gapMs ?? 5000;
+    const out = { sent: 0, skipped: 0, failed: 0, stopped: false, legacy: false, error: "" };
+    for (const [i, link] of links.entries()) {
+      if (o.stopped?.()) {
+        out.stopped = true;
+        break;
+      }
+      let done = false;
+      for (let attempt = 0; attempt < 2 && !done; attempt++) {
+        o.progress?.({ index: i + 1, total: links.length, title: link.title ?? "", state: attempt ? "retrying" : "resolving" });
+        let item = null;
+        try {
+          item = await o.resolve(link);
+        } catch (error) {
+          out.error ||= error?.message ?? "";
+        }
+        if (!item) continue;
+        const reply = await o.send(item);
+        if (!reply?.ok) {
+          out.error ||= reply?.error ?? "";
+          continue;
+        }
+        done = true;
+        if (reply.skipped) out.skipped++;
+        else {
+          out.sent++;
+          if (reply.id == null) (out.legacy = true, await o.sleep(gapMs));
+        }
+      }
+      if (!done) out.failed++;
+    }
+    return out;
+  }
+
   globalThis.GrabbitKVS = {
+    sendAll,
     runBatch,
     parseFlashvars,
     decodeUrl,

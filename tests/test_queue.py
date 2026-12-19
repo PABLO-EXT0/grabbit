@@ -332,3 +332,28 @@ def drain_events(events):
     while not events.empty():
         found.append(events.get_nowait())
     return found
+
+
+def test_finished_log_keys_and_migration(tmp_path):
+    import sqlite3
+
+    from grabbit.core.db import Database, page_key
+
+    assert page_key("https://Site.test/videos/x/#t") == page_key("http://site.test/videos/x")
+    assert page_key("https://s.test/?video=abc&utm=1") == "s.test?video=abc"
+    old = tmp_path / "old.db"
+    con = sqlite3.connect(old)
+    con.execute(
+        "CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL,"
+        " headers TEXT NOT NULL DEFAULT '{}', dest TEXT NOT NULL, segments INTEGER NOT NULL,"
+        " status TEXT NOT NULL DEFAULT 'queued', path TEXT, size INTEGER,"
+        " downloaded INTEGER NOT NULL DEFAULT 0, etag TEXT, last_modified TEXT, error TEXT,"
+        " created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+    )
+    con.commit()
+    con.close()
+    db = Database(old)
+    assert not db.is_finished("https://s.test/videos/x/")
+    db.mark_finished("https://s.test/videos/x/")
+    db.close()
+    assert Database(old).is_finished("https://s.test/videos/x")

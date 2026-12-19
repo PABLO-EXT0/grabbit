@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS segments (
     PRIMARY KEY (job_id, idx)
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS finished_videos (
+    page_key TEXT PRIMARY KEY,
+    finished_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 """
 # Columns added after the first release; databases from before get them on open.
 ADDED_COLUMNS = {
@@ -260,8 +264,33 @@ class Database:
     def set_setting(self, key: str, value: str) -> None:
         self._db.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (key, value))
 
+    def mark_finished(self, page_url: str | None) -> None:
+        """Remember that the video on this page was downloaded (survives removing the job)."""
+        if key := page_key(page_url):
+            self._db.execute("INSERT OR REPLACE INTO finished_videos (page_key) VALUES (?)", (key,))
+
+    def is_finished(self, page_url: str | None) -> bool:
+        key = page_key(page_url)
+        return bool(key) and (
+            self._db.execute("SELECT 1 FROM finished_videos WHERE page_key = ?", (key,)).fetchone()
+            is not None
+        )
+
     def close(self) -> None:
         self._db.close()
+
+
+def page_key(url: str | None) -> str:
+    """A stable key for a video's page: no scheme, fragment or tracking; only ?video= is kept."""
+    if not url:
+        return ""
+    parts = urlsplit(url.strip())
+    if not parts.netloc:
+        return ""
+    keep = [p for p in parts.query.split("&") if p.startswith("video=")]
+    path = parts.path.rstrip("/")
+    query = f"?{keep[0]}" if keep else ""
+    return f"{(parts.hostname or '').lower()}{path}{query}"
 
 
 def _job(row: sqlite3.Row) -> Job:

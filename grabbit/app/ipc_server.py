@@ -110,6 +110,10 @@ def _answer(service: AppService, show, playlist, line: bytes) -> dict:
         message = json.loads(line)
         kind = message.get("type") if isinstance(message, dict) else None
         if kind == "add":
+            if message.get("dedupe") is True and service.manager.already_have(
+                _text(message, "page_url")
+            ):
+                return {"ok": True, "skipped": "already downloaded"}
             return {"ok": True, "id": _add(service, message)}
         if kind == "status":  # how a job is doing, so the extension can add the next video after it
             return _status(service, message)

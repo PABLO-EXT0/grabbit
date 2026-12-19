@@ -344,3 +344,22 @@ async def test_status_of_a_removed_job_is_gone(server):
 @pytest.mark.parametrize("bad", [None, "1", True, 1.5])
 async def test_status_needs_a_job_number(server, bad):
     assert (await send({"type": "status", "id": bad}))["ok"] is False
+
+
+def kvs_add(slug, **fields):
+    page = f"https://site.test/videos/{slug}/"
+    return add(url=f"http://127.0.0.1:1/{slug}.mp4", page_url=page, dedupe=True, **fields)
+
+
+async def test_a_video_already_queued_is_skipped(server, service):
+    assert (await send(kvs_add("a")))["id"] == 1
+    reply = await send(kvs_add("a", page_url="http://SITE.test/videos/a"))
+    assert reply == {"ok": True, "skipped": "already downloaded"}
+    assert len(service.manager.list()) == 1
+    assert (await send(kvs_add("b")))["id"] == 2
+
+
+async def test_a_finished_video_is_skipped_even_after_its_job_is_removed(server, service):
+    service.manager._db.mark_finished("https://site.test/videos/a/")
+    assert await send(kvs_add("a")) == {"ok": True, "skipped": "already downloaded"}
+    assert (await send(add(page_url="https://site.test/videos/a/")))["ok"]  # no dedupe flag: added
