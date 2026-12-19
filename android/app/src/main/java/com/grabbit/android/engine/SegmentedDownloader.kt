@@ -3,6 +3,7 @@ package com.grabbit.android.engine
 import android.content.Context
 import com.grabbit.android.core.BrowserSession
 import com.grabbit.android.core.Categories
+import com.grabbit.android.core.KvsResolver
 import com.grabbit.android.core.StorageHelper
 import com.grabbit.android.data.db.JobDao
 import com.grabbit.android.data.model.DownloadJob
@@ -185,6 +186,10 @@ object SegmentedDownloader {
                 val reason = "HTTP ${response.code} ${response.message}".trim()
                 // Overload answers are worth another try; a refusal is not.
                 if (response.code == 429 || response.code >= 500) throw IOException(reason)
+                // Signed media links (pimpbunny style) run out; the video page is the Referer. Only a new tap signs a new one.
+                if ((response.code == 403 || response.code == 410) && headers.keys.any { it.equals("Referer", true) }) {
+                    error(KvsResolver.LINK_EXPIRED)
+                }
                 error(reason)
             }
             if (ranged) {

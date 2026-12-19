@@ -34,9 +34,43 @@ object SniffFilter {
         return if ('.' in seg) seg.substringAfterLast('.') else ""
     }
 
-    /** An http(s) request that looks like media: a known extension on the last path segment, or KVS /get_file/. */
+    /** An http(s) request that looks like media: a known extension on the last path segment, or KVS /get_file/ or /get_video/. */
     fun isMediaUrl(url: String): Boolean {
         if (!NavigationPolicy.isWebUrl(url)) return false
-        return extOf(url) in VideoBridge.MEDIA_EXTENSIONS || "/get_file/" in pathOf(url).let { "/$it" }
+        val path = "/" + pathOf(url)
+        return extOf(url) in VideoBridge.MEDIA_EXTENSIONS || "/get_file/" in path || "/get_video/" in path
+    }
+
+    private val AD_HOST = Regex(
+        """(^|\.)(vesexihutunujo\.com|magsrv\.com|pemsrv\.com|tsyndicate\.com|happyleafmotion\.com|medfoodsafety\.com|doubleclick\.net|exoclick\.com|juicyads\.com|trafficjunky\.net|popads\.net|adsterra\.com)$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val SECOND_LEVEL = setOf("co", "com", "org", "net", "gov", "edu", "ac")
+
+    private fun hostOf(url: String?): String =
+        url?.substringAfter("://", "")?.substringBefore('/')?.substringBefore('?')?.substringBefore('#')
+            ?.substringAfterLast('@')?.substringBefore(':')?.lowercase().orEmpty()
+
+    fun isAdHost(url: String?): Boolean = AD_HOST.containsMatchIn(hostOf(url))
+
+    /** Roughly the registrable domain: the last two host labels (three under co.uk and the like). */
+    fun siteOf(url: String?): String {
+        val labels = hostOf(url).split('.').filter { it.isNotEmpty() }
+        val three = labels.size > 2 && labels.last().length == 2 && labels[labels.size - 2] in SECOND_LEVEL
+        return labels.takeLast(if (three) 3 else 2).joinToString(".")
+    }
+
+    /**
+     * The page's own video: ad-network media is dropped; with a [pageUrl], a same-site /get_video/, /get_file/ or
+     * .mp4 file wins over anything from another site. With no such file nothing else is dropped.
+     */
+    fun mainCandidates(urls: List<String>, pageUrl: String?): List<String> {
+        val clean = urls.filterNot { isAdHost(it) }
+        if (pageUrl.isNullOrBlank()) return clean
+        val site = siteOf(pageUrl)
+        val same = clean.filter {
+            siteOf(it) == site && ("/get_video/" in "/" + pathOf(it) || "/get_file/" in "/" + pathOf(it) || extOf(it) == "mp4")
+        }
+        return same.ifEmpty { clean }
     }
 }

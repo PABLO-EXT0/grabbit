@@ -95,3 +95,48 @@ test("markers named, path shapes", () => {
   assert.equal(page.pathShaped("https://s.test/playlists/1/x/?video=a"), true);
   assert.equal(page.pathShaped("https://s.test/blog/"), false);
 });
+
+// ---- OpenPlayer (Astro) pages -----------------------------------------------------------------------
+import { readFileSync } from "node:fs";
+const fx = (name) => readFileSync(new URL(`./fixtures/kvs/${name}`, import.meta.url), "utf8");
+const PB = "https://pb.example.com/de/playlists/21297/example-list/";
+
+test("single OpenPlayer page: the tap uses the island's sources, not the ad", () => {
+  const html = fx("openplayer_video.html");
+  const doc = { title: "T", getElementsByTagName: () => [], documentElement: { outerHTML: html } };
+  const p = page.singlePayload({ location: { href: `${PB}?video=clip-1` } }, doc);
+  assert.deepEqual(p.items[0].variants.map((v) => v.height), [1080, 720, 480, 360]);
+  assert.equal(p.items[0].via, "openplayer");
+  assert.ok(p.items[0].variants.every((v) => !/vesexihutunujo/.test(v.url)));
+  assert.equal(page.openPlayerNote(html, PB).text, "openplayer sources found: 4 (1080,720,480,360)");
+});
+
+test("OpenPlayer playlist: crawl follows Go to page N forward, reads each ?video= page", async () => {
+  const first = fx("openplayer_playlist.html");
+  const video = fx("openplayer_video.html");
+  const seen = [];
+  const out = await page.crawlListing({
+    html: first,
+    pageUrl: `${PB}?video=clip-1`,
+    fetchText: async (u) => {
+      seen.push(u);
+      if (u.includes("page=")) return `<a href="${PB}?video=extra-${/page=(\d)/.exec(u)[1]}" title="Extra">e</a><a href="${PB}?video=extra-b" title="Extra b">e</a>`;
+      return video;
+    },
+    sleep: async () => {},
+    progress: () => {},
+    limits: { videos: 200, pages: 10, pauseMs: 0 },
+  });
+  const pages = seen.filter((u) => u.includes("page="));
+  assert.deepEqual(pages, [`${PB}?page=2&per_page=12`, `${PB}?page=3&per_page=12`]);
+  assert.equal(out.items.length, 12 + 3); // 12 on the page, 2 + 1 distinct from pages 2 and 3
+  assert.equal(out.items[0].title, "Example Clip 1");
+  assert.equal(out.items[0].variants[0].height, 1080);
+  assert.equal(page.listingEarned(first, `${PB}?video=clip-1`, []).ok, true);
+});
+
+test("mediaFromHtml: the page's own /get_video/ file beats an ad host's mp4", () => {
+  const html = `<video src="https://ads.vesexihutunujo.com/a_1080p.mp4"></video><script>var u="https://pb.example.com/get_video/1/a/b/c/c_720p.mp4/?t=1"</script>`;
+  const item = page.mediaFromHtml(html, `${PB}?video=x`, "T");
+  assert.deepEqual(item.variants.map((v) => v.height), [720]);
+});

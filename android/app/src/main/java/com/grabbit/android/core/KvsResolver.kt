@@ -3,6 +3,8 @@ package com.grabbit.android.core
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
 import org.jsoup.Jsoup
 import java.math.BigInteger
 import java.util.Locale
@@ -17,6 +19,7 @@ object KvsResolver {
         "and use the Download button there."
     const val PLAYLIST_CHALLENGE = "This site checks your browser first. Open this page in GrabBit's Browser tab " +
         "and tap \u201cDownload all videos\u201d."
+    const val LINK_EXPIRED = "Link expired \u2014 open the video in the Browser tab and tap Download again."
     const val USER_AGENT = FacebookResolver.USER_AGENT
     const val DEFAULT_LIMIT = 200
     const val MAX_PAGES = 100
@@ -160,6 +163,101 @@ object KvsResolver {
         }
     }
 
+    // ---- Astro "OpenPlayer" pages (pimpbunny) -----------------------------------------------------------
+
+    private val PLAYER_COMPONENT = Regex("OpenPlayer|VideoPlayer", RegexOption.IGNORE_CASE)
+
+    /** Astro's serialized props: [0, v] is a value (objects hold tuples), [1, [...]] an array. */
+    private fun astroValue(v: Any?): Any? = when {
+        v == null || v === JSONObject.NULL -> null
+        v is JSONArray -> {
+            val t = v.opt(0)
+            if (v.length() == 2 && t is Int) {
+                val x = v.opt(1)
+                when {
+                    t == 1 && x is JSONArray -> List(x.length()) { astroValue(x.opt(it)) }
+                    t == 0 && x is JSONObject -> astroValue(x)
+                    x === JSONObject.NULL -> null
+                    else -> x
+                }
+            } else List(v.length()) { astroValue(v.opt(it)) }
+        }
+        v is JSONObject -> v.keys().asSequence().associateWith { astroValue(v.opt(it)) }
+        else -> v
+    }
+
+    /** The decoded props of every OpenPlayer/VideoPlayer astro-island (Jsoup has already unescaped the attribute). */
+    fun openPlayerProps(html: String): List<Map<*, *>> {
+        if (!html.contains("astro-island", ignoreCase = true)) return emptyList()
+        return Jsoup.parse(html).select("astro-island[props]").mapNotNull { el ->
+            if (!PLAYER_COMPONENT.containsMatchIn(el.attr("component-url") + " " + el.attr("opts"))) return@mapNotNull null
+            runCatching { astroValue(JSONObject(el.attr("props"))) as? Map<*, *> }.getOrNull()
+        }
+    }
+
+    private fun mediaUrl(raw: Any?, baseUrl: String?): String? {
+        val text = (raw as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val abs = (baseUrl?.toHttpUrlOrNull()?.resolve(text)?.toString()) ?: text.takeIf { it.startsWith("http", true) } ?: return null
+        return abs.takeIf { it.toHttpUrlOrNull() != null && !SniffFilter.isAdHost(it) }
+    }
+
+    private fun heightOf(label: String, url: String): Int? =
+        HEIGHT.find(label)?.groupValues?.get(1)?.toIntOrNull()
+            ?: URL_HEIGHT.find(url.substringBefore('?'))?.groupValues?.get(1)?.toIntOrNull()
+
+    private fun sameSiteFirst(list: List<Variant>, baseUrl: String?): List<Variant> {
+        if (baseUrl == null) return list
+        val same = list.filter { SniffFilter.siteOf(it.url) == SniffFilter.siteOf(baseUrl) }
+        return same.ifEmpty { list }
+    }
+
+    /** The qualities of an OpenPlayer page: props.sources, else props.initialSource. Never the ad (vast) link. Best first. */
+    fun openPlayerSources(html: String, baseUrl: String? = null): List<Variant> {
+        val found = LinkedHashMap<String, Int?>()
+        for (props in openPlayerProps(html)) {
+            fun add(src: Any?, label: Any?) {
+                val url = mediaUrl(src, baseUrl) ?: return
+                found.putIfAbsent(url, heightOf(label?.toString().orEmpty(), url))
+            }
+            fun addEntry(e: Any?) {
+                when (e) {
+                    is String -> add(e, "")
+                    is Map<*, *> -> add(e["src"] ?: e["url"], e["name"] ?: e["label"] ?: e["quality"])
+                }
+            }
+            (props["sources"] as? List<*>)?.forEach { addEntry(it) }
+            if (found.isEmpty()) addEntry(props["initialSource"])
+        }
+        return sameSiteFirst(found.map { Variant(it.value, it.key) }, baseUrl).sortedByDescending { it.height ?: 0 }
+    }
+
+    /** The title an OpenPlayer island carries, if any. */
+    fun openPlayerTitle(html: String): String? =
+        openPlayerProps(html).firstNotNullOfOrNull { p -> listOf("title", "videoTitle", "name").firstNotNullOfOrNull { (p[it] as? String)?.trim()?.takeIf(String::isNotEmpty) } }
+
+    /** The page's live `<video id=videoplayer>` / `<source>` files from the page's own site. */
+    fun videoTagSources(html: String, baseUrl: String?): List<Variant> {
+        val doc = Jsoup.parse(html, baseUrl.orEmpty())
+        val tags = doc.select("video[src], video source[src], source[src]").sortedByDescending { it.id() == "videoplayer" }
+        val found = LinkedHashMap<String, Int?>()
+        for (el in tags) {
+            val url = (if (baseUrl != null) el.absUrl("src") else el.attr("src")).takeIf { it.isNotBlank() } ?: continue
+            if (url.toHttpUrlOrNull() == null || SniffFilter.isAdHost(url)) continue
+            if (baseUrl != null && SniffFilter.siteOf(url) != SniffFilter.siteOf(baseUrl)) continue
+            if (!SniffFilter.isMediaUrl(url)) continue
+            found.putIfAbsent(url, heightOf(el.attr("title").ifBlank { el.attr("label") }, url))
+        }
+        return found.map { Variant(it.value, it.key) }.sortedByDescending { it.height ?: 0 }
+    }
+
+    /** What a video page offers: flashvars first, then OpenPlayer props, then the `<video>` tag. */
+    fun pageVariants(html: String, baseUrl: String?): List<Variant> {
+        val flash = parseFlashvars(html)
+        if (flash.isNotEmpty()) variants(flash, baseUrl).takeIf { it.isNotEmpty() }?.let { return it }
+        openPlayerSources(html, baseUrl).takeIf { it.isNotEmpty() }?.let { return it }
+        return videoTagSources(html, baseUrl)
+    }
+
     /** Every quality the player offers, best first. Links are made absolute against [baseUrl]. */
     fun variants(flashvars: Map<String, String>, baseUrl: String? = null): List<Variant> {
         val license = flashvars["license_code"].orEmpty()
@@ -189,6 +287,10 @@ object KvsResolver {
     }
 
     // ---- listings ---------------------------------------------------------------------------------------
+
+    /** /playlists/<id>/<slug> without the optional /xx locale, lower case; null for other paths. */
+    private fun playlistKey(encodedPath: String): String? =
+        PLAYLIST_PATH.find(encodedPath)?.groupValues?.get(1)?.lowercase(Locale.ROOT)?.replace(Regex("^/[a-z]{2}(?=/playlists/)"), "")
 
     /** The `video=<slug>` of a /playlists/<id>/<slug>/ address, else null. */
     fun playlistVideo(url: String): String? {
@@ -220,7 +322,7 @@ object KvsResolver {
     fun videoLinks(html: String, baseUrl: String): List<Entry> {
         val base = baseUrl.toHttpUrlOrNull()
         val host = base?.host
-        val listKey = base?.let { PLAYLIST_PATH.find(it.encodedPath)?.groupValues?.get(1)?.lowercase(Locale.ROOT) }
+        val listKey = base?.let { playlistKey(it.encodedPath) }
         val doc = Jsoup.parse(html, baseUrl)
         val seen = HashSet<String>()
         val out = ArrayList<Entry>()
@@ -230,13 +332,12 @@ object KvsResolver {
             val m = VIDEO_PATH.find(link.encodedPath)
             if (m == null) {
                 val chosen = playlistVideo(link.toString())
-                val samePlaylist = listKey != null && PLAYLIST_PATH.find(link.encodedPath)
-                    ?.groupValues?.get(1)?.lowercase(Locale.ROOT) == listKey
+                val samePlaylist = listKey != null && playlistKey(link.encodedPath) == listKey
                 if (chosen == null || !samePlaylist || !seen.add("pl:$chosen")) continue
                 val target = link.newBuilder().query(null).addQueryParameter("video", chosen).build()
                 val slugTitle = chosen.replace(Regex("[-_]+"), " ").trim()
                 val name = a.attr("title").trim()
-                    .ifBlank { a.selectFirst(".card-title, .title, strong.title")?.text().orEmpty().trim() }
+                    .ifBlank { a.selectFirst(".card-title, .title, strong.title, [class*=_title_]")?.text().orEmpty().trim() }
                     .ifBlank { a.text().trim() }
                     .ifBlank { a.selectFirst("img")?.attr("alt").orEmpty().trim().takeUnless { it.lowercase(Locale.ROOT) in GENERIC_ALT }.orEmpty() }
                     .ifBlank { slugTitle }
@@ -247,7 +348,7 @@ object KvsResolver {
             val slug = link.pathSegments.filter { it.isNotEmpty() && !it.all(Char::isDigit) && it != "videos" && it != "video" }
                 .lastOrNull()?.replace('-', ' ').orEmpty()
             val title = a.attr("title").trim()
-                .ifBlank { a.selectFirst(".card-title, .title, strong.title")?.text().orEmpty().trim() }
+                .ifBlank { a.selectFirst(".card-title, .title, strong.title, [class*=_title_]")?.text().orEmpty().trim() }
                 .ifBlank { a.text().trim() }
                 .ifBlank { a.selectFirst("img")?.attr("alt").orEmpty().trim().takeUnless { it.lowercase(Locale.ROOT) in GENERIC_ALT } .orEmpty() }
                 .ifBlank { slug }.ifBlank { "Video ${m.groupValues[2]}" }
@@ -302,6 +403,19 @@ object KvsResolver {
             }
             out += Pager(builder.build().toString(), page)
         }
+        // "Go to page N" links (Astro/React pagers): forward only, other query parameters kept, the ?video= dropped
+        val numbered = ArrayList<Pager>()
+        for (el in doc.select("a[aria-label]")) {
+            val n = Regex("^\\s*go to page\\s+(\\d+)\\s*$", RegexOption.IGNORE_CASE).find(el.attr("aria-label"))?.groupValues?.get(1)?.toIntOrNull() ?: continue
+            if (n <= here) continue
+            val url = el.absUrl("href").substringBefore('#').toHttpUrlOrNull() ?: continue
+            if (url.host != listing.host || SKIP_PATH.containsMatchIn(url.encodedPath)) continue
+            val fixed = url.newBuilder().removeAllQueryParameters("video").apply {
+                if (url.queryParameter("page") != n.toString()) setQueryParameter("page", n.toString())
+            }.build()
+            numbered += Pager(fixed.toString(), n)
+        }
+        out += numbered.sortedBy { it.page }
         return out.distinctBy { it.url }
     }
 
@@ -365,12 +479,11 @@ object KvsResolver {
     /** Like [resolve], also returning the Set-Cookie headers the page fetch received (the MP4 request needs them). */
     fun resolveWithCookies(pageUrl: String, cookie: String?, userAgent: String?, client: OkHttpClient): Resolved {
         val page = fetch(pageUrl, cookie, userAgent, client) ?: throw NoVideoException("Could not load the page.")
-        val flashvars = parseFlashvars(page.html)
-        if (flashvars.isEmpty()) {
+        val list = pageVariants(page.html, page.url)
+        if (list.isEmpty()) {
             if (isChallenge(page.status, page.html)) throw ChallengeException()
             throw NoVideoException("No video found on this page.")
         }
-        val list = variants(flashvars, page.url).ifEmpty { throw NoVideoException("No video found on this page.") }
         return Resolved(list, page.url, page.setCookies)
     }
 

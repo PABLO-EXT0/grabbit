@@ -7,6 +7,7 @@ user asked for, and a page that puts a browser check in the way is reported, nev
 """
 
 import asyncio
+import json
 import re
 from collections import deque
 from dataclasses import dataclass
@@ -36,7 +37,9 @@ LISTING_PATH = re.compile(
     re.IGNORECASE,
 )
 # what a listing page of a KVS site carries; without one of these it is not taken for KVS
-FINGERPRINT = re.compile(r"data-block-id=|kernel-video-sharing|kt_player|list-videos", re.I)
+FINGERPRINT = re.compile(
+    r"data-block-id=|kernel-video-sharing|kt_player|list-videos|OpenPlayer", re.I
+)
 # well-known browser checks: enough on their own
 CHALLENGE_MARKERS = re.compile(
     r"bunny[-_ ]?shield|shield-templates|cf-chl|cf_chl|challenge-platform|just a moment"
@@ -57,6 +60,14 @@ TITLE_CLASSES = {"card-title", "title"}
 HEIGHT = re.compile(r"(\d{3,4})\s*p|\b(\d{3,4})\b", re.IGNORECASE)
 URL_HEIGHT = re.compile(r"[_.-](\d{3,4})p?\.(?:mp4|webm|m4v)", re.IGNORECASE)
 AGENT = "Mozilla/5.0 (compatible; Grabbit)"
+PLAYER_COMPONENT = re.compile(r"OpenPlayer|VideoPlayer", re.I)
+AD_HOST = re.compile(
+    r"(^|\.)(vesexihutunujo\.com|magsrv\.com|pemsrv\.com|tsyndicate\.com|happyleafmotion\.com"
+    r"|medfoodsafety\.com|doubleclick\.net|exoclick\.com|juicyads\.com|trafficjunky\.net"
+    r"|popads\.net|adsterra\.com)$",
+    re.I,
+)
+SECOND_LEVEL = {"co", "com", "org", "net", "gov", "edu", "ac"}
 
 
 class Challenge(StreamError):
@@ -169,14 +180,157 @@ def variants(flashvars: dict[str, str], base: str) -> tuple:
     return tuple(sorted(found, key=lambda v: v[0]))
 
 
+# --- Astro "OpenPlayer" pages (pimpbunny) ---------------------------------------------------------
+
+
+def site_of(url: str) -> str:
+    """Roughly the registrable domain: the last two host labels (three under co.uk and the like)."""
+    labels = (urlsplit(url).hostname or "").lower().split(".")
+    three = len(labels) > 2 and len(labels[-1]) == 2 and labels[-2] in SECOND_LEVEL
+    return ".".join(labels[-3 if three else -2 :])
+
+
+def is_ad_host(url: str) -> bool:
+    return bool(AD_HOST.search(urlsplit(url).hostname or ""))
+
+
+def _astro(value):
+    """Astro's serialized props: [0, v] is a value (objects hold tuples), [1, [...]] an array."""
+    if isinstance(value, list):
+        if len(value) == 2 and isinstance(value[0], int) and not isinstance(value[0], bool):
+            kind, inner = value
+            if kind == 1 and isinstance(inner, list):
+                return [_astro(x) for x in inner]
+            if kind == 0 and isinstance(inner, dict):
+                return _astro(inner)
+            return inner
+        return [_astro(x) for x in value]
+    if isinstance(value, dict):
+        return {k: _astro(v) for k, v in value.items()}
+    return value
+
+
+class _Players(HTMLParser):
+    """The decoded props of OpenPlayer astro-islands, and the page's <video>/<source> files."""
+
+    def __init__(self, html: str):
+        super().__init__()
+        self.props: list[dict] = []
+        self.files: list[tuple[bool, str, str]] = []  # (is #videoplayer, src, label)
+        self.title = ""
+        self._in_title = False
+        self.feed(html)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        attrs = {name: value or "" for name, value in attrs}
+        if tag == "astro-island":
+            if PLAYER_COMPONENT.search(
+                attrs.get("component-url", "") + " " + attrs.get("opts", "")
+            ):
+                try:
+                    props = _astro(json.loads(attrs.get("props", "")))
+                except ValueError:
+                    return
+                if isinstance(props, dict):
+                    self.props.append(props)
+        elif tag in ("video", "source") and attrs.get("src", "").strip():
+            label = attrs.get("title") or attrs.get("label") or ""
+            self.files.append((attrs.get("id") == "videoplayer", attrs["src"].strip(), label))
+        elif tag == "meta" and attrs.get("property") == "og:title" and not self.title:
+            self.title = attrs.get("content", "")
+        elif tag == "title" and not self.title:
+            self._in_title = True
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self._in_title = False
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title += data
+
+
+def _media(src, base: str) -> str:
+    if not isinstance(src, str) or not src.strip():
+        return ""
+    url = urljoin(base, src.strip())
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or is_ad_host(url):
+        return ""
+    return url
+
+
+def _same_site_first(found: list, base: str) -> list:
+    same = [v for v in found if base and site_of(v[1]) == site_of(base)]
+    return same or found
+
+
+def open_player_sources(html: str, base: str = "") -> tuple:
+    """(height, url, ext) of each quality an OpenPlayer (Astro) page offers, worst first.
+
+    From props.sources, else props.initialSource; never the ad (vast) link."""
+    found: list = []
+    seen: set = set()
+
+    def add(src, label=""):
+        url = _media(src, base or "https://x.invalid/")
+        if url and url not in seen:
+            seen.add(url)
+            suffix = PurePosixPath(urlsplit(url).path.rstrip("/")).suffix.lower()
+            found.append((_height(str(label or ""), url), url, suffix or ".mp4"))
+
+    def entry(item):
+        if isinstance(item, str):
+            add(item)
+        elif isinstance(item, dict):
+            add(
+                item.get("src") or item.get("url"),
+                item.get("name") or item.get("label") or item.get("quality") or "",
+            )
+
+    for props in _Players(html).props:
+        for item in props.get("sources") or []:
+            entry(item)
+        if not found:
+            entry(props.get("initialSource"))
+    return tuple(sorted(_same_site_first(found, base), key=lambda v: v[0]))
+
+
+def video_tag_sources(html: str, base: str = "") -> tuple:
+    """(height, url, ext) of the page's own <video id=videoplayer>/<source> files, worst first."""
+    found = []
+    for _, src, label in sorted(_Players(html).files, key=lambda f: not f[0]):
+        url = _media(src, base or "https://x.invalid/")
+        if not url or (base and site_of(url) != site_of(base)):
+            continue
+        if not re.search(r"/get_(video|file)/|\.mp4/?$", urlsplit(url).path, re.I):
+            continue
+        if all(url != f[1] for f in found):
+            suffix = PurePosixPath(urlsplit(url).path.rstrip("/")).suffix.lower()
+            found.append((_height(label, url), url, suffix or ".mp4"))
+    return tuple(sorted(found, key=lambda v: v[0]))
+
+
 def parse_video(html: str, url: str) -> Video | None:
     flashvars = parse_flashvars(html)
-    if not is_video_page(html, flashvars):
-        return None
-    found = variants(flashvars, url)
+    found = variants(flashvars, url) if is_video_page(html, flashvars) else ()
+    title = flashvars.get("video_title", "").strip() if found else ""
     if not found:
-        return None
-    title = flashvars.get("video_title", "").strip()
+        # no kt_player: an OpenPlayer (Astro) island, then the page's own <video> tag
+        players = _Players(html)
+        found = open_player_sources(html, url) or video_tag_sources(html, url)
+        if not found:
+            return None
+        title = next(
+            (
+                p[k].strip()
+                for p in players.props
+                for k in ("title", "videoTitle", "name")
+                if isinstance(p.get(k), str) and p[k].strip()
+            ),
+            "",
+        )
     if not title:
         title = _Links(html).title
     return Video(urldefrag(url).url, " ".join(title.split()), found)
@@ -194,6 +348,7 @@ class _Links(HTMLParser):
         self.anchors: dict[str, dict] = {}
         self.pages: list[str] = []  # rel=next first, then pagination links
         self.ajax: list[tuple[int, str, str]] = []  # (from, block id, parameters)
+        self.numbered: list[tuple[int, str]] = []  # "Go to page N" links
         self._href = ""
         self._in_title = False
         self._pager = ""
@@ -216,6 +371,10 @@ class _Links(HTMLParser):
             number = _from(params)
             if number is not None:
                 self.ajax.append((number, block, params))
+        if tag == "a" and attrs.get("href", "").strip():
+            label = re.fullmatch(r"\s*go to page\s+(\d+)\s*", attrs.get("aria-label", ""), re.I)
+            if label:
+                self.numbered.append((int(label[1]), attrs["href"].strip()))
         if tag in ("a", "link"):
             href = attrs.get("href", "").strip()
             usable = href and not href.startswith(("#", "javascript:"))
@@ -240,7 +399,11 @@ class _Links(HTMLParser):
             found["alt"] = found["alt"] or attrs.get("alt", "").strip()
         elif tag == "title" and not self.title:
             self._in_title = True
-        elif self._href and not self._caption and TITLE_CLASSES & set(classes):
+        elif (
+            self._href
+            and not self._caption
+            and (TITLE_CLASSES & set(classes) or any("_title_" in c for c in classes))
+        ):
             self._caption = tag
 
     def handle_endtag(self, tag):
@@ -297,6 +460,10 @@ def video_id(url: str) -> str | None:
     return found[1] if found else None
 
 
+def _playlist_key(path: str) -> str:
+    return re.sub(r"^/[a-z]{2}(?=/playlists/)", "", path.lower())
+
+
 def playlist_video(url: str, base: str | None = None) -> str:
     """The `video=<slug>` of a playlist page address ("" if none, or not on `base`'s playlist)."""
     parts = urlsplit(url)
@@ -305,7 +472,7 @@ def playlist_video(url: str, base: str | None = None) -> str:
         return ""
     if base is not None:
         there = PLAYLIST_PATH.match(urlsplit(base).path)
-        if not there or there[1].lower() != here[1].lower():
+        if not there or _playlist_key(there[1]) != _playlist_key(here[1]):
             return ""
     return dict(parse_qsl(parts.query)).get("video", "").strip()
 
@@ -346,7 +513,7 @@ AJAX_KEYS = {"mode", "function", "block_id"}
 def _page_number(query: str) -> int:
     """The `from` (or `from_xxx`) page number of a query; 1 if it has none."""
     for key, value in parse_qsl(query, keep_blank_values=True):
-        if key.startswith("from") and value.strip().isdigit():
+        if (key.startswith("from") or key == "page") and value.strip().isdigit():
             return int(value)
     return 1
 
@@ -370,6 +537,21 @@ def _pages(links: _Links, base: str, listing: str, current: int | None = None) -
         if NOT_A_PAGE.match(path) and not NOT_A_PAGE.match(parts.path):
             continue
         found.append(address)
+    # "Go to page N" links: forward only, other parameters kept, the ?video= dropped
+    for number, href in sorted(set(links.numbered)):
+        address = _join(base, href)
+        if number <= current or not (address and _same_site(address, base)):
+            continue
+        query = [
+            (k, v)
+            for k, v in parse_qsl(urlsplit(address).query, keep_blank_values=True)
+            if k != "video"
+        ]
+        if not any(k == "page" for k, _ in query):
+            query.append(("page", str(number)))
+        address = urlsplit(address)._replace(query=urlencode(query), fragment="").geturl()
+        if address not in found:
+            found.append(address)
     plain = [
         (k, v)
         for k, v in parse_qsl(parts.query, keep_blank_values=True)
@@ -416,6 +598,8 @@ def is_challenge(status: int, html: str) -> bool:
     """A page with nothing to download that looks like a browser check."""
     if parse_flashvars(html).get("video_url") or video_links(html, "http://x.test/"):
         return False
+    if open_player_sources(html):
+        return False
     head = html[:SCAN_BYTES]
     if CHALLENGE_MARKERS.search(head):
         return True
@@ -428,6 +612,8 @@ def is_challenge(status: int, html: str) -> bool:
 def classify(status: int, html: str, url: str) -> str | None:
     """ "video", "listing", "challenge" or None for a page that is not a KVS page."""
     if is_video_page(html):
+        return "video"
+    if (playlist_video(url) or not is_listing_url(url)) and open_player_sources(html, url):
         return "video"
     if video_id(url) and "kt_player" in html:
         return None  # a video page whose player settings we can't read is not a listing
@@ -497,7 +683,7 @@ async def list_listing(
         links = _Links(html)
         before = len(videos)
         for address, name in _videos(links, final):
-            videos.setdefault(video_id(address), (address, name))
+            videos.setdefault(video_id(address) or address, (address, name))
         if len(videos) == before or len(videos) > limit:
             break
         queue.extend(a for a in _pages(links, final, url, current) if a not in queue)

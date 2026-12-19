@@ -43,11 +43,28 @@
     return { title: String(fv.video_title || fallbackTitle || '').slice(0, 200), referer: pageUrl, variants: variants };
   }
 
+  /** An item from page HTML: flashvars first, then OpenPlayer (Astro) props, then the <video> tag. Null when none. */
+  function itemFromHtml(html, pageUrl, fallbackTitle) {
+    var found = K.resolve(html, pageUrl);
+    if (!found.variants.length) return null;
+    var variants = found.variants.map(function (v) { return { url: v.url, height: v.height || 0 }; });
+    return { title: String(found.title || fallbackTitle || '').slice(0, 200), referer: pageUrl, variants: variants, via: found.via };
+  }
+
+  /** "openplayer sources found: N (1080,720)" for the page's astro-island props. */
+  function openPlayerNote(html, pageUrl) {
+    var list = [];
+    try { list = K.openPlayerSources(html, pageUrl); } catch (e) { /* ignore */ }
+    return { count: list.length, heights: list.map(function (v) { return v.height || 0; }).slice(0, 12),
+      text: 'openplayer sources found: ' + list.length + ' (' + list.map(function (v) { return v.height || 0; }).slice(0, 12).join(',') + ')' };
+  }
+
   /** {page, items:[{title, referer, variants:[{url,height}]}]} for the tapped video, or null. */
   function singlePayload(win, doc) {
     var pageUrl = String(win.location.href);
     var fv = liveFlashvars(win, doc);
     var item = fv && entryOf(fv, pageUrl, doc.title);
+    if (!item) { try { item = itemFromHtml(doc.documentElement.outerHTML, pageUrl, doc.title); } catch (e) { item = null; } }
     return item ? { page: pageUrl, items: [item] } : null;
   }
 
@@ -93,8 +110,7 @@
       if (i) await deps.sleep(lim.pauseMs);
       try {
         var html = await deps.fetchText(list[i].url);
-        var fv = K.parseFlashvars(html);
-        var item = fv && entryOf(fv, list[i].url, list[i].title);
+        var item = itemFromHtml(html, list[i].url, list[i].title);
         if (!item) item = mediaFromHtml(html, list[i].url, list[i].title);
         if (item) {
           item.title = list[i].title || item.title;
@@ -112,6 +128,7 @@
       if (doc.querySelector('#kt_player, [id^="kt_player"]')) found.push('#kt_player');
       if (doc.querySelector('[data-block-id][data-action="ajax"]')) found.push('data-block-id ajax');
       if (doc.querySelector('.list-videos')) found.push('.list-videos');
+      if (doc.querySelector('astro-island[component-url*="OpenPlayer"], astro-island[opts*="OpenPlayer"], astro-island[component-url*="VideoPlayer"]')) found.push('astro OpenPlayer');
       var list = doc.getElementsByTagName('script');
       for (var i = 0; i < list.length; i++) {
         if (!list[i].src && list[i].textContent && list[i].textContent.indexOf('kt_player(') >= 0) { found.push('kt_player( call'); break; }
@@ -185,11 +202,15 @@
       variants.push({ url: u, height: h ? +h[1] : 0 });
     });
     if (!variants.length) return null;
+    // the page's own file (same site, /get_video/ /get_file/ .mp4) beats other sites; ad hosts never count
+    var own = variants.filter(function (v) { return K.isMainMedia(v.url, pageUrl); });
+    variants = own.length ? own : variants.filter(function (v) { try { return !K.isAdHost(new URL(v.url).hostname); } catch (e) { return false; } });
+    if (!variants.length) return null;
     variants.sort(function (a, b) { return b.height - a.height; });
     return { title: String(fallbackTitle || '').slice(0, 200), referer: pageUrl, variants: variants.slice(0, 12) };
   }
 
-  var api = { looksLikeKvs: looksLikeKvs, kvsMarkers: kvsMarkers, listingEarned: listingEarned, mediaFromHtml: mediaFromHtml, pathShaped: pathShaped, liveFlashvars: liveFlashvars, singlePayload: singlePayload, crawlListing: crawlListing };
+  var api = { itemFromHtml: itemFromHtml, openPlayerNote: openPlayerNote, looksLikeKvs: looksLikeKvs, kvsMarkers: kvsMarkers, listingEarned: listingEarned, mediaFromHtml: mediaFromHtml, pathShaped: pathShaped, liveFlashvars: liveFlashvars, singlePayload: singlePayload, crawlListing: crawlListing };
   if (typeof module !== 'undefined' && module.exports) { module.exports = api; return; }
   if (!K || root.__grabbitKvsPage) return;
   root.__grabbitKvsPage = api;
@@ -257,10 +278,12 @@
   // false the app tries the tapped video's own src, then the media the WebView requested, then the page.
   root.__grabbitKvsTap = function () {
     try {
+      var note = openPlayerNote(doc.documentElement.outerHTML, String(root.location.href));
       var payload = singlePayload(root, doc);
-      if (!payload) { lastTap = 'a: no flashvars on page'; pushState({}); return false; }
-      lastTap = 'a: flashvars ' + payload.items[0].variants.length + ' variants';
-      report('single tap ' + payload.items[0].variants.length + ' variants');
+      if (!payload) { lastTap = 'a: no flashvars on page; ' + note.text; report(note.text); pushState({}); return false; }
+      var via = payload.items[0].via || 'flashvars';
+      lastTap = 'a: ' + via + ' ' + payload.items[0].variants.length + ' variants; ' + note.text;
+      report('single tap ' + via + ' ' + payload.items[0].variants.length + ' variants; ' + note.text);
       pushState({});
       return send(payload);
     } catch (e) { fail('tap', e); return false; }
@@ -377,11 +400,18 @@
       var video = !!fv;
       var listing = false;
       var links = [];
+      var html = '';
+      try { html = doc.documentElement.outerHTML; } catch (e) { fail('html', e); }
       try {
-        var e2 = listingEarned(doc.documentElement.outerHTML, url, markers);
+        var e2 = listingEarned(html, url, markers);
         listing = e2.ok;
         links = e2.links;
       } catch (e) { fail('links', e); }
+      var op = openPlayerNote(html, url);
+      state.openPlayer = { count: op.count, heights: op.heights };
+      if (!video) {
+        try { video = !!itemFromHtml(html, url, doc.title); } catch (e) { fail('player', e); }
+      }
       state.flashvars = describeFlashvars(fv, url);
       state.videoLinks = { count: links.length, first: links.slice(0, 3).map(function (l) { return pathOnly(l.url) + (l.url.indexOf('?') >= 0 ? ' ?' + paramNames(l.url).join(',') : ''); }) };
       state.pills = (video ? 'video ' : '') + (listing ? 'listing' : '') || 'none';

@@ -86,7 +86,8 @@ export function classify(details) {
   if (!/^https?:/i.test(details.url)) return null;
   const url = noFragment(details.url);
   const path = new URL(url).pathname;
-  const name = path.slice(path.lastIndexOf("/") + 1);
+  // KVS-style links end in a slash: ".../484231_720p.mp4/?token" names its file by the last non-empty segment
+  const name = path.split("/").filter(Boolean).pop() ?? "";
   const ext = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "";
   const contentType = (header(details.responseHeaders, "content-type") ?? "")
     .split(";")[0]
@@ -176,8 +177,41 @@ export function listed(items) {
   return items.filter((i) => !parts.has(i.url));
 }
 
+const AD_HOST =
+  /(^|\.)(vesexihutunujo\.com|magsrv\.com|pemsrv\.com|tsyndicate\.com|happyleafmotion\.com|medfoodsafety\.com|doubleclick\.net|exoclick\.com|juicyads\.com|trafficjunky\.net|popads\.net|adsterra\.com)$/i;
+
+/** Roughly the registrable domain: the last two host labels (three under co.uk and the like). */
+function siteOf(url) {
+  try {
+    const labels = new URL(url).hostname.toLowerCase().split(".");
+    const three = labels.length > 2 && labels.at(-1).length === 2 && ["co", "com", "org", "net", "gov", "edu", "ac"].includes(labels.at(-2));
+    return labels.slice(three ? -3 : -2).join(".");
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Drops ad-network media; with a page address, a same-site video file (/get_video/, /get_file/ or .mp4) wins
+ * over anything from another site. Without one of those, nothing else is dropped.
+ */
+export function mainCandidates(items, pageUrl) {
+  const clean = items.filter((i) => {
+    try {
+      return !AD_HOST.test(new URL(i.url).hostname);
+    } catch {
+      return true;
+    }
+  });
+  if (!pageUrl) return clean;
+  const site = siteOf(pageUrl);
+  const same = clean.filter((i) => siteOf(i.url) === site && /\/get_(?:video|file)\/|\.mp4\/?(?:[?#]|$)/i.test(i.url));
+  return same.length ? same : clean;
+}
+
 /** The item a button on a <video> with source `src` stands for. */
-export function pickItem(items, src) {
+export function pickItem(allItems, src, pageUrl) {
+  const items = mainCandidates(allItems, pageUrl);
   const shown = listed(items);
   return (
     items.find((i) => i.url === noFragment(src ?? "")) ??

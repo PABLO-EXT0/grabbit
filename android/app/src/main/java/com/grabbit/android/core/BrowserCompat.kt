@@ -95,10 +95,10 @@ object BrowserCompat {
         if (!facebook) {
             val otherCard = permalink?.takeIf { isKvsVideoPage(it) && it.substringBefore('#') != pageUrl.substringBefore('#') }
             if (otherCard == null) {
-                if (cleaned != null && NavigationPolicy.isWebUrl(cleaned) && !SniffFilter.isTeaser(cleaned) && !SniffFilter.isPiece(cleaned)) {
+                if (cleaned != null && NavigationPolicy.isWebUrl(cleaned) && !SniffFilter.isTeaser(cleaned) && !SniffFilter.isPiece(cleaned) && !SniffFilter.isAdHost(cleaned)) {
                     return TapDecision('b', VideoTapPlan.Direct(cleaned), "video src ${BrowserDiagnostics.hostPath(cleaned)}")
                 }
-                val rec = chooseRecorded(recorded, cleaned)
+                val rec = chooseRecorded(recorded, cleaned, pageUrl)
                 if (rec != null) {
                     return TapDecision('c', VideoTapPlan.Direct(rec), "recorded request ${BrowserDiagnostics.hostPath(rec)} of ${recorded.size}")
                 }
@@ -134,9 +134,12 @@ object BrowserCompat {
      * Best recorded media request (newest first in [recorded]): never a preview/trailer or stream piece; the
      * exact tapped [src] first, else a progressive file over a manifest, higher quality first, then newest.
      */
-    fun chooseRecorded(recorded: List<String>, src: String? = null): String? {
-        val usable = recorded.asSequence().filter { SniffFilter.isMediaUrl(it) && !SniffFilter.isTeaser(it) && !SniffFilter.isPiece(it) }
-            .distinct().toList()
+    fun chooseRecorded(recorded: List<String>, src: String? = null, pageUrl: String? = null): String? {
+        val usable = SniffFilter.mainCandidates(
+            recorded.asSequence().filter { SniffFilter.isMediaUrl(it) && !SniffFilter.isTeaser(it) && !SniffFilter.isPiece(it) }
+                .distinct().toList(),
+            pageUrl
+        )
         if (usable.isEmpty()) return null
         if (src != null) usable.firstOrNull { it == src }?.let { return it }
         fun score(url: String): Int {

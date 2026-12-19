@@ -132,6 +132,152 @@
     return found.map((v, i) => ({ v, i })).sort((a, b) => b.v.height - a.v.height || a.i - b.i).map((x) => x.v);
   }
 
+
+  // ---- Astro "OpenPlayer" pages (pimpbunny): <astro-island component-url=".../OpenPlayer.js" props="..."> ----
+
+  const PLAYER_COMPONENT = /OpenPlayer|VideoPlayer/i;
+  const AD_HOST =
+    /(^|\.)(vesexihutunujo\.com|magsrv\.com|pemsrv\.com|tsyndicate\.com|happyleafmotion\.com|medfoodsafety\.com|doubleclick\.net|exoclick\.com|juicyads\.com|trafficjunky\.net|popads\.net|adsterra\.com)$/i;
+  const SECOND_LEVEL = new Set(["co", "com", "org", "net", "gov", "edu", "ac"]);
+
+  /** Astro's serialized props: [0, v] is a value (objects hold tuples), [1, [...]] an array; others are scalars. */
+  function astroValue(v) {
+    if (Array.isArray(v)) {
+      if (v.length === 2 && typeof v[0] === "number") {
+        const [type, x] = v;
+        if (type === 1 && Array.isArray(x)) return x.map(astroValue);
+        if (type === 0 && x && typeof x === "object") return astroValue(x);
+        return x;
+      }
+      return v.map(astroValue);
+    }
+    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, astroValue(x)]));
+    return v;
+  }
+
+  /** The decoded props of every OpenPlayer/VideoPlayer astro-island on the page. */
+  function openPlayerProps(html) {
+    const out = [];
+    for (const m of String(html).matchAll(/<astro-island\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi)) {
+      const a = attrs(m[1]);
+      if (!PLAYER_COMPONENT.test(`${a["component-url"] ?? ""} ${a.opts ?? ""}`) || !a.props) continue;
+      try {
+        const props = astroValue(JSON.parse(a.props));
+        if (props && typeof props === "object") out.push(props);
+      } catch {}
+    }
+    return out;
+  }
+
+  const httpUrl = (value, baseUrl) => {
+    try {
+      const url = new URL(String(value), baseUrl || undefined);
+      return /^https?:$/.test(url.protocol) && !AD_HOST.test(url.hostname) ? url.href : "";
+    } catch {
+      return "";
+    }
+  };
+
+  /** Registrable domain, roughly: the last two host labels (three under co.uk and the like). */
+  function siteOf(url) {
+    try {
+      const labels = new URL(url).hostname.toLowerCase().split(".");
+      const n = labels.length > 2 && labels.at(-1).length === 2 && SECOND_LEVEL.has(labels.at(-2)) ? 3 : 2;
+      return labels.slice(-n).join(".");
+    } catch {
+      return "";
+    }
+  }
+
+  /** The page's own video file: same site, /get_video/ or /get_file/ or a .mp4 path, never an ad host. */
+  function isMainMedia(url, pageUrl) {
+    try {
+      const u = new URL(url);
+      if (!/^https?:$/.test(u.protocol) || AD_HOST.test(u.hostname)) return false;
+      if (pageUrl && siteOf(url) !== siteOf(pageUrl)) return false;
+      return /\/get_(?:video|file)\//i.test(u.pathname) || /\.mp4\/?$/i.test(u.pathname);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Same-site candidates only when there are some; otherwise nothing is dropped (the page's CDN may differ). */
+  function preferSameSite(list, pageUrl) {
+    if (!pageUrl) return list;
+    const same = list.filter((v) => siteOf(v.url) === siteOf(pageUrl));
+    return same.length ? same : list;
+  }
+
+  const byHeight = (list) => list.map((v, i) => ({ v, i })).sort((a, b) => b.v.height - a.v.height || a.i - b.i).map((x) => x.v);
+
+  function dedupe(list) {
+    const seen = new Set();
+    return list.filter((v) => !seen.has(v.url) && seen.add(v.url));
+  }
+
+  /**
+   * The qualities an OpenPlayer (Astro) page offers, best first: [{height, url, label}]. From props.sources,
+   * else props.initialSource. Never the ad (vast) link.
+   */
+  function openPlayerSources(html, baseUrl = "") {
+    const found = [];
+    for (const props of openPlayerProps(html)) {
+      const add = (src, label = "") => {
+        const url = httpUrl(src, baseUrl);
+        if (url) found.push({ height: heightOf(label, url), url, label: String(label ?? "") });
+      };
+      const sources = Array.isArray(props.sources) ? props.sources : [];
+      for (const s of sources) {
+        if (typeof s === "string") add(s);
+        else if (s && typeof s === "object") add(s.src ?? s.url, s.name ?? s.label ?? s.quality ?? "");
+      }
+      if (!found.length && props.initialSource) {
+        const s = props.initialSource;
+        if (typeof s === "string") add(s);
+        else if (s && typeof s === "object") add(s.src ?? s.url, s.name ?? "");
+      }
+    }
+    return byHeight(preferSameSite(dedupe(found), baseUrl));
+  }
+
+  /** The page's live <video id=videoplayer> or <source> files: [{height, url, label}]. */
+  function videoTagSources(html, baseUrl = "") {
+    const tags = [...String(html).matchAll(/<(video|source)\b([^>]*)>/gi)].map((m) => attrs(m[2]));
+    const found = [];
+    for (const a of tags.sort((x, y) => (y.id === "videoplayer") - (x.id === "videoplayer"))) {
+      const url = httpUrl(a.src ?? "", baseUrl);
+      if (url && (!baseUrl || isMainMedia(url, baseUrl))) found.push({ height: heightOf(a.title ?? a.label ?? a.size, url), url, label: a.title ?? a.label ?? "" });
+    }
+    return byHeight(dedupe(found));
+  }
+
+  function pageTitle(html) {
+    const og = /<meta\b[^>]*\bproperty\s*=\s*["']og:title["'][^>]*>/i.exec(html);
+    const t = (og && attrs(og[0]).content) || /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1];
+    return t ? plain(t) : "";
+  }
+
+  /**
+   * Everything the page offers for its main video: flashvars first, then OpenPlayer props, then the <video>
+   * tag. Returns {variants, title, via} (variants best first, maybe empty).
+   */
+  function resolve(html, baseUrl = "") {
+    const flash = parseFlashvars(html);
+    const fv = variants(flash, baseUrl);
+    if (fv.length) return { variants: fv, title: flash.video_title || pageTitle(html), via: "flashvars" };
+    const op = openPlayerSources(html, baseUrl);
+    if (op.length) {
+      const props = openPlayerProps(html)[0] ?? {};
+      const title = [props.title, props.videoTitle, props.name].find((x) => typeof x === "string" && x.trim());
+      return { variants: op, title: title || pageTitle(html), via: "openplayer" };
+    }
+    const tag = videoTagSources(html, baseUrl);
+    return { variants: tag, title: pageTitle(html), via: tag.length ? "videotag" : "" };
+  }
+
+  /** Does the page carry a playable main video (flashvars, OpenPlayer props or a <video> file)? */
+  const hasPlayer = (html, baseUrl) => resolve(html, baseUrl).variants.length > 0;
+
   const pathOf = (url) => {
     try {
       return new URL(url).pathname;
@@ -139,6 +285,9 @@
       return "";
     }
   };
+
+  /** /playlists/<id>/<slug> of a playlist path without its optional /xx locale, lower case; else undefined. */
+  const playlistKey = (pathname) => PLAYLIST_PATH.exec(pathname)?.[1].toLowerCase().replace(/^\/[a-z]{2}(?=\/playlists\/)/, "");
 
   /** The slug of a `?video=<slug>` playlist page address, else "". */
   function playlistVideo(url) {
@@ -151,6 +300,7 @@
   }
 
   function isVideoPage(url, html) {
+    if (/<astro-island\b/i.test(html) && openPlayerSources(html).length && (playlistVideo(url) || !LISTING_PATH.test(pathOf(url)))) return true;
     if (playlistVideo(url)) return /kt_player\s*\(|flashvars\s*=\s*\{/.test(html) && !!parseFlashvars(html)?.video_url;
     if (VIDEO_PATH.test(pathOf(url)) && /kt_player\s*\(|flashvars\s*=\s*\{/.test(html)) return true;
     return !LISTING_PATH.test(pathOf(url)) && /video_url\s*['"]?\s*:/.test(html) && !!parseFlashvars(html)?.video_url;
@@ -172,7 +322,7 @@
 
   function cardTitle(a, inner, slug) {
     if (a.title?.trim()) return a.title.trim();
-    const el = /<(\w+)\b[^>]*class\s*=\s*["'][^"']*\b(?:card-title|title)\b[^"']*["'][^>]*>([\s\S]*?)<\/\1>/i.exec(inner);
+    const el = /<(\w+)\b[^>]*class\s*=\s*["'][^"']*(?<![A-Za-z])(?:card-)?title(?![A-Za-z])[^"']*["'][^>]*>([\s\S]*?)<\/\1>/i.exec(inner);
     const fromEl = el && plain(el[2]);
     if (fromEl) return fromEl;
     const text = plain(inner);
@@ -193,7 +343,7 @@
     try {
       base = new URL(baseUrl);
     } catch {}
-    const listKey = base && PLAYLIST_PATH.exec(base.pathname)?.[1].toLowerCase();
+    const listKey = base && playlistKey(base.pathname);
     for (const m of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
       const a = attrs(m[1]);
       if (!a.href || /^(?:javascript|mailto|#)/i.test(a.href)) continue;
@@ -206,7 +356,7 @@
       if (!/^https?:$/.test(url.protocol)) continue;
       const id = VIDEO_PATH.exec(url.pathname)?.[1];
       if (!id) {
-        const slug = listKey && url.host === base.host && PLAYLIST_PATH.exec(url.pathname)?.[1].toLowerCase() === listKey ? playlistVideo(url.href) : "";
+        const slug = listKey && url.host === base.host && playlistKey(url.pathname) === listKey ? playlistVideo(url.href) : "";
         if (!slug || seen.has(`pl:${slug}`)) continue;
         seen.add(`pl:${slug}`);
         const link = new URL(url.pathname, url.origin);
@@ -240,7 +390,7 @@
   function currentPage(pageUrl) {
     let page = 1;
     try {
-      for (const [k, v] of new URL(pageUrl).searchParams) if (FROM_KEY.test(k) && /^\d+$/.test(v)) page = Math.max(page, Number(v));
+      for (const [k, v] of new URL(pageUrl).searchParams) if ((FROM_KEY.test(k) || k === "page") && /^\d+$/.test(v)) page = Math.max(page, Number(v));
     } catch {}
     return page;
   }
@@ -272,8 +422,25 @@
         list.push(url.href);
       } catch {}
     };
+    // "Go to page N" / ?page=N links (Astro/React pagers): forward only, other params kept, the ?video= of the link dropped
+    const numbered = [];
+    const pageLink = (a) => {
+      try {
+        const n = /^\s*go to page\s+(\d+)\s*$/i.exec(a["aria-label"] ?? "")?.[1];
+        const url = new URL(a.href, baseUrl);
+        const q = url.searchParams.get("page");
+        const num = n ? Number(n) : /^\d+$/.test(q ?? "") && !isBack(a) ? Number(q) : 0;
+        if (!num || num <= current || url.host !== base.host || /^(?:javascript|mailto|#)/i.test(a.href)) return;
+        if (!/^https?:$/.test(url.protocol) || (!PLAYLIST_PATH.test(url.pathname) && !n)) return;
+        url.searchParams.delete("video");
+        url.searchParams.set("page", String(num));
+        url.hash = "";
+        numbered.push([num, url.href]);
+      } catch {}
+    };
     for (const m of html.matchAll(/<(a|link)\b([^>]*)>/gi)) {
       const a = attrs(m[2]);
+      if (m[1].toLowerCase() === "a" && a.href && (/^\s*go to page\s+\d+\s*$/i.test(a["aria-label"] ?? "") || (a.href.includes("page=") && a.href.includes("video=")))) pageLink(a);
       if (/\bnext\b/i.test(a.rel ?? "")) add(first, a.href);
       else if (m[1].toLowerCase() === "a" && a["data-action"] === "ajax" && a["data-block-id"]) {
         const params = (a["data-parameters"] ?? "")
@@ -302,7 +469,8 @@
       const a = attrs(m[1]);
       if (/\bnext\b/i.test(a.class ?? "") && a["data-action"] !== "ajax") add(rest, a.href);
     }
-    return [...new Set([...first, ...rest, ...ajax])];
+    numbered.sort((x, y) => x[0] - y[0]);
+    return [...new Set([...first, ...numbered.map((x) => x[1]), ...rest, ...ajax])];
   }
 
   /** The page is a bot check, not content (never solved here). */
@@ -332,6 +500,13 @@
     decodeUrl,
     variants,
     isVideoPage,
+    openPlayerSources,
+    videoTagSources,
+    resolve,
+    hasPlayer,
+    isMainMedia,
+    isAdHost: (host) => AD_HOST.test(String(host)),
+    siteOf,
     playlistVideo,
     isListing,
     videoLinks,
