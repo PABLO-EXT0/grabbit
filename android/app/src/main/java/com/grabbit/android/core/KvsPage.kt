@@ -15,7 +15,7 @@ object KvsPage {
     data class Item(val title: String, val referer: String, val variants: List<KvsResolver.Variant>)
 
     /** One video to download: [url] with [referer], named [title]. */
-    data class Chosen(val url: String, val referer: String, val title: String)
+    data class Chosen(val url: String, val referer: String, val title: String, val height: Int? = null)
 
     /** [json] is `{items:[{title, referer, variants:[{url, height}]}]}`; bad entries are dropped, never fatal. */
     fun parse(json: String?, pageUrl: String?): List<Item> {
@@ -50,7 +50,7 @@ object KvsPage {
             val pick = KvsResolver.pick(item.variants.sortedByDescending { it.height ?: 0 }, maxHeight) ?: return@mapIndexedNotNull null
             val base = Categories.safeFileName(item.title.ifBlank { "Video ${i + 1}" }, "Video ${i + 1}")
             val named = if (numbered) String.format(java.util.Locale.US, "%0${digits}d - %s", i + 1, base) else base
-            Chosen(pick.url, item.referer, Categories.withExtension(named, "mp4"))
+            Chosen(pick.url, item.referer, Categories.withExtension(named, "mp4"), pick.height)
         }
     }
 

@@ -103,6 +103,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.grabbit.android.core.KvsDiagnostics
 import com.grabbit.android.core.KvsPage
+import com.grabbit.android.engine.BrowserHandle
+import com.grabbit.android.engine.InBrowserDownloader
 import com.grabbit.android.core.PageMediaLog
 import com.grabbit.android.core.SniffFilter
 import com.grabbit.android.core.Page
@@ -179,6 +181,24 @@ private fun loadWithUserAgent(view: WebView, url: String) {
  */
 private const val KVS_TAP_WINDOW_MS = 3_000L
 
+/** The Browser tab's WebView for [InBrowserDownloader]: top-frame URL kept current from the page callbacks. */
+private class WebViewHandle(private val webView: WebView) : BrowserHandle {
+    @Volatile var top: String? = null
+    @Volatile override var alive = true
+    override fun topUrl(): String? = top
+
+    override suspend fun eval(js: String): String? = kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+        webView.post {
+            if (!alive) { cont.resumeWith(Result.success(null)); return@post }
+            try {
+                webView.evaluateJavascript(js) { if (cont.isActive) cont.resumeWith(Result.success(it)) }
+            } catch (e: Exception) {
+                if (cont.isActive) cont.resumeWith(Result.success(null))
+            }
+        }
+    }
+}
+
 private class PendingKvs(val items: List<KvsPage.Item>, val pageUrl: String, val title: String)
 
 private class VideoTapBridge(
@@ -205,6 +225,20 @@ private class VideoTapBridge(
         if (tooSoon || json.isNullOrBlank() || json.length > KvsPage.MAX_JSON) return
         webView.post { onKvs(json) }
     }
+
+    // ---- in-browser download (kvs_page.js __grabbitDl): every call is checked against a session Kotlin opened ----
+
+    @android.webkit.JavascriptInterface
+    fun dlBegin(jobId: Long, nonce: String?, url: String?, status: Int, total: Long, offset: Long, contentType: String?): String =
+        InBrowserDownloader.onBegin(jobId, nonce, url, status, total, offset)
+
+    @android.webkit.JavascriptInterface
+    fun dlChunk(jobId: Long, nonce: String?, offset: Long, b64: String?, total: Long, done: Boolean, ackId: Int) =
+        InBrowserDownloader.onChunk(jobId, nonce, offset, b64, total, done, ackId)
+
+    @android.webkit.JavascriptInterface
+    fun dlEnd(jobId: Long, nonce: String?, status: Int, stage: String?, error: String?, chunks: Int, bytes: Double) =
+        InBrowserDownloader.onEnd(jobId, nonce, status, stage, error, chunks, bytes.toLong())
 
     /** kvs_page.js reports what it saw on the page (JSON, redacted again here) for the diagnostics KVS section. */
     @android.webkit.JavascriptInterface
@@ -637,6 +671,7 @@ fun BrowserSnifferScreen(
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 onRelease = {
+                    (it.tag as? WebViewHandle)?.let { h -> h.alive = false; InBrowserDownloader.unregister(h) }
                     fullscreen.hide()
                     it.destroy()
                 },
@@ -647,6 +682,9 @@ fun BrowserSnifferScreen(
                         val videoScript = loadVideoButtonScript(ctx)
                         val kvsScriptText = loadKvsScript(ctx)
                         val webView = this
+                        val dlHandle = WebViewHandle(webView)
+                        tag = dlHandle
+                        InBrowserDownloader.register(dlHandle)
                         // Observe only (never consume): the time of the user's last real touch release.
                         setOnTouchListener { _, ev ->
                             if (ev.actionMasked == android.view.MotionEvent.ACTION_UP) {
@@ -868,6 +906,7 @@ fun BrowserSnifferScreen(
 
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 diagnostics.log("page", "started $url")
+                                dlHandle.top = url
                                 if (NavigationPolicy.isWebUrl(url)) recordPageUrl = url
                                 kvsQueued[0] = 0
                                 // Server redirects and back/forward skip shouldOverrideUrlLoading; fix the UA and reload once.
@@ -884,6 +923,7 @@ fun BrowserSnifferScreen(
 
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 diagnostics.log("page", "finished $url")
+                                dlHandle.top = url ?: dlHandle.top
                                 injectVideoButtons(view, videoScript)
                                 injectKvs(view, kvsScriptText)
                                 logPageSummary(view, "finished")
@@ -935,6 +975,7 @@ fun BrowserSnifferScreen(
                             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                                 if (url == null || !NavigationPolicy.isWebUrl(url)) return
                                 diagnostics.log("nav", "history url=$url reload=$isReload")
+                                dlHandle.top = url
                                 recordPageUrl = url
                                 onPageChanged(url, null)
                                 addressInput = url

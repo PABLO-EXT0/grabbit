@@ -210,10 +210,178 @@
     return { title: String(fallbackTitle || '').slice(0, 200), referer: pageUrl, variants: variants.slice(0, 12) };
   }
 
-  var api = { itemFromHtml: itemFromHtml, openPlayerNote: openPlayerNote, looksLikeKvs: looksLikeKvs, kvsMarkers: kvsMarkers, listingEarned: listingEarned, mediaFromHtml: mediaFromHtml, pathShaped: pathShaped, liveFlashvars: liveFlashvars, singlePayload: singlePayload, crawlListing: crawlListing };
+
+  // ---- in-browser download: the media is fetched by the page's own network stack, chunk by chunk ----
+  // Kotlin (InBrowserDownloader) starts it with {jobId, nonce, pageUrl, maxHeight, offset, chunk} and acks every chunk.
+
+  /** Base64 of a Uint8Array without a giant argument list. */
+  function bytesToBase64(u8) {
+    var s = '';
+    for (var i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, Math.min(i + 0x8000, u8.length)));
+    return btoa(s);
+  }
+
+  /** "bytes=A-B" for the next chunk; B is clipped to the known total. */
+  function rangeHeader(offset, chunk, total) {
+    var end = offset + chunk - 1;
+    if (total > 0 && end > total - 1) end = total - 1;
+    return 'bytes=' + offset + '-' + end;
+  }
+
+  function parseContentRange(h) {
+    var m = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(String(h || '').trim());
+    return m ? { start: +m[1], end: +m[2], total: m[3] === '*' ? -1 : +m[3] } : null;
+  }
+
+  /** Best height not above maxHeight (unknown heights count as allowed); else the smallest one. */
+  function pickFresh(variants, maxHeight) {
+    if (!variants || !variants.length) return null;
+    var sorted = variants.slice().sort(function (a, b) { return (b.height || 0) - (a.height || 0); });
+    if (!maxHeight || maxHeight <= 0) return sorted[0];
+    var ok = sorted.filter(function (v) { return !v.height || v.height <= maxHeight; });
+    return ok.length ? ok[0] : sorted[sorted.length - 1];
+  }
+
+  function sameSiteHost(a, b) {
+    var x = String(a).split('.').slice(-2).join('.');
+    var y = String(b).split('.').slice(-2).join('.');
+    return x === y;
+  }
+
+  /**
+   * The download itself. d = {opts, fetch, origin, signal, bridge:{begin(info)->'ok'|'restart', chunk(offset,u8,total,done)->Promise, end(result)}}.
+   * Same-origin only. The result {ok,status,stage,error,chunks,bytes} always goes to bridge.end.
+   */
+  async function downloadInPage(d) {
+    var o = d.opts;
+    var res = { ok: false, status: 0, stage: '', error: '', chunks: 0, bytes: 0 };
+    try {
+      var base = new URL(d.origin);
+      var pageUrl = new URL(o.pageUrl);
+      if (!/^https?:$/.test(pageUrl.protocol) || !sameSiteHost(pageUrl.hostname, base.hostname)) throw new Error('not on this site');
+      var pageHref = base.origin + pageUrl.pathname + pageUrl.search;
+      var mint = async function () {
+        res.stage = 'page';
+        var r = await d.fetch(pageHref, { credentials: 'include', signal: d.signal });
+        res.status = r.status;
+        var html = await r.text();
+        if (!r.ok) throw new Error('page HTTP ' + r.status);
+        if (K.isChallenge(html, r.status)) throw new Error('bot check');
+        var item = itemFromHtml(html, pageHref, '');
+        if (!item) item = mediaFromHtml(html, pageHref, '');
+        var pick = item && pickFresh(item.variants, o.maxHeight);
+        if (!pick) throw new Error('no video found on the page');
+        var u = new URL(pick.url, pageHref);
+        if (!/^https?:$/.test(u.protocol) || u.origin !== base.origin) throw new Error('media is not same-origin');
+        res.stage = 'media';
+        return u.href;
+      };
+      var url = await mint();
+      var offset = o.offset > 0 ? o.offset : 0;
+      var chunk = o.chunk > 0 ? o.chunk : 2 * 1024 * 1024;
+      var total = -1;
+      var began = false;
+      var remint = 0;
+      var send = async function (off, u8, done) {
+        await d.bridge.chunk(off, u8, total, done);
+        res.chunks++;
+        res.bytes += u8.length;
+      };
+      var begin = function (status, ct) {
+        began = true;
+        return d.bridge.begin({ url: url, status: status, total: total, offset: offset, contentType: ct || '' });
+      };
+      for (;;) {
+        if (d.signal && d.signal.aborted) throw new Error('aborted');
+        var r = await d.fetch(url, { credentials: 'include', headers: { Range: rangeHeader(offset, chunk, total) }, signal: d.signal });
+        res.status = r.status;
+        if (r.status === 416 && total > 0 && offset >= total) break;
+        if ((r.status === 403 || r.status === 410) && offset > 0 && remint < 2) { remint++; url = await mint(); continue; }
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        var ct = String(r.headers.get('content-type') || '').toLowerCase();
+        if (ct.indexOf('text/html') === 0) throw new Error('got a web page instead of the file');
+        if (r.status === 200) {
+          // The server ignored Range: stream the whole body, skipping what we already have.
+          var cl = parseInt(r.headers.get('content-length'), 10);
+          total = cl > 0 ? cl : -1;
+          if (!began && begin(200, ct) === 'restart') offset = 0;
+          var skip = offset, pos = offset, parts = [], held = 0;
+          var reader = r.body.getReader();
+          var flush = async function (done) {
+            var out = new Uint8Array(held), at = 0;
+            parts.forEach(function (p) { out.set(p, at); at += p.length; });
+            parts = []; held = 0;
+            if (!out.length && !done) return;
+            await send(pos, out, done);
+            pos += out.length;
+          };
+          for (;;) {
+            var step = await reader.read();
+            if (step.done) break;
+            var v = step.value;
+            if (skip > 0) { var cut = Math.min(skip, v.length); v = v.subarray(cut); skip -= cut; }
+            if (!v.length) continue;
+            parts.push(v); held += v.length;
+            if (held >= chunk) await flush(false);
+          }
+          await flush(true);
+          break;
+        }
+        var cr = parseContentRange(r.headers.get('content-range'));
+        if (!cr || cr.start !== offset) throw new Error('unexpected byte range');
+        total = cr.total;
+        if (!began && begin(206, ct) === 'restart') { offset = 0; continue; }
+        var buf = new Uint8Array(await r.arrayBuffer());
+        if (!buf.length) throw new Error('empty answer');
+        var last = total > 0 ? offset + buf.length >= total : buf.length < chunk;
+        await send(offset, buf, last);
+        offset += buf.length;
+        if (last) break;
+      }
+      res.ok = true;
+    } catch (e) {
+      res.error = String(e && e.message || e).slice(0, 160);
+    }
+    try { d.bridge.end(res); } catch (e) { /* bridge gone */ }
+    return res;
+  }
+
+  var api = { downloadInPage: downloadInPage, bytesToBase64: bytesToBase64, rangeHeader: rangeHeader, parseContentRange: parseContentRange, pickFresh: pickFresh, itemFromHtml: itemFromHtml, openPlayerNote: openPlayerNote, looksLikeKvs: looksLikeKvs, kvsMarkers: kvsMarkers, listingEarned: listingEarned, mediaFromHtml: mediaFromHtml, pathShaped: pathShaped, liveFlashvars: liveFlashvars, singlePayload: singlePayload, crawlListing: crawlListing };
   if (typeof module !== 'undefined' && module.exports) { module.exports = api; return; }
   if (!K || root.__grabbitKvsPage) return;
   root.__grabbitKvsPage = api;
+
+
+  // ---- in-browser download glue (browser only) ----
+  var dlJobs = {};
+  var dlAcks = {};
+  var dlAckId = 0;
+  root.__grabbitDl = {
+    start: function (opts) {
+      if (!opts || typeof opts.jobId !== 'number' || typeof opts.nonce !== 'string' || dlJobs[opts.jobId]) return false;
+      var ctl = new AbortController();
+      dlJobs[opts.jobId] = ctl;
+      var b = bridge();
+      downloadInPage({
+        opts: opts, fetch: root.fetch.bind(root), origin: String(root.location.origin), signal: ctl.signal,
+        bridge: {
+          begin: function (info) { return b.dlBegin(opts.jobId, opts.nonce, info.url, info.status, info.total, info.offset, info.contentType); },
+          chunk: function (off, u8, total, done) {
+            return new Promise(function (resolve, reject) {
+              var id = ++dlAckId;
+              var timer = setTimeout(function () { delete dlAcks[id]; reject(new Error('no ack')); }, 60000);
+              dlAcks[id] = function (ok) { clearTimeout(timer); delete dlAcks[id]; ok ? resolve() : reject(new Error('chunk refused')); };
+              try { b.dlChunk(opts.jobId, opts.nonce, off, bytesToBase64(u8), total, !!done, id); } catch (e) { reject(e); }
+            });
+          },
+          end: function (r) { b.dlEnd(opts.jobId, opts.nonce, r.status, r.stage, r.error, r.chunks, r.bytes); }
+        }
+      }).then(function () { delete dlJobs[opts.jobId]; });
+      return true;
+    },
+    ack: function (id, ok) { var f = dlAcks[id]; if (f) f(!!ok); },
+    abort: function (jobId) { var c = dlJobs[jobId]; if (c) c.abort(); }
+  };
 
   // ---- UI (browser only) ----
   var doc = root.document;
