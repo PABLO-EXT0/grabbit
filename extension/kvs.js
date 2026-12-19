@@ -738,7 +738,7 @@
     currentPage,
     isChallenge,
     fileName,
-    LIMITS: { videos: 200, pages: 100, pauseMs: 300 },
+    LIMITS: { videos: 500, pages: 100, pauseMs: 300 },
     CHALLENGE_MESSAGE:
       "This site checks your browser first. Open the page in your browser (or GrabBit's browser on Android) and use the Download button there.",
   };

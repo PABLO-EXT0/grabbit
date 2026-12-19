@@ -152,4 +152,16 @@ class InBrowserTest {
         assertTrue(KvsPage.sharesSite("https://x.a.co.uk/", "https://a.co.uk/"))
         assertFalse(KvsPage.sharesSite("https://a.github.io/", "https://b.github.io/"))
     }
+
+    @Test fun rateLimitBackoffScheduleAndDetection() {
+        assertEquals(listOf(30_000L, 60_000L, 120_000L), InBrowser.RATE_BACKOFF_MS.take(3))
+        assertEquals(300_000L, InBrowser.RATE_BACKOFF_MS[3])
+        assertEquals(6, InBrowser.RATE_BACKOFF_MS.size)
+        assertTrue(InBrowser.START_GAP_MS >= 3_000L)
+        assertTrue(InBrowser.isRateLimited("HTTP 403: page HTTP 403"))
+        assertTrue(InBrowser.isRateLimited("HTTP 429: page HTTP 429"))
+        assertTrue(InBrowser.isRateLimited("bot check"))
+        assertFalse(InBrowser.isRateLimited("HTTP 404: page HTTP 404"))
+        assertFalse(InBrowser.isRateLimited("no video found on the page"))
+    }
 }

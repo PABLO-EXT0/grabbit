@@ -47,6 +47,8 @@ object InBrowserDownloader {
     private val sessions = ConcurrentHashMap<Long, InBrowser.Session>()
     private val resolvers = ConcurrentHashMap<Long, InBrowser.Resolver>()
     private val one = Mutex()
+    /** Job starts are spaced out: a playlist of page-resolved videos must not look like a burst. */
+    private val startGate = com.grabbit.android.service.SpacedGate(InBrowser.START_GAP_MS)
     private val random = SecureRandom()
     private val ackScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     /** How long the page may take to find the fresh /get_video/ link. */
@@ -128,6 +130,7 @@ object InBrowserDownloader {
         var attempts = 0
         var backoff = 2_000L
         var storageTried = false
+        startGate.pass()
         DirectDiagnostics.recordInBrowser(job.id, "start")
         while (true) {
             currentCoroutineContext().ensureActive()
@@ -217,21 +220,38 @@ object InBrowserDownloader {
         onProgress: suspend (downloaded: Long, total: Long, percent: Float, speedBps: Long) -> Unit
     ): Storage {
         val nonce = newNonce()
-        val resolver = InBrowser.Resolver(job.id, nonce, pageUrl, handle::topUrl)
+        var resolver = InBrowser.Resolver(job.id, nonce, pageUrl, handle::topUrl)
         resolvers[job.id] = resolver
         var capture: StorageCapture.Capture? = null
         try {
             val opts = JSONObject().put("jobId", job.id).put("nonce", nonce).put("pageUrl", pageUrl).put("maxHeight", job.maxHeight ?: 0)
-            DirectDiagnostics.recordInBrowser(job.id, "resolve-start")
-            if (handle.eval("(window.__grabbitDl.resolve($opts))")?.trim() != "true") {
-                return Storage.Fallback("the page could not start resolving")
-            }
-            val answer = withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
-                while (!resolver.result.isCompleted) {
-                    if (!handle.alive || !KvsPage.sameHost(handle.topUrl(), pageUrl)) return@withTimeoutOrNull null
-                    delay(100)
+            var rateTries = 0
+            var answer: InBrowser.Resolver.Answer?
+            while (true) {
+                DirectDiagnostics.recordInBrowser(job.id, "resolve-start")
+                if (handle.eval("(window.__grabbitDl.resolve($opts))")?.trim() != "true") {
+                    return Storage.Fallback("the page could not start resolving")
                 }
-                resolver.result.await()
+                answer = withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
+                    while (!resolver.result.isCompleted) {
+                        if (!handle.alive || !KvsPage.sameHost(handle.topUrl(), pageUrl)) return@withTimeoutOrNull null
+                        delay(100)
+                    }
+                    resolver.result.await()
+                }
+                // The site is rate-limiting (403/429/bot check): wait and ask again, never solve or get around it.
+                if (answer != null && answer.url == null && InBrowser.isRateLimited(answer.error) && rateTries < InBrowser.RATE_BACKOFF_MS.size) {
+                    val wait = InBrowser.RATE_BACKOFF_MS[rateTries++]
+                    DirectDiagnostics.recordInBrowser(job.id, "rate-limited", null, 0, 0, 0, "try $rateTries, waiting ${wait / 1000} s")
+                    dao.updateStatus(job.id, JobStatus.RUNNING, InBrowser.RATE_LIMIT_TEXT)
+                    delay(wait)
+                    dao.updateStatus(job.id, JobStatus.RUNNING, null)
+                    resolvers.remove(job.id, resolver)
+                    resolver = InBrowser.Resolver(job.id, nonce, pageUrl, handle::topUrl)
+                    resolvers[job.id] = resolver
+                    continue
+                }
+                break
             }
             if (answer == null) {
                 if (!handle.alive || !KvsPage.sameHost(handle.topUrl(), pageUrl)) {
