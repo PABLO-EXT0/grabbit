@@ -25,7 +25,7 @@ cd android && gradle testDebugUnitTest
 - Extension sends only cookies for the MP4 host, and only when it shares the page's registrable domain (last two labels).
 
 ## Known issues / tech debt
-- Not tried on a real browser or phone. Verified live only against kvs-demo.com (desktop resolve + ranged GET 206). pimpbunny.com returns a Bunny Shield challenge to plain fetches, so desktop direct resolve can't work there; use the extension.
+- Not tried on a real browser or phone. Verified live only against kvs-demo.com (desktop resolve + ranged GET 206). playlist-site.example returns a Bunny Shield challenge to plain fetches, so desktop direct resolve can't work there; use the extension.
 - Real-page fixtures are duplicated in three test dirs (~1.3 MB total).
 - Desktop re-resolve of an expired extension-sent MP4 (kind=file with page_url) isn't implemented; only kind=ytdlp KVS jobs re-resolve.
 

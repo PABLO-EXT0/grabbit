@@ -41,7 +41,7 @@ object KvsResolver {
     class NoVideoException(message: String) : IllegalStateException(message)
 
     private val VIDEO_PATH = Regex("^(/[a-z]{2})?/videos?/(\\d+)(/|$)", RegexOption.IGNORE_CASE)
-    // /videos/<slug>/ without an id (sites like pimpbunny): not a sort or paging page of a listing
+    // /videos/<slug>/ without an id (sites like the playlist site): not a sort or paging page of a listing
     private val SLUG_VIDEO_PATH = Regex("^(/[a-z]{2})?/videos?/([^/]+)(/|$)", RegexOption.IGNORE_CASE)
     private val LISTING_WORDS = setOf(
         "page", "latest", "new", "newest", "top", "top-rated", "most-popular", "popular", "most-viewed", "random",
@@ -164,7 +164,7 @@ object KvsResolver {
         }
     }
 
-    // ---- Astro "OpenPlayer" pages (pimpbunny) -----------------------------------------------------------
+    // ---- Astro "OpenPlayer" pages (the playlist site) -----------------------------------------------------------
 
     private val PLAYER_COMPONENT = Regex("OpenPlayer|VideoPlayer", RegexOption.IGNORE_CASE)
 

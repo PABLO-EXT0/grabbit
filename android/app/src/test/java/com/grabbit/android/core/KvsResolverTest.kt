@@ -159,7 +159,7 @@ class KvsResolverTest {
         }
     }
 
-    // ---- real pages (kvs-demo.com fixtures, pimpbunny challenge) ----------------------------------------
+    // ---- real pages (kvs-demo.com fixtures, the playlist site challenge) ----------------------------------------
 
     private fun fixture(name: String): String =
         javaClass.classLoader!!.getResourceAsStream("kvs/$name")!!.bufferedReader().use { it.readText() }
@@ -229,12 +229,12 @@ class KvsResolverTest {
         assertTrue(KvsResolver.pagers(html, base).none { it.page != null })
     }
 
-    @Test fun pimpbunnyChallengeIsDetected() {
+    @Test fun playlistSiteChallengeIsDetected() {
         val html = fixture("real_pb_challenge.html")
         assertTrue(KvsResolver.isChallenge(200, html))
         assertTrue(KvsResolver.isChallenge(403, html))
         assertFalse(KvsResolver.isVideoPage(html))
-        assertTrue(KvsResolver.videoLinks(html, "https://pimpbunny.com/models/x/").isEmpty())
+        assertTrue(KvsResolver.videoLinks(html, "https://playlist-site.example/models/x/").isEmpty())
     }
 
     @Test fun mediaRequestCarriesSessionCookiesAcrossRedirect() {
@@ -316,7 +316,7 @@ class KvsResolverTest {
         assertEquals(listOf("${playlistUrl}?page=2"), pagers)
     }
 
-    // ---- Astro OpenPlayer pages (synthetic fixtures mirroring pimpbunny) -------------------------------
+    // ---- Astro OpenPlayer pages (synthetic fixtures mirroring the playlist site) -------------------------------
 
     private fun fx(name: String): String =
         javaClass.classLoader!!.getResourceAsStream("kvs/$name")!!.bufferedReader().use { it.readText() }

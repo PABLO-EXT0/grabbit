@@ -6,7 +6,7 @@ table + `dedupe` adds (grabbit/core/db.py page_key, queue.py, ipc_server.py); `_
 crawl (assets/kvs_page.js), permalink WEBVIEW jobs with 403 backoff, Browser WebView kept alive across tabs.
 
 ## Open bugs (PABLO, desktop 1.5.9, Chrome/Brave)
-1. **Concurrent playlists clash.** "Download all" on 3 pimpbunny profile tabs at once (136, 138, 48 videos): extension said
+1. **Concurrent playlists clash.** "Download all" on 3 playlist-site profile tabs at once (136, 138, 48 videos): extension said
    sent 97/136, 106/138, and 19 sent + 28 "could not be sent"; the app showed only 56 jobs (stuck at 56 for a while, then 58, 59).
    Suspects (unverified): background.js `redirectOf` webRequest listeners not isolated per tab/request, so concurrent
    resolves steal or cancel each other's captured storage link; native host/ipc_server dropping concurrent adds; the
@@ -21,8 +21,8 @@ crawl (assets/kvs_page.js), permalink WEBVIEW jobs with 403 backoff, Browser Web
 
 ## How to test
 Real-browser harness idea (from 1.5.9 E2E, scratch not committed): Chromium + `--load-extension=extension`, xvfb,
-real native host manifest, headless app (QT_QPA_PLATFORM=offscreen), fake pimpbunny-shaped HTTPS site via
-`--host-resolver-rules="MAP pimpbunny.com 127.0.0.1:443, MAP st1.pimpbunny.com 127.0.0.1:443"` + `--ignore-certificate-errors`.
+real native host manifest, headless app (QT_QPA_PLATFORM=offscreen), fake playlist-site-shaped HTTPS site via
+`--host-resolver-rules="MAP playlist-site.example 127.0.0.1:443, MAP st1.playlist-site.example 127.0.0.1:443"` + `--ignore-certificate-errors`.
 Repro with 3 tabs/profiles at once; expect 322 jobs, then a re-run skipping all.
 Suites: `node --test extension/tests/*.test.js`, `.venv/bin/python -m pytest -q`, `ruff check .`,
 `cd android && gradle testDebugUnitTest` (SDK install to /tmp/android-sdk; no gradlew; Maven may 429).

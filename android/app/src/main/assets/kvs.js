@@ -150,7 +150,7 @@
   }
 
 
-  // ---- Astro "OpenPlayer" pages (pimpbunny): <astro-island component-url=".../OpenPlayer.js" props="..."> ----
+  // ---- Astro "OpenPlayer" pages (the playlist site): <astro-island component-url=".../OpenPlayer.js" props="..."> ----
 
   const PLAYER_COMPONENT = /OpenPlayer|VideoPlayer/i;
   const AD_HOST =

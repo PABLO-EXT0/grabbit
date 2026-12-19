@@ -5,7 +5,7 @@ const require = createRequire(import.meta.url);
 await import("../kvs.js");
 const page = require("../../android/app/src/main/assets/kvs_page.js");
 
-const PAGE = "https://pimpbunny.com/playlists/1/x/?video=a";
+const PAGE = "https://playlist-site.example/playlists/1/x/?video=a";
 const island = (srcs) => {
   const props = { sources: [1, srcs.map(([n, u]) => [0, { name: [0, n], src: [0, u] }])] };
   return `<astro-island component-url="/OpenPlayer.js" props="${JSON.stringify(props).replace(/"/g, "&quot;")}"></astro-island>`;
@@ -17,7 +17,7 @@ function harness({ ignoreRange = false, status = 200, restart = false } = {}) {
   const fetch = async (url, init = {}) => {
     if (url.includes("?video=")) {
       log.mints++;
-      const html = island([["720p", `https://pimpbunny.com/get_video/1/t${log.mints}/720.mp4/`], ["360p", "https://pimpbunny.com/get_video/1/t/360.mp4/"]]);
+      const html = island([["720p", `https://playlist-site.example/get_video/1/t${log.mints}/720.mp4/`], ["360p", "https://playlist-site.example/get_video/1/t/360.mp4/"]]);
       return new Response(html, { status: 200, headers: { "content-type": "text/html" } });
     }
     log.urls.push(url);
@@ -34,7 +34,7 @@ function harness({ ignoreRange = false, status = 200, restart = false } = {}) {
     chunk: async (off, u8, total, done) => { log.chunks.push({ off, len: u8.length, total, done, bytes: u8 }); },
     end: (r) => { log.end = r; },
   };
-  return { log, d: (opts) => ({ opts: { jobId: 1, nonce: "n", pageUrl: PAGE, maxHeight: 720, offset: 0, chunk: 2000, ...opts }, fetch, origin: "https://pimpbunny.com", bridge }) };
+  return { log, d: (opts) => ({ opts: { jobId: 1, nonce: "n", pageUrl: PAGE, maxHeight: 720, offset: 0, chunk: 2000, ...opts }, fetch, origin: "https://playlist-site.example", bridge }) };
 }
 const joined = (log) => Buffer.concat(log.chunks.map((c) => Buffer.from(c.bytes)));
 

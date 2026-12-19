@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TapChoiceTest {
-    private val page = "https://pimpbunny.com/playlists/60376/ruth-lee65/?video=ruth"
+    private val page = "https://playlist-site.example/playlists/60376/ruth-lee65/?video=ruth"
     private val generic = "https://example.com/watch/42"
     private val full = "https://st1.example.com/get_file/7/abc/12000/12345/12345_720p.mp4/?t=1"
     private val preview = "https://st1.example.com/get_file/7/abc/12000/12345/12345_preview.mp4/"
@@ -27,7 +27,7 @@ class TapChoiceTest {
 
     @Test
     fun cRecordedRequestWhenSrcIsBlobOrEmpty() {
-        assertEquals('c', BrowserCompat.decideTap("blob:https://pimpbunny.com/x", page, recorded = listOf(full)).step)
+        assertEquals('c', BrowserCompat.decideTap("blob:https://playlist-site.example/x", page, recorded = listOf(full)).step)
         val d = BrowserCompat.decideTap("", page, recorded = listOf(full))
         assertEquals(BrowserCompat.VideoTapPlan.Direct(full), d.plan)
     }
@@ -47,8 +47,8 @@ class TapChoiceTest {
 
     @Test
     fun getVideoPreviewIsIgnoredForTheFullSource() {
-        val pv = "https://pimpbunny.com/get_video/12/0123456789abcdef/205000/205555/205555_preview.mp4/"
-        val fv = "https://st43.pimpbunny.com/get_video/12/0123456789abcdef/205000/205555/205555_1080p.mp4/"
+        val pv = "https://playlist-site.example/get_video/12/0123456789abcdef/205000/205555/205555_preview.mp4/"
+        val fv = "https://st43.playlist-site.example/get_video/12/0123456789abcdef/205000/205555/205555_1080p.mp4/"
         assertEquals(fv, BrowserCompat.chooseRecorded(listOf(pv, fv), pv, page))
         assertNull(BrowserCompat.chooseRecorded(listOf(pv), null, page))
     }
@@ -109,7 +109,7 @@ class TapChoiceTest {
     @Test
     fun playlistVideoQueryIsAKvsVideoPage() {
         assertTrue(BrowserCompat.isKvsVideoPage(page))
-        assertFalse(BrowserCompat.isKvsVideoPage("https://pimpbunny.com/playlists/60376/ruth-lee65/"))
+        assertFalse(BrowserCompat.isKvsVideoPage("https://playlist-site.example/playlists/60376/ruth-lee65/"))
     }
 
     @Test

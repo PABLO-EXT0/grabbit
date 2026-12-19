@@ -99,7 +99,7 @@ test("fileName strips unsafe characters", () => {
   assert.equal(K.fileName(""), "video.mp4");
 });
 
-// --- real pages (kvs-demo.com; pimpbunny.com is a Bunny Shield challenge) ---
+// --- real pages (kvs-demo.com; playlist-site.example is a Bunny Shield challenge) ---
 const VIDEO_URL = "https://www.kvs-demo.com/video/2188/easy/";
 const LIST_URL = "https://www.kvs-demo.com/playlists/1/pop/";
 const FRAGMENT_URL = `${LIST_URL}?mode=async&function=get_block&block_id=playlist_view_playlist_view&sort_by=added2fav_date&from=2`;
@@ -163,11 +163,11 @@ test("real model page: nine videos with titles, no pager", () => {
   assert.deepEqual(K.pagers(html, url), []);
 });
 
-test("real pimpbunny page is a bot challenge", () => {
-  const html = fixture("real_pimpbunny.html");
+test("real playlist-site page is a bot challenge", () => {
+  const html = fixture("real_playlist_site.html");
   assert.ok(K.isChallenge(html, 403));
   assert.ok(K.isChallenge(html, 200));
-  assert.ok(!K.isVideoPage("https://pimpbunny.com/videos/1/x/", html));
+  assert.ok(!K.isVideoPage("https://playlist-site.example/videos/1/x/", html));
 });
 
 test("back and first links are not pagers", () => {
@@ -203,7 +203,7 @@ test("playlist ?video= links are videos, ?page= and video= are never mixed up", 
   assert.equal(globalThis.GrabbitKVS.playlistVideo("https://pb.test/playlists/60376/some-list/"), "");
 });
 
-// ---- Astro OpenPlayer pages (synthetic fixtures mirroring pimpbunny's structure) ----------------------
+// ---- Astro OpenPlayer pages (synthetic fixtures mirroring the playlist site's structure) ----------------------
 
 const PB = "https://pb.example.com/de/playlists/21297/example-list/";
 
