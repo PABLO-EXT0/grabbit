@@ -50,7 +50,7 @@ object InBrowserDownloader {
     fun unregister(handle: BrowserHandle) { handles.remove(handle) }
 
     internal fun handleFor(pageUrl: String?): BrowserHandle? =
-        handles.lastOrNull { it.alive && KvsPage.sharesSite(it.topUrl(), pageUrl) }
+        handles.lastOrNull { it.alive && KvsPage.sameHost(it.topUrl(), pageUrl) }
 
     // ---- called by the page through the bridge (JavaBridge thread) ----
 
@@ -59,6 +59,7 @@ object InBrowserDownloader {
 
     fun onChunk(jobId: Long, nonce: String?, offset: Long, b64: String?, total: Long, done: Boolean, ackId: Int) {
         val s = sessions[jobId] ?: return
+        if (!s.authorized(jobId, nonce)) return // not our page: no ack, nothing to learn
         val r = s.acceptBase64(jobId, nonce, offset, b64, total, done)
         if (r != InBrowser.Accept.OK) DirectDiagnostics.recordInBrowser(jobId, "chunk-rejected ${r.name}", null, 0, s.expected, s.chunks)
         s.ack(ackId, r == InBrowser.Accept.OK)
@@ -98,6 +99,7 @@ object InBrowserDownloader {
         val host = BrowserCompat.hostOf(pageUrl)
         var waiting = false
         var attempts = 0
+        var backoff = 2_000L
         DirectDiagnostics.recordInBrowser(job.id, "start")
         while (true) {
             currentCoroutineContext().ensureActive()
@@ -117,6 +119,8 @@ object InBrowserDownloader {
             val outcome = runOnce(handle, dao, job, pageUrl, part, onProgress)
             if (outcome == null) { // the tab went away or went quiet: wait for it and resume from the .part size
                 if (++attempts > MAX_INTERRUPTS) error("The Browser tab kept interrupting the download.")
+                delay(backoff)
+                backoff = (backoff * 2).coerceAtMost(30_000L)
                 continue
             }
             if (outcome.ok) break
@@ -170,7 +174,7 @@ object InBrowserDownloader {
             while (!session.result.isCompleted) {
                 currentCoroutineContext().ensureActive()
                 delay(250)
-                if (!handle.alive || !KvsPage.sharesSite(handle.topUrl(), pageUrl) || session.idleMs() > IDLE_LIMIT_MS) {
+                if (!handle.alive || !KvsPage.sameHost(handle.topUrl(), pageUrl) || session.idleMs() > IDLE_LIMIT_MS) {
                     DirectDiagnostics.recordInBrowser(job.id, "interrupted", session.freshUrl, 0, session.expected, session.chunks)
                     return null
                 }

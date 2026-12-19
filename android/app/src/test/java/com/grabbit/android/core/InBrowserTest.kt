@@ -117,4 +117,39 @@ class InBrowserTest {
         assertFalse(out.contains("acctoken"))
         DirectDiagnostics.clear()
     }
+
+    @Test fun ioErrorFailsTheJobInsteadOfThrowing() {
+        val dir = File.createTempFile("inbrdir", "").also { it.delete(); it.mkdirs() }
+        val part = File(dir, "p.part")
+        val s = session(part = part)
+        assertEquals("ok", s.begin(7, "nonce1", media, 100, 0))
+        part.mkdirs() // a directory where the file should be: RandomAccessFile throws
+        assertEquals(InBrowser.Accept.IO_ERROR, s.accept(7, "nonce1", 0, ByteArray(4), 100, false))
+        val o = s.result.getCompleted()
+        assertFalse(o.ok)
+        assertEquals(InBrowser.WRITE_FAILED, InBrowser.failureText(o.status, o.stage, o.error))
+    }
+
+    @Test fun growthPastDeclaredTotalIsRefused() {
+        val s = session()
+        assertEquals("ok", s.begin(7, "nonce1", media, 10, 0))
+        assertEquals(InBrowser.Accept.TOO_BIG, s.accept(7, "nonce1", 0, ByteArray(11), 10, false))
+        assertEquals(InBrowser.Accept.OK, s.accept(7, "nonce1", 0, ByteArray(10), 10, true))
+        assertEquals("reject", session().begin(7, "nonce1", media, InBrowser.MAX_TOTAL_BYTES + 1, 0))
+    }
+
+    @Test fun exactHostRequiredForTabAndNonce() {
+        assertFalse(KvsPage.sameHost("https://evil.pimpbunny.com/x", page))
+        assertTrue(KvsPage.sameHost("https://www.pimpbunny.com/x", page))
+        val s = session(top = "https://evil.pimpbunny.com/x")
+        assertFalse(s.authorized(7, "nonce1"))
+        assertEquals("reject", s.begin(7, "nonce1", media, 10, 0))
+        assertEquals("reject", session().begin(7, "nonce1", "https://cdn.pimpbunny.com/get_video/1/", 10, 0))
+    }
+
+    @Test fun sharesSiteKnowsMultiPartSuffixes() {
+        assertFalse(KvsPage.sharesSite("https://a.co.uk/", "https://b.co.uk/"))
+        assertTrue(KvsPage.sharesSite("https://x.a.co.uk/", "https://a.co.uk/"))
+        assertFalse(KvsPage.sharesSite("https://a.github.io/", "https://b.github.io/"))
+    }
 }

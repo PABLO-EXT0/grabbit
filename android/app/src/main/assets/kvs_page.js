@@ -319,11 +319,13 @@
             var step = await reader.read();
             if (step.done) break;
             var v = step.value;
+            if (total > 0 && pos + held + v.length > total + skip) throw new Error('Download was cut short');
             if (skip > 0) { var cut = Math.min(skip, v.length); v = v.subarray(cut); skip -= cut; }
             if (!v.length) continue;
             parts.push(v); held += v.length;
             if (held >= chunk) await flush(false);
           }
+          if (total > 0 && pos + held !== total) throw new Error('Download was cut short');
           await flush(true);
           break;
         }
@@ -333,6 +335,8 @@
         if (!began && begin(206, ct) === 'restart') { offset = 0; continue; }
         var buf = new Uint8Array(await r.arrayBuffer());
         if (!buf.length) throw new Error('empty answer');
+        if (buf.length !== cr.end - cr.start + 1) throw new Error('Download was cut short');
+        if (total > 0 && offset + buf.length > total) throw new Error('Download was cut short');
         var last = total > 0 ? offset + buf.length >= total : buf.length < chunk;
         await send(offset, buf, last);
         offset += buf.length;
@@ -355,7 +359,14 @@
   // ---- in-browser download glue (browser only) ----
   var dlJobs = {};
   var dlAcks = {};
-  var dlAckId = 0;
+  function newAckId() {
+    var id;
+    do {
+      try { var a = new Uint32Array(1); root.crypto.getRandomValues(a); id = (a[0] >>> 1) || 1; }
+      catch (e) { id = 1 + Math.floor(Math.random() * 0x7ffffffe); }
+    } while (dlAcks[id]);
+    return id;
+  }
   root.__grabbitDl = {
     start: function (opts) {
       if (!opts || typeof opts.jobId !== 'number' || typeof opts.nonce !== 'string' || dlJobs[opts.jobId]) return false;
@@ -368,19 +379,23 @@
           begin: function (info) { return b.dlBegin(opts.jobId, opts.nonce, info.url, info.status, info.total, info.offset, info.contentType); },
           chunk: function (off, u8, total, done) {
             return new Promise(function (resolve, reject) {
-              var id = ++dlAckId;
+              var id = newAckId();
               var timer = setTimeout(function () { delete dlAcks[id]; reject(new Error('no ack')); }, 60000);
-              dlAcks[id] = function (ok) { clearTimeout(timer); delete dlAcks[id]; ok ? resolve() : reject(new Error('chunk refused')); };
+              dlAcks[id] = { job: opts.jobId, fn: function (ok) { clearTimeout(timer); delete dlAcks[id]; ok ? resolve() : reject(new Error('chunk refused')); } };
               try { b.dlChunk(opts.jobId, opts.nonce, off, bytesToBase64(u8), total, !!done, id); } catch (e) { reject(e); }
             });
           },
           end: function (r) { b.dlEnd(opts.jobId, opts.nonce, r.status, r.stage, r.error, r.chunks, r.bytes); }
         }
-      }).then(function () { delete dlJobs[opts.jobId]; });
+      }).then(function () { if (dlJobs[opts.jobId] === ctl) delete dlJobs[opts.jobId]; });
       return true;
     },
-    ack: function (id, ok) { var f = dlAcks[id]; if (f) f(!!ok); },
-    abort: function (jobId) { var c = dlJobs[jobId]; if (c) c.abort(); }
+    ack: function (id, ok) { var f = dlAcks[id]; if (f) f.fn(!!ok); },
+    abort: function (jobId) {
+      var c = dlJobs[jobId];
+      if (c) { c.abort(); delete dlJobs[jobId]; }
+      Object.keys(dlAcks).forEach(function (k) { var a = dlAcks[k]; if (a && a.job === jobId) a.fn(false); });
+    }
   };
 
   // ---- UI (browser only) ----

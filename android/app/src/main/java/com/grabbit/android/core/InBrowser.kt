@@ -2,6 +2,7 @@ package com.grabbit.android.core
 
 import kotlinx.coroutines.CompletableDeferred
 import java.io.File
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.Base64
 
@@ -25,10 +26,15 @@ object InBrowser {
 
     fun waitingText(host: String?) = "Waiting for GrabBit's Browser tab on ${host ?: "the site"}"
 
+    /** Hard cap for one in-browser job. */
+    const val MAX_TOTAL_BYTES = 8L * 1024 * 1024 * 1024
+    const val WRITE_FAILED = "Couldn't write the file (storage full?)"
+
     const val REFUSED_403 = "The site refused the download even from the browser (HTTP 403)."
 
     /** The message for a failed in-page download. */
     fun failureText(status: Int, stage: String, error: String): String = when {
+        stage == "write" -> WRITE_FAILED
         status == 403 -> REFUSED_403
         status == 410 -> KvsResolver.LINK_EXPIRED
         status in 400..599 -> "Server refused the download (HTTP $status)"
@@ -39,7 +45,7 @@ object InBrowser {
     /** Where a resumed download continues: the bytes already in the .part file (0 when none). */
     fun resumeOffset(partLength: Long): Long = partLength.coerceAtLeast(0L)
 
-    enum class Accept { OK, BAD_JOB, BAD_NONCE, WRONG_TAB, NOT_STARTED, OUT_OF_ORDER, TOO_BIG, BAD_DATA, FINISHED }
+    enum class Accept { OK, BAD_JOB, BAD_NONCE, WRONG_TAB, NOT_STARTED, OUT_OF_ORDER, TOO_BIG, BAD_DATA, FINISHED, IO_ERROR }
 
     class Outcome(val ok: Boolean, val status: Int, val stage: String, val error: String, val chunks: Int, val bytes: Long)
 
@@ -72,24 +78,35 @@ object InBrowser {
         private fun check(jobId: Long, nonce: String?): Accept? = when {
             jobId != this.jobId -> Accept.BAD_JOB
             nonce == null || nonce != this.nonce -> Accept.BAD_NONCE
-            !KvsPage.sharesSite(topUrl(), jobPageUrl) -> Accept.WRONG_TAB
+            !KvsPage.sameHost(topUrl(), jobPageUrl) -> Accept.WRONG_TAB
             else -> null
+        }
+
+        /** True when the call carries this job's id and nonce and comes from the job's own tab. */
+        fun authorized(jobId: Long, nonce: String?): Boolean = check(jobId, nonce) == null
+
+        private fun ioFailed() {
+            finished = true
+            result.complete(Outcome(false, 0, "write", WRITE_FAILED, chunks, expected))
         }
 
         /** "ok", "restart" (the page must start again at 0) or "reject". */
         @Synchronized
         fun begin(jobId: Long, nonce: String?, url: String?, total: Long, offset: Long): String {
             if (check(jobId, nonce) != null || finished || started) return "reject"
-            if (url == null || !NavigationPolicy.isWebUrl(url) || !KvsPage.sharesSite(url, jobPageUrl)) return "reject"
+            if (url == null || !NavigationPolicy.isWebUrl(url) || !KvsPage.sameHost(url, jobPageUrl)) return "reject"
+            if (total > MAX_TOTAL_BYTES) return "reject"
             started = true
             freshUrl = url
             this.total = total
             lastActivity = now()
             val sameFile = storedTotal <= 0 || total <= 0 || storedTotal == total
-            if (offset == expected && sameFile && part.length() == offset) return "ok"
-            // Different file size or a part file that does not match: start over.
-            part.delete()
-            part.parentFile?.mkdirs()
+            try {
+                if (offset == expected && sameFile && part.length() == offset) return "ok"
+                // Different file size or a part file that does not match: start over.
+                part.delete()
+                part.parentFile?.mkdirs()
+            } catch (e: IOException) { ioFailed(); return "reject" } catch (e: SecurityException) { ioFailed(); return "reject" }
             expected = 0L
             return "restart"
         }
@@ -102,12 +119,16 @@ object InBrowser {
             if (bytes.size > MAX_CHUNK_BYTES) return Accept.TOO_BIG
             if (bytes.isEmpty() && !done) return Accept.BAD_DATA
             if (offset != expected) return Accept.OUT_OF_ORDER // earlier = duplicate, later = a gap
-            if (bytes.isNotEmpty()) RandomAccessFile(part, "rw").use { f ->
-                f.seek(offset)
-                f.write(bytes)
-            }
+            if (expected + bytes.size > MAX_TOTAL_BYTES) return Accept.TOO_BIG
+            if (this.total > 0 && expected + bytes.size > this.total) return Accept.TOO_BIG // no growth past the declared size
+            if (bytes.isNotEmpty()) try {
+                RandomAccessFile(part, "rw").use { f ->
+                    f.seek(offset)
+                    f.write(bytes)
+                }
+            } catch (e: IOException) { ioFailed(); return Accept.IO_ERROR } catch (e: SecurityException) { ioFailed(); return Accept.IO_ERROR }
             expected += bytes.size
-            if (total > 0) this.total = total
+            if (total in 1..MAX_TOTAL_BYTES && this.total <= 0) this.total = total
             chunks++
             lastActivity = now()
             if (done) finished = true
