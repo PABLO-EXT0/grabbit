@@ -703,8 +703,8 @@
         break;
       }
       let done = false;
-      for (let attempt = 0; attempt < 2 && !done; attempt++) {
-        if (attempt) await o.sleep(gapMs); // a failed resolve/send: give the site a moment before the retry
+      for (let attempt = 0; attempt < (o.attempts ?? 4) && !done; attempt++) {
+        if (attempt) await o.sleep(gapMs * attempt); // a failed resolve/send: a growing pause before the retry
         o.progress?.({ index: i + 1, total: links.length, title: link.title ?? "", state: attempt ? "retrying" : "resolving" });
         let item = null;
         try {
@@ -730,8 +730,55 @@
     return out;
   }
 
+  /**
+   * Queue every video in the app at once, as page-link jobs: no video page is read here, the
+   * browser finds each file's link later, when the app is about to download it.
+   *   sendMany(links) -> {ok, results: [{ok, id?, skipped?, error?}]} (one answer per link),
+   *   sleep(ms), stopped() -> bool, progress({index, total, state}).
+   */
+  async function queueAll(links, o) {
+    const size = o.chunk ?? 100;
+    const gapMs = o.gapMs ?? 1000;
+    const out = { sent: 0, skipped: 0, failed: 0, stopped: false, legacy: false, error: "" };
+    for (let from = 0; from < links.length; from += size) {
+      if (o.stopped?.()) {
+        out.stopped = true;
+        break;
+      }
+      const chunk = links.slice(from, from + size);
+      let results = null;
+      for (let attempt = 0; attempt < (o.attempts ?? 4) && !results; attempt++) {
+        if (attempt) await o.sleep(gapMs * attempt);
+        const reply = await o.sendMany(chunk);
+        if (reply?.ok && Array.isArray(reply.results)) results = reply.results;
+        else out.error ||= reply?.error ?? "";
+      }
+      if (!results) {
+        out.failed += chunk.length;
+        continue;
+      }
+      for (let i = 0; i < chunk.length; i++) {
+        const r = results[i];
+        if (!r?.ok) (out.failed++, (out.error ||= r?.error ?? ""));
+        else if (r.skipped) out.skipped++;
+        else out.sent++;
+      }
+      o.progress?.({ index: Math.min(from + size, links.length), total: links.length, state: "queued" });
+    }
+    return out;
+  }
+
+  /** "Sent 90, already had 40, failed 6 (of 136): reason." */
+  function summary(r, total) {
+    const parts = [`sent ${r.sent}`, `already had ${r.skipped}`, `failed ${r.failed}`];
+    const text = `${parts.join(", ")} (of ${total})`;
+    return text[0].toUpperCase() + text.slice(1) + (r.failed && r.error ? `: ${r.error}` : "") + ".";
+  }
+
   globalThis.GrabbitKVS = {
     sendAll,
+    queueAll,
+    summary,
     runBatch,
     parseFlashvars,
     decodeUrl,

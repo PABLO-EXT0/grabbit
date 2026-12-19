@@ -29,7 +29,8 @@ class FileServer(ThreadingHTTPServer):
         self.files = files
         # Flaky mode: this many GET responses are cut off halfway through the body.
         self.drops = 0
-        self.errors = 0  # this many GET responses are a 503
+        self.errors = 0  # this many GET responses are an error
+        self.error_status = 503
         self.gone: dict[str, int] = {}  # name -> this many GETs of it are a 410
         self.ranges = True  # False: Range is ignored and Accept-Ranges is not sent
         self.advertise_ranges = False  # claim Accept-Ranges even when ranges is False
@@ -83,7 +84,7 @@ class _Handler(BaseHTTPRequestHandler):
             if error:
                 self.server.errors -= 1
         if error:
-            self._empty(503, {})
+            self._empty(self.server.error_status, {})
             return
         with self.server.lock:
             gone = body and self.server.gone.get(name, 0) > 0

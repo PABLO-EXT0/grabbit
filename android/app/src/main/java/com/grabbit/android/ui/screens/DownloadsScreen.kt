@@ -117,8 +117,17 @@ fun DownloadsScreen(
     onResumeAll: () -> Unit,
     onShare: (List<DownloadJob>) -> Unit,
     onDelete: (List<DownloadJob>, deleteFiles: Boolean) -> Unit,
+    compressedPaths: Set<String> = emptySet(),
+    compressStatus: Map<Long, String> = emptyMap(),
+    compressPreset: com.grabbit.android.data.prefs.CompressMode = com.grabbit.android.data.prefs.CompressMode.OFF,
+    onCompress: (List<DownloadJob>, com.grabbit.android.data.prefs.CompressMode) -> Unit = { _, _ -> },
     actions: JobActions
 ) {
+    var showCompress by rememberSaveable { mutableStateOf(false) }
+    if (showCompress) {
+        CompressScreen(jobs, compressedPaths, compressStatus, compressPreset, onCompress) { showCompress = false }
+        return
+    }
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -198,6 +207,7 @@ fun DownloadsScreen(
                             canPause = jobs.any { it.status == JobStatus.RUNNING || it.status == JobStatus.QUEUED },
                             canResume = jobs.any { it.status == JobStatus.PAUSED },
                             canClear = finished.isNotEmpty(),
+                            onCompress = { showCompress = true },
                             onPauseAll = onPauseAll,
                             onResumeAll = onResumeAll,
                             onClear = { removal = Removal(finished, clearing = true) }
@@ -481,6 +491,7 @@ private fun OverflowMenu(
     canPause: Boolean,
     canResume: Boolean,
     canClear: Boolean,
+    onCompress: () -> Unit,
     onPauseAll: () -> Unit,
     onResumeAll: () -> Unit,
     onClear: () -> Unit
@@ -494,6 +505,7 @@ private fun OverflowMenu(
             listOf(
                 Triple("Pause all", canPause, onPauseAll),
                 Triple("Resume all", canResume, onResumeAll),
+                Triple("Compress videos…", true, onCompress),
                 Triple("Clear completed…", canClear, onClear)
             ).forEach { (label, enabled, action) ->
                 DropdownMenuItem(

@@ -59,6 +59,18 @@ class HistoryPage:
     limit: int
 
 
+def _clean_headers(headers: Mapping[str, str] | None) -> dict[str, str]:
+    kept = {}
+    for name, value in (headers or {}).items():
+        if not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name):
+            raise ValueError(f"invalid header name {name!r}")
+        if not value.isascii() or any(c in value for c in "\r\n\0"):
+            raise ValueError(f"invalid value for header {name}")
+        if name.lower() not in ENGINE_HEADERS:
+            kept[name] = value
+    return kept
+
+
 class Manager:
     """Queue control. Downloads run only inside `async with manager:` (or after start()).
 
@@ -144,6 +156,7 @@ class Manager:
         title: str | None = None,
         apply_rules: bool = True,
         dedupe: bool = False,
+        needs_link: bool = False,
     ) -> int:
         """Queue a download into `dest` (a directory or a file name) and return its id.
 
@@ -157,10 +170,15 @@ class Manager:
         `page_url` is the web page a stream came from, for `use_ytdlp`. With `categorize`
         the file goes into a subfolder (Video, Audio, ...) chosen by its extension.
         `title` (a page download only) names the file when yt-dlp finds no title of its own.
+
+        With `needs_link` the URL is only the video's web page: the job waits until the browser
+        extension sends the file's own link (`links_wanted`, `attach_link`).
         """
         parsed = _web_url(url)
         if parsed is None:
             raise ValueError("only http and https URLs can be downloaded")
+        if needs_link:
+            kind = "file"
         if kind is None:
             kind = "stream" if parsed.path.lower().endswith((".m3u8", ".mpd")) else "file"
         if kind not in ("file", "stream", "ytdlp", "link"):
@@ -188,14 +206,7 @@ class Manager:
             segments = rule.max_segments if rule and rule.max_segments else DEFAULT_SEGMENTS
         if not 1 <= segments <= MAX_SEGMENTS:
             raise ValueError(f"segments must be between 1 and {MAX_SEGMENTS}")
-        kept = {}
-        for name, value in (headers or {}).items():
-            if not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name):
-                raise ValueError(f"invalid header name {name!r}")
-            if not value.isascii() or any(c in value for c in "\r\n\0"):
-                raise ValueError(f"invalid value for header {name}")
-            if name.lower() not in ENGINE_HEADERS:
-                kept[name] = value
+        kept = _clean_headers(headers)
         folder = str(dest).endswith((os.sep, os.altsep or os.sep))  # Windows also takes "/"
         target = os.path.abspath(dest) + (os.sep if folder else "")
         job_id = self._db.add(
@@ -210,6 +221,7 @@ class Manager:
             title,
             rule.profile if rule else None,
             dedupe,
+            needs_link,
         )
         self._queue.emit(job_id)
         return job_id
@@ -305,6 +317,38 @@ class Manager:
     def list(self) -> list[Job]:
         self._queue.recover()
         return self._db.list()
+
+    def links_wanted(self) -> list[Job]:
+        """Jobs the browser should send a link for now (at most `max_jobs` in flight)."""
+        return self._queue.links_wanted()
+
+    def links_waiting(self) -> int:
+        """How many jobs still wait for the browser's link."""
+        return sum(j.link_state in ("need", "asked") for j in self._db.list("queued"))
+
+    def attach_link(self, job_id: int, url: str, headers: Mapping[str, str] | None = None) -> None:
+        """Give a waiting job the file's own address; it starts as soon as a slot is free."""
+        if _web_url(url) is None:
+            raise ValueError("only http and https URLs can be downloaded")
+        self._queue.attach_link(job_id, url, _clean_headers(headers))
+
+    def link_failed(
+        self,
+        job_id: int,
+        error: str = "",
+        *,
+        rate_limited: bool = False,
+        retry_after: float | None = None,
+    ) -> None:
+        """The browser could not find the link: ask again, and give up after a few tries.
+        A rate-limited site is not a failure: it is left alone for a while, then asked again."""
+        self._queue.link_failed(job_id, error, rate_limited=rate_limited, retry_after=retry_after)
+
+    def rate_limit_wait(self, job: Job) -> float:
+        """Seconds a queued job waits because its site is rate-limiting (0 if it doesn't)."""
+        from .queue import site_of
+
+        return self._queue.cooldown_left(site_of(job)) if job.status == "queued" else 0.0
 
     def already_have(self, page_url: str | None) -> bool:
         """True if the video on this page was downloaded before or is queued or running now."""

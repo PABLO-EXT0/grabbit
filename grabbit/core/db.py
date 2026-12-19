@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from .categories import category
 
@@ -54,6 +54,10 @@ ADDED_COLUMNS = {
     "speed_profile": "TEXT",  # a profile's name, from a site rule: an extra cap for this job
     "compressed_from": "INTEGER",  # size before a later compression; NULL or 0: never compressed
     "dedupe": "INTEGER NOT NULL DEFAULT 0",  # added with dedupe: its page is remembered once done
+    # '' a normal job; 'need' waits for the browser to send the file's link, 'asked' the browser
+    # was asked for it, 'have' the browser's link is attached (it may expire: back to 'need')
+    "link_state": "TEXT NOT NULL DEFAULT ''",
+    "link_tries": "INTEGER NOT NULL DEFAULT 0",  # how many links of this job stopped working
 }
 
 
@@ -80,6 +84,8 @@ class Job:
     speed_profile: str | None = None
     compressed_from: int | None = None
     dedupe: int = 0
+    link_state: str = ""
+    link_tries: int = 0
 
 
 @dataclass
@@ -144,10 +150,12 @@ class Database:
         title: str | None = None,
         speed_profile: str | None = None,
         dedupe: bool = False,
+        needs_link: bool = False,
     ) -> int:
         return self._db.execute(
             "INSERT INTO jobs (url, headers, dest, segments, kind, max_height, page_url,"
-            " categorize, title, speed_profile, dedupe) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " categorize, title, speed_profile, dedupe, link_state)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 url,
                 json.dumps(headers),
@@ -160,6 +168,7 @@ class Database:
                 title,
                 speed_profile,
                 int(dedupe),
+                "need" if needs_link else "",
             ),
         ).lastrowid
 
@@ -310,8 +319,8 @@ def page_key(url: str | None) -> str:
     parts = urlsplit(url.strip())
     if not parts.netloc:
         return ""
-    keep = [p for p in parts.query.split("&") if p.startswith("video=")]
-    path = parts.path.rstrip("/")
+    keep = [unquote(p) for p in parts.query.split("&") if p.startswith("video=")]
+    path = unquote(parts.path).rstrip("/")
     query = f"?{keep[0]}" if keep else (f"?{parts.query}" if parts.query else "")
     return f"{(parts.hostname or '').lower()}{path}{query}"
 

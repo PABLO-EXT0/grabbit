@@ -276,3 +276,21 @@ test("sendAll waits the gap before retrying a failed resolve", async () => {
   assert.equal(out.sent, 1);
   assert.deepEqual(sleeps, [1234]);
 });
+
+test("summary shows sent / already had / failed separately", () => {
+  assert.equal(K.summary({ sent: 90, skipped: 40, failed: 6, error: "challenge" }, 136), "Sent 90, already had 40, failed 6 (of 136): challenge.");
+  assert.equal(K.summary({ sent: 3, skipped: 0, failed: 0, error: "" }, 3), "Sent 3, already had 0, failed 0 (of 3).");
+});
+
+test("sendAll retries four times with a growing pause", async () => {
+  const sleeps = [];
+  let tries = 0;
+  const out = await K.sendAll(links(1), {
+    resolve: async (l) => (++tries < 4 ? null : { url: `https://m.test/${l.id}` }),
+    send: async () => ({ ok: true, id: 1 }),
+    sleep: async (ms) => void sleeps.push(ms),
+    gapMs: 10,
+  });
+  assert.deepEqual(sleeps, [10, 20, 30]);
+  assert.equal(out.sent, 1);
+});

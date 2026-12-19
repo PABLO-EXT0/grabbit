@@ -604,7 +604,14 @@ class MainWindow(QMainWindow):
                 rows[job_id] = row
         for job in jobs:
             event = self.events.get(job.id)
-            drawn = (job, event, job.id in self.missing, job.id in self.ytdlp_ids, date.today())
+            drawn = (
+                job,
+                event,
+                job.id in self.missing,
+                job.id in self.ytdlp_ids,
+                date.today(),
+                int(self.service.manager.rate_limit_wait(job) + 0.99),
+            )
             if self._drawn.get(job.id) != drawn:
                 self._show(rows[job.id], job)
                 self._drawn[job.id] = drawn
@@ -724,6 +731,11 @@ class MainWindow(QMainWindow):
         downloaded = live.downloaded if live else job.downloaded
         name = printable(joblist.name(job))
         status = printable(f"{job.status}: {job.error}" if job.error else job.status)
+        if job.status == "queued" and job.link_state in ("need", "asked"):
+            status = "waiting for browser link"
+        wait = self.service.manager.rate_limit_wait(job)
+        if wait > 0:
+            status = f"Site is rate-limiting - resuming in {int(wait + 0.99)}s"
         if job.id in self.missing:
             status = "done: file missing"
         hint = status

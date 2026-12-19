@@ -12,7 +12,9 @@ import com.grabbit.android.data.db.JobDao
 import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.model.JobKind
 import com.grabbit.android.data.model.JobStatus
+import com.grabbit.android.core.DownloadRules
 import com.grabbit.android.data.prefs.CompressMode
+import com.grabbit.android.data.prefs.DownloadMemory
 import com.grabbit.android.data.prefs.SettingsRepository
 import com.grabbit.android.engine.VideoCompressor
 import com.grabbit.android.engine.InBrowserDownloader
@@ -29,6 +31,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -42,6 +47,7 @@ class DownloadManager(
     private val httpClient: OkHttpClient,
     private val settingsRepository: SettingsRepository,
     private val scope: CoroutineScope,
+    val memory: DownloadMemory,
     private val awaitEngine: suspend () -> Unit
 ) {
     val jobs: Flow<List<DownloadJob>> = dao.observeAll()
@@ -174,6 +180,7 @@ class DownloadManager(
             for (jobId in jobIds) {
                 activeTasks.remove(jobId)?.cancel()
                 YtDlpEngine.cancel(jobId)
+                dao.getById(jobId)?.takeIf { it.status == JobStatus.DONE }?.let { memory.addFinished(it.url, it.filePath) }
                 dao.deleteById(jobId)
             }
             pumpQueue()
@@ -231,6 +238,53 @@ class DownloadManager(
             pumpQueue()
         }
     }
+
+    /** Links not to add again (see [DownloadRules.skipUrls]). */
+    suspend fun knownUrls(): Set<String> = withContext(Dispatchers.IO) {
+        DownloadRules.skipUrls(dao.getAll(), memory.finished()) { path -> !path.startsWith("/") || java.io.File(path).exists() }
+    }
+
+    private val _compressStatus = MutableStateFlow<Map<Long, String>>(emptyMap())
+    /** Live text per job being compressed from the Compress screen ("Waiting…", "Compressing…", "Done", "Not smaller"). */
+    val compressStatus: StateFlow<Map<Long, String>> = _compressStatus.asStateFlow()
+    private val compressMutex = Mutex()
+
+    /** Compresses finished videos one at a time in the background; the file is swapped only when the result is smaller. */
+    fun compressLater(jobs: List<DownloadJob>, mode: CompressMode) {
+        if (!DownloadRules.shouldCompressAfterDownload(mode)) return
+        val todo = jobs.filter { _compressStatus.value[it.id] == null || _compressStatus.value[it.id] !in BUSY }
+        if (todo.isEmpty()) return
+        _compressStatus.update { m -> m + todo.associate { it.id to "Waiting…" } }
+        for (job in todo) scope.launch {
+            compressMutex.withLock {
+                try {
+                    val fresh = dao.getById(job.id)
+                    val path = fresh?.filePath
+                    if (fresh == null || path == null || !java.io.File(path).isFile) {
+                        setCompress(job.id, "File missing"); return@withLock
+                    }
+                    setCompress(job.id, "Compressing…")
+                    runCatching { DownloadService.update(context, activeTasks.size.coerceAtLeast(1), 100, "Compressing… ${fresh.title}") }
+                    val result = VideoCompressor.compress(context, path, mode)
+                    if (result == path) {
+                        setCompress(job.id, "Not smaller, kept as is")
+                    } else {
+                        dao.updateFileInfo(job.id, result, result.substringAfterLast('/').ifBlank { fresh.title })
+                        memory.addCompressed(result)
+                        setCompress(job.id, "Compressed")
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    setCompress(job.id, "Failed")
+                } finally {
+                    if (_compressStatus.value.values.none { it in BUSY }) pumpQueue()
+                }
+            }
+        }
+    }
+
+    private fun setCompress(id: Long, text: String) = _compressStatus.update { it + (id to text) }
 
     fun pumpQueue() {
         scope.launch {
@@ -337,9 +391,9 @@ class DownloadManager(
             }
 
             val compressMode = settingsRepository.settings.first().compress
-            val finalPath = if (compressMode != CompressMode.OFF) {
+            val finalPath = if (DownloadRules.shouldCompressAfterDownload(compressMode)) {
                 runCatching { DownloadService.update(context, activeTasks.size.coerceAtLeast(1), 100, "Compressing… ${job.title}") }
-                VideoCompressor.compress(context, exportedPath, compressMode)
+                VideoCompressor.compress(context, exportedPath, compressMode).also { memory.addCompressed(it) }
             } else exportedPath
 
             val finalName = finalPath.substringAfterLast('/')
@@ -347,6 +401,7 @@ class DownloadManager(
             val size = (dao.getById(job.id)?.totalBytes ?: job.totalBytes).coerceAtLeast(1L)
             dao.updateProgress(job.id, size, size, 100f, 0L)
             dao.updateStatus(job.id, JobStatus.DONE, null)
+            memory.addFinished(job.url, finalPath)
             runCatching { Alerts.finished(context, job.id, finalName.ifBlank { job.title }, finalPath) }
         } catch (_: CancellationException) {
             // Pause or cancel already updated status
@@ -376,6 +431,7 @@ class DownloadManager(
     companion object {
         // Sites refuse a burst of page requests, which is what a big playlist looks like.
         // shortcut: fixed limits for every site; make them settings if one still refuses.
+        private val BUSY = setOf("Waiting…", "Compressing…")
         private const val MAX_SITE_JOBS = 2
         private const val SITE_GAP_MS = 5_000L
 
@@ -389,16 +445,11 @@ class DownloadManager(
         /** The queued jobs to start now: oldest first, with page downloads held to MAX_SITE_JOBS. */
         internal fun pickStarts(pending: List<DownloadJob>, active: Set<Long>, slots: Int): List<DownloadJob> {
             var siteJobs = pending.count { it.kind == JobKind.YTDLP && it.id in active }
-            // The Browser tab runs one in-page download at a time; more would only wait and hold slots.
-            var webviewJobs = pending.count { it.kind == JobKind.WEBVIEW && it.id in active }
             val picked = mutableListOf<DownloadJob>()
             for (job in pending) {
                 if (picked.size >= slots) break
                 if (job.status != JobStatus.QUEUED || job.id in active) continue
-                if (job.kind == JobKind.WEBVIEW) {
-                    if (webviewJobs >= 1) continue
-                    webviewJobs++
-                }
+                // In-browser jobs run up to the user's downloads-at-once setting: only their link capture is serialized.
                 if (job.kind == JobKind.YTDLP) {
                     if (siteJobs >= MAX_SITE_JOBS) continue
                     siteJobs++
