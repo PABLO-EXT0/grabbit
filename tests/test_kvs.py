@@ -432,7 +432,7 @@ def test_playlist_video_query_links_are_videos_not_pagers():
     assert kvs.playlist_video("https://kvs.test/playlists/10001/some-list/") == ""
 
 
-# --- Astro "OpenPlayer" pages (synthetic fixtures mirroring playlist-site) --------------------------
+# --- Astro "OpenPlayer" pages (synthetic fixtures mirroring the playlist site) ---
 
 PB = "https://kvs.example.com/de/playlists/21297/example-list/"
 

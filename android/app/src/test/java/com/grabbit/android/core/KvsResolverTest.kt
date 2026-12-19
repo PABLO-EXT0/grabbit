@@ -159,7 +159,7 @@ class KvsResolverTest {
         }
     }
 
-    // ---- real pages (kvs-demo.com fixtures, playlist-site challenge) ----------------------------------------
+    // ---- real pages (kvs-demo.com fixtures, the playlist site challenge) ----------------------------------------
 
     private fun fixture(name: String): String =
         javaClass.classLoader!!.getResourceAsStream("kvs/$name")!!.bufferedReader().use { it.readText() }
@@ -316,7 +316,7 @@ class KvsResolverTest {
         assertEquals(listOf("${playlistUrl}?page=2"), pagers)
     }
 
-    // ---- Astro OpenPlayer pages (synthetic fixtures mirroring playlist-site) -------------------------------
+    // ---- Astro OpenPlayer pages (synthetic fixtures mirroring the playlist site) -------------------------------
 
     private fun fx(name: String): String =
         javaClass.classLoader!!.getResourceAsStream("kvs/$name")!!.bufferedReader().use { it.readText() }

@@ -164,7 +164,7 @@ test("real model page: nine videos with titles, no pager", () => {
 });
 
 test("real playlist-site page is a bot challenge", () => {
-  const html = fixture("real_site.html");
+  const html = fixture("real_playlist_site.html");
   assert.ok(K.isChallenge(html, 403));
   assert.ok(K.isChallenge(html, 200));
   assert.ok(!K.isVideoPage("https://playlist-site.example/videos/1/x/", html));
@@ -203,7 +203,7 @@ test("playlist ?video= links are videos, ?page= and video= are never mixed up", 
   assert.equal(globalThis.GrabbitKVS.playlistVideo("https://kvs.test/playlists/10001/some-list/"), "");
 });
 
-// ---- Astro OpenPlayer pages (synthetic fixtures mirroring playlist-site's structure) ----------------------
+// ---- Astro OpenPlayer pages (synthetic fixtures mirroring the playlist site's structure) ----------------------
 
 const PB = "https://kvs.example.com/de/playlists/21297/example-list/";
 
