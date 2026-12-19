@@ -32,12 +32,12 @@ class InBrowserTest {
         assertEquals(JobKind.YTDLP, DownloadManager.kindFor("https://x.test/v", JobKind.YTDLP, null, page))
     }
 
-    @Test fun onlyOneWebviewJobStartsAtATime() {
+    @Test fun webviewJobsRunInParallelUpToSlots() {
         val a = job(media, JobKind.WEBVIEW).copy(id = 1)
         val b = job(media, JobKind.WEBVIEW).copy(id = 2)
         val c = job("https://x.test/a.zip", JobKind.FILE).copy(id = 3)
-        assertEquals(listOf(1L, 3L), DownloadManager.pickStarts(listOf(a, b, c), emptySet(), 5).map { it.id })
-        assertEquals(listOf(3L), DownloadManager.pickStarts(listOf(a, b, c), setOf(1L), 5).map { it.id })
+        assertEquals(listOf(1L, 2L, 3L), DownloadManager.pickStarts(listOf(a, b, c), emptySet(), 5).map { it.id })
+        assertEquals(listOf(2L, 3L), DownloadManager.pickStarts(listOf(a, b, c), setOf(1L), 5).map { it.id })
     }
 
     @Test fun chunksAssembleInOrderWithOffsets() {
