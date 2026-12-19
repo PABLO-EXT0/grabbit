@@ -266,7 +266,8 @@ private fun recordMediaRequest(reqUrl: String) {
 }
 
 private fun kvsDiagnosticsText(pageUrl: String?): String =
-    kvsDiag.render(pageUrl, pageMedia.forTap(pageUrl).map { it.url })
+    kvsDiag.render(pageUrl, pageMedia.forTap(pageUrl).map { it.url }) +
+        com.grabbit.android.core.DirectDiagnostics.render()
 
 /**
  * A WebView's prefers-color-scheme follows the theme of the context it is created with. The app theme

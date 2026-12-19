@@ -3,6 +3,8 @@ package com.grabbit.android.engine
 import android.content.Context
 import com.grabbit.android.core.BrowserSession
 import com.grabbit.android.core.Categories
+import com.grabbit.android.core.DirectDiagnostics
+import com.grabbit.android.core.KvsPage
 import com.grabbit.android.core.KvsResolver
 import com.grabbit.android.core.StorageHelper
 import com.grabbit.android.data.db.JobDao
@@ -19,6 +21,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Response
 import org.json.JSONObject
 import java.io.File
@@ -42,7 +45,7 @@ object SegmentedDownloader {
     ): String {
         StorageHelper.requireDownloadsAccess(context)
         val workDir = File(StorageHelper.stagingDir(context), "job_${job.id}")
-        val finished = fetch(httpClient, dao, job, workDir, onProgress)
+        val finished = fetch(httpClient, dao, job, workDir, onProgress = onProgress)
         val subFolder = job.destDir.takeIf { it.isNotBlank() && it != "Downloads/Grabbit" }
         val exported = StorageHelper.exportToDownloads(
             context = context,
@@ -60,14 +63,17 @@ object SegmentedDownloader {
         dao: JobDao,
         job: DownloadJob,
         workDir: File,
+        cookieFor: (String) -> String? = ::browserCookies,
         onProgress: suspend (downloaded: Long, total: Long, percent: Float, speedBps: Long) -> Unit
     ): File {
+        val net = Net(httpClient, job.url, cookieFor)
         // identity: transparent gzip would make Content-Length and byte offsets meaningless.
         val headers = parseHeaders(job.headersJson)
             .filterKeys { !it.equals("Range", true) && it != BrowserSession.HEADER } +
             ("Accept-Encoding" to "identity")
-        val probe = probeUrl(httpClient, job.url, headers)
         val urlName = job.url.substringBefore('#').substringBefore('?').substringAfterLast('/')
+        if (isPlayerSigned(job.url)) return fetchSingle(net, dao, job, headers, workDir, urlName, onProgress)
+        val probe = probeUrl(net, job.url, headers)
         val expectsFile = urlName.substringAfterLast('.', "").lowercase() !in setOf("html", "htm", "php")
         check(!(expectsFile && probe.contentType == "text/html" && probe.fileName == null)) {
             "The server sent a web page instead of the file (expired link, or the site needs a sign-in)."
@@ -90,7 +96,14 @@ object SegmentedDownloader {
         }
 
         try {
-            transfer(httpClient, dao, job, headers, tempFile, segments, probe.totalBytes, ranged, onProgress)
+            transfer(net, dao, job, headers, tempFile, segments, probe.totalBytes, ranged, onProgress)
+        } catch (_: ConnectionRefused) {
+            // Some signed links allow one connection only: redo it on a single ranged connection.
+            dao.deleteSegments(job.id)
+            tempFile.delete()
+            segments = buildSegments(job.id, probe.totalBytes, 1)
+            dao.insertSegments(segments)
+            transfer(net, dao, job, headers, tempFile, segments, probe.totalBytes, ranged, onProgress)
         } catch (_: RangeIgnored) {
             // The server advertised ranges but answered with the whole file: start over on one connection.
             ranged = false
@@ -98,7 +111,7 @@ object SegmentedDownloader {
             tempFile.delete()
             segments = buildSegments(job.id, probe.totalBytes, 1)
             dao.insertSegments(segments)
-            transfer(httpClient, dao, job, headers, tempFile, segments, probe.totalBytes, ranged, onProgress)
+            transfer(net, dao, job, headers, tempFile, segments, probe.totalBytes, ranged, onProgress)
         }
         check(tempFile.length() > 0) { "The server sent an empty file." }
 
@@ -122,7 +135,7 @@ object SegmentedDownloader {
     }
 
     private suspend fun transfer(
-        httpClient: OkHttpClient,
+        net: Net,
         dao: JobDao,
         job: DownloadJob,
         headers: Map<String, String>,
@@ -144,7 +157,7 @@ object SegmentedDownloader {
                     var attempt = 0
                     while (seg.stopByte == null || done < seg.stopByte - seg.startByte) {
                         try {
-                            downloadSegment(httpClient, job.url, headers, tempFile, seg.copy(doneBytes = done), ranged) { delta, segDone ->
+                            downloadSegment(net, job.url, headers, tempFile, seg.copy(doneBytes = done), ranged, segments.size) { delta, segDone ->
                                 done = segDone
                                 val nowDone = totalDone.addAndGet(delta)
                                 dao.updateSegmentDone(job.id, seg.idx, segDone)
@@ -168,29 +181,27 @@ object SegmentedDownloader {
     }
 
     private suspend fun downloadSegment(
-        httpClient: OkHttpClient,
+        net: Net,
         url: String,
         headers: Map<String, String>,
         tempFile: File,
         segment: SegmentEntity,
         ranged: Boolean,
+        segmentCount: Int,
         onBytes: suspend (delta: Long, segTotalDone: Long) -> Unit
     ) {
-        val reqBuilder = Request.Builder().url(url)
-        for ((k, v) in headers) reqBuilder.header(k, v)
         val offset = if (ranged) segment.startByte + segment.doneBytes else 0L
-        if (ranged) reqBuilder.header("Range", "bytes=$offset-${segment.stopByte!! - 1}")
+        val range = if (ranged) "bytes=$offset-${segment.stopByte!! - 1}" else null
 
-        httpClient.newCall(reqBuilder.build()).execute().use { response ->
+        net.open("GET", url, headers, range).use { opened ->
+            val response = opened.response
             if (!response.isSuccessful) {
-                val reason = "HTTP ${response.code} ${response.message}".trim()
-                // Overload answers are worth another try; a refusal is not.
-                if (response.code == 429 || response.code >= 500) throw IOException(reason)
-                // Signed media links (pimpbunny style) run out; the video page is the Referer. Only a new tap signs a new one.
-                if ((response.code == 403 || response.code == 410) && headers.keys.any { it.equals("Referer", true) }) {
-                    error(KvsResolver.LINK_EXPIRED)
-                }
-                error(reason)
+                // Overload answers are worth another try.
+                if (response.code == 429 || response.code >= 500) throw IOException("HTTP ${response.code} ${response.message}".trim())
+                opened.recordFailure()
+                // Several connections at once can be what the server refuses; one connection is tried next.
+                if (response.code == 403 && segmentCount > 1) throw ConnectionRefused()
+                error(refusal(response.code))
             }
             if (ranged) {
                 val wholeFile = segment.startByte == 0L && offset == 0L &&
@@ -235,9 +246,173 @@ object SegmentedDownloader {
         }
     }
 
+    /** Media links the page's own player signed (KVS style): one connection, ranged GET only, no HEAD. */
+    internal fun isPlayerSigned(url: String): Boolean {
+        val path = url.substringAfter("://", url).substringBefore('?').substringAfter('/', "")
+        return "/get_video/" in "/$path" || "/get_file/" in "/$path"
+    }
+
+    internal fun refusal(code: Int): String =
+        if (code == 410) KvsResolver.LINK_EXPIRED else "Server refused the download (HTTP $code)"
+
+    private fun browserCookies(url: String): String? =
+        runCatching { android.webkit.CookieManager.getInstance().getCookie(url) }.getOrNull()
+
+    /** An open answer plus what was sent; [close] releases the connection. */
+    internal class Opened(
+        val response: Response, val method: String, val finalUrl: String,
+        val sent: DirectDiagnostics.Sent, val hosts: List<String>
+    ) : java.io.Closeable {
+        fun recordFailure() = DirectDiagnostics.recordFailure(
+            method, response.code, finalUrl, sent, response.header("Content-Type"), response.header("Server"), hosts
+        )
+        override fun close() = response.close()
+    }
+
+    /**
+     * Requests with redirects followed by hand, so every hop keeps the Referer and User-Agent, the job's
+     * cookies go only to the link's own site, and another site gets only its own browser cookies.
+     */
+    internal class Net(client: OkHttpClient, private val origin: String, private val cookieFor: (String) -> String?) {
+        private val plain = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+
+        fun open(method: String, url: String, headers: Map<String, String>, range: String?): Opened {
+            var current = url
+            val hosts = mutableListOf<String>()
+            for (hop in 0..MAX_HOPS) {
+                val http = current.toHttpUrlOrNull() ?: throw IOException("Bad redirect address")
+                val b = Request.Builder().url(http).method(method, null)
+                var cookie = false
+                var referer = false
+                var ua = false
+                for ((k, v) in headers) {
+                    when {
+                        k.equals("Cookie", true) -> if (KvsPage.sharesSite(current, origin)) { b.header(k, v); cookie = true }
+                        else -> {
+                            b.header(k, v)
+                            if (k.equals("Referer", true)) referer = true
+                            if (k.equals("User-Agent", true)) ua = true
+                        }
+                    }
+                }
+                if (!cookie && hop > 0 && referer) {
+                    cookieFor(current)?.takeIf { it.isNotBlank() }?.let { b.header("Cookie", it); cookie = true }
+                }
+                if (headers.keys.none { it.equals("Accept", true) }) b.header("Accept", "*/*")
+                if (range != null) b.header("Range", range)
+                val response = plain.newCall(b.build()).execute()
+                hosts.add(http.host)
+                val location = response.header("Location")
+                if (response.code in REDIRECTS && location != null && hop < MAX_HOPS) {
+                    response.close()
+                    current = http.resolve(location)?.toString() ?: throw IOException("Bad redirect address")
+                    continue
+                }
+                return Opened(response, method, current, DirectDiagnostics.Sent(referer, cookie, ua), hosts)
+            }
+            throw IOException("Too many redirects")
+        }
+    }
+
+    /**
+     * Player-signed links: no HEAD, one ranged GET (`bytes=N-`) whose answer is also the download, resumed
+     * with the same URL. 410 means the link is gone; a refused ranged GET with every header is treated alike.
+     */
+    private suspend fun fetchSingle(
+        net: Net,
+        dao: JobDao,
+        job: DownloadJob,
+        headers: Map<String, String>,
+        workDir: File,
+        urlName: String,
+        onProgress: suspend (downloaded: Long, total: Long, percent: Float, speedBps: Long) -> Unit
+    ): File {
+        workDir.mkdirs()
+        val tempFile = File(workDir, "download.part")
+        val saved = dao.getSegments(job.id).singleOrNull()
+        var offset = if (saved != null && saved.doneBytes > 0 && tempFile.length() >= saved.doneBytes) saved.doneBytes else 0L
+        if (offset == 0L) tempFile.delete()
+        var probe = ProbeResult(-1L, false, null)
+        var attempt = 0
+        val startMs = System.currentTimeMillis()
+        val initial = offset
+        var total = -1L
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            try {
+                net.open("GET", job.url, headers, "bytes=$offset-").use { opened ->
+                    val resp = opened.response
+                    if (!resp.isSuccessful) {
+                        if (resp.code == 429 || resp.code >= 500) throw IOException("HTTP ${resp.code}")
+                        opened.recordFailure()
+                        // 403 after a ranged GET with Referer, cookies and user agent: the signed link is spent.
+                        error(if (resp.code == 403) KvsResolver.LINK_EXPIRED else refusal(resp.code))
+                    }
+                    val type = mediaType(resp)
+                    if (type == "text/html") {
+                        opened.recordFailure()
+                        error("The server sent a web page instead of the file (expired link, or the site needs a sign-in).")
+                    }
+                    if (resp.code == 206) {
+                        val cr = resp.header("Content-Range").orEmpty()
+                        if (!cr.startsWith("bytes $offset-")) throw IOException("Unexpected byte range from the server")
+                        total = cr.substringAfterLast('/').toLongOrNull() ?: -1L
+                    } else {
+                        // The whole file came back: start from the top.
+                        offset = 0L
+                        total = resp.body?.contentLength()?.takeIf { it > 0 } ?: -1L
+                    }
+                    probe = ProbeResult(total, true, parseContentDisposition(resp.header("Content-Disposition")), type)
+                    dao.deleteSegments(job.id)
+                    dao.insertSegments(listOf(SegmentEntity(jobId = job.id, idx = 0, startByte = 0L, stopByte = total.takeIf { it > 0 }, doneBytes = offset)))
+                    val stream = (resp.body ?: throw IOException("Empty HTTP response body")).byteStream()
+                    val buffer = ByteArray(128 * 1024)
+                    var lastMs = 0L
+                    RandomAccessFile(tempFile, "rw").use { raf ->
+                        if (offset == 0L) raf.setLength(0)
+                        raf.seek(offset)
+                        try {
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val read = stream.read(buffer)
+                                if (read == -1) break
+                                raf.write(buffer, 0, read)
+                                offset += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastMs >= 250L) {
+                                    lastMs = now
+                                    dao.updateSegmentDone(job.id, 0, offset)
+                                    val sec = ((now - startMs) / 1000.0).coerceAtLeast(0.25)
+                                    val pct = if (total > 0) offset * 100f / total else 0f
+                                    onProgress(offset, total, pct.coerceIn(0f, 100f), ((offset - initial) / sec).toLong().coerceAtLeast(0L))
+                                }
+                            }
+                        } finally {
+                            withContext(NonCancellable) { dao.updateSegmentDone(job.id, 0, offset) }
+                        }
+                    }
+                }
+                if (total > 0 && offset < total) throw IOException("Connection closed early ($offset of $total bytes)")
+                break
+            } catch (e: IOException) {
+                if (++attempt >= MAX_ATTEMPTS) throw e
+                delay(500L * attempt)
+            }
+        }
+        check(tempFile.length() > 0) { "The server sent an empty file." }
+        val finalFile = File(workDir, fileName(job, probe, urlName))
+        finalFile.delete()
+        check(tempFile.renameTo(finalFile)) { "Could not rename the downloaded file." }
+        return finalFile
+    }
+
+    private class ConnectionRefused : Exception("The server refused parallel connections.")
+
     private class RangeIgnored : Exception("The server ignored the byte range request.")
 
     private const val MAX_ATTEMPTS = 4
+    private const val MAX_HOPS = 8
+    private val REDIRECTS = setOf(301, 302, 303, 307, 308)
 
     private val TYPE_EXTS = mapOf(
         "video/mp4" to "mp4", "video/webm" to "webm", "video/x-matroska" to "mkv", "video/quicktime" to "mov",
@@ -273,16 +448,14 @@ object SegmentedDownloader {
     )
 
     private fun probeUrl(
-        httpClient: OkHttpClient,
+        net: Net,
         url: String,
         headers: Map<String, String>
     ): ProbeResult {
-        val headReq = Request.Builder().url(url).head().apply {
-            for ((k, v) in headers) header(k, v)
-        }.build()
-
+        // A refused or failed HEAD is never fatal: the ranged GET below decides.
         runCatching {
-            httpClient.newCall(headReq).execute().use { resp ->
+            net.open("HEAD", url, headers, null).use { opened ->
+                val resp = opened.response
                 if (resp.isSuccessful) {
                     val len = resp.header("Content-Length")?.toLongOrNull() ?: -1L
                     val ranges = resp.header("Accept-Ranges")?.equals("bytes", true) == true
@@ -295,14 +468,9 @@ object SegmentedDownloader {
         }
 
         // Fallback: some CDNs block HEAD or omit Accept-Ranges; probe with a 1-byte Range GET
-        val rangeReq = Request.Builder().url(url).get()
-            .header("Range", "bytes=0-0")
-            .apply {
-                for ((k, v) in headers) header(k, v)
-            }.build()
-
         runCatching {
-            httpClient.newCall(rangeReq).execute().use { resp ->
+            net.open("GET", url, headers, "bytes=0-0").use { opened ->
+                val resp = opened.response
                 val dispName = parseContentDisposition(resp.header("Content-Disposition"))
                 if (resp.code == 206) {
                     val contentRange = resp.header("Content-Range")
