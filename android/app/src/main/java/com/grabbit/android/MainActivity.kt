@@ -189,6 +189,9 @@ class MainActivity : ComponentActivity() {
                                 onDownloadVideo = { plan, pageUrl, title, ua, onResult ->
                                     viewModel.downloadVideoFromPage(plan, pageUrl, title, ua, onResult)
                                 },
+                                onDownloadKvs = { items, pageUrl, title, ua ->
+                                    viewModel.downloadKvsFromPage(items, pageUrl, title, ua)
+                                },
                                 onGetPlaylistFromPage = { url ->
                                     playlistFromBrowser = true
                                     playlistDialogUrl = url

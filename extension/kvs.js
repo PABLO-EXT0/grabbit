@@ -5,6 +5,8 @@
   const VIDEO_PATH = /^(?:\/[a-z]{2})?\/videos?\/(\d+)(?:\/|$)/i;
   const LISTING_PATH =
     /^(?:\/[a-z]{2})?\/(?:creators|models|pornstars|channels|members|playlists|categories|tags|sites|search)\/[^/]+/i;
+  // a playlist page: /playlists/<id>/<slug>/ ; its videos are the same path with ?video=<slug>
+  const PLAYLIST_PATH = /^((?:\/[a-z]{2})?\/playlists\/[^/]+\/[^/]+)\/?$/i;
   const MARKERS = /data-block-id=|kt_player|\/get_file\/|KVS|Kernel Video Sharing/;
   const PAIR = /(["']?)([A-Za-z_]\w*)\1\s*:\s*(["'])((?:\\[\s\S]|(?!\3)[^\\])*)\3/g;
 
@@ -138,7 +140,18 @@
     }
   };
 
+  /** The slug of a `?video=<slug>` playlist page address, else "". */
+  function playlistVideo(url) {
+    try {
+      const u = new URL(url);
+      return PLAYLIST_PATH.test(u.pathname) ? (u.searchParams.get("video") ?? "").trim() : "";
+    } catch {
+      return "";
+    }
+  }
+
   function isVideoPage(url, html) {
+    if (playlistVideo(url)) return /kt_player\s*\(|flashvars\s*=\s*\{/.test(html) && !!parseFlashvars(html)?.video_url;
     if (VIDEO_PATH.test(pathOf(url)) && /kt_player\s*\(|flashvars\s*=\s*\{/.test(html)) return true;
     return !LISTING_PATH.test(pathOf(url)) && /video_url\s*['"]?\s*:/.test(html) && !!parseFlashvars(html)?.video_url;
   }
@@ -169,10 +182,18 @@
     return alt && !GENERIC_ALT.test(alt) ? alt : slug;
   }
 
-  /** Links to single video pages, in page order, once per video id: [{id, url, title}]. */
+  /**
+   * Links to single video pages, in page order, once per video id: [{id, url, title}].
+   * On a /playlists/<id>/<slug>/ page, the same path with `?video=<slug>` is a video link too (id `pl:<slug>`).
+   */
   function videoLinks(html, baseUrl) {
     const seen = new Set();
     const out = [];
+    let base = null;
+    try {
+      base = new URL(baseUrl);
+    } catch {}
+    const listKey = base && PLAYLIST_PATH.exec(base.pathname)?.[1].toLowerCase();
     for (const m of html.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
       const a = attrs(m[1]);
       if (!a.href || /^(?:javascript|mailto|#)/i.test(a.href)) continue;
@@ -184,7 +205,16 @@
       }
       if (!/^https?:$/.test(url.protocol)) continue;
       const id = VIDEO_PATH.exec(url.pathname)?.[1];
-      if (!id || seen.has(id)) continue;
+      if (!id) {
+        const slug = listKey && url.host === base.host && PLAYLIST_PATH.exec(url.pathname)?.[1].toLowerCase() === listKey ? playlistVideo(url.href) : "";
+        if (!slug || seen.has(`pl:${slug}`)) continue;
+        seen.add(`pl:${slug}`);
+        const link = new URL(url.pathname, url.origin);
+        link.searchParams.set("video", slug);
+        out.push({ id: `pl:${slug}`, url: link.href, title: cardTitle(a, m[2], slug.replace(/[-_]+/g, " ").trim()) });
+        continue;
+      }
+      if (seen.has(id)) continue;
       seen.add(id);
       url.hash = "";
       const title = cardTitle(a, m[2], slugTitle(url.pathname) || `video ${id}`);
@@ -202,7 +232,7 @@
   function listingBase(baseUrl) {
     const url = new URL(baseUrl);
     url.hash = "";
-    for (const k of [...url.searchParams.keys()]) if (AJAX_KEYS.has(k) || FROM_KEY.test(k)) url.searchParams.delete(k);
+    for (const k of [...url.searchParams.keys()]) if (k === "video" || AJAX_KEYS.has(k) || FROM_KEY.test(k)) url.searchParams.delete(k);
     return url;
   }
 
@@ -237,6 +267,7 @@
         const url = new URL(href, baseUrl);
         if (!/^https?:$/.test(url.protocol) || url.host !== base.host) return;
         if (NOT_LISTING.test(url.pathname) && !NOT_LISTING.test(base.pathname)) return;
+        if (url.searchParams.has("video")) return; // a video of the playlist, not another page of it
         url.hash = "";
         list.push(url.href);
       } catch {}
@@ -301,6 +332,7 @@
     decodeUrl,
     variants,
     isVideoPage,
+    playlistVideo,
     isListing,
     videoLinks,
     pagers,
