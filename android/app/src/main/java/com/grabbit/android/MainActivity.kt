@@ -92,6 +92,8 @@ class MainActivity : ComponentActivity() {
                 val ytDlpReady by viewModel.ytDlpReady.collectAsState()
                 val ytDlpInitError by viewModel.ytDlpInitError.collectAsState()
                 val heldForWifi by viewModel.heldForWifi.collectAsState()
+                val compressedPaths by viewModel.compressedPaths.collectAsState()
+                val compressStatus by viewModel.compressStatus.collectAsState()
                 val listPrefs by viewModel.listPrefs.collectAsState()
                 val clipboardBannerUrl by viewModel.clipboardBannerUrl.collectAsState()
                 val pendingIncomingUrl by viewModel.pendingIncomingUrl.collectAsState()
@@ -213,6 +215,10 @@ class MainActivity : ComponentActivity() {
                                 onResumeAll = viewModel::resumeAll,
                                 onShare = viewModel::shareFiles,
                                 onDelete = viewModel::deleteJobs,
+                                compressedPaths = compressedPaths,
+                                compressStatus = compressStatus,
+                                compressPreset = settings.compress,
+                                onCompress = viewModel::compressLater,
                                 actions = JobActions(
                                     pause = { viewModel.pauseJob(it.id) },
                                     resume = { viewModel.resumeJob(it.id) },

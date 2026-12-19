@@ -85,6 +85,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         settingsRepo.setCompress(mode)
     }
 
+    val compressStatus: StateFlow<Map<Long, String>> = downloadManager.compressStatus
+    val compressedPaths: StateFlow<Set<String>> = downloadManager.memory.compressed
+
+    fun compressLater(jobs: List<DownloadJob>, mode: com.grabbit.android.data.prefs.CompressMode) =
+        downloadManager.compressLater(jobs, mode)
+
     fun updateWifiOnly(enabled: Boolean) = viewModelScope.launch {
         settingsRepo.setWifiOnly(enabled)
         downloadManager.pumpQueue()
@@ -278,7 +284,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _playlistState.value = PlaylistUiState(isLoading = true)
             try {
-                val existing = app.database.jobDao().getAllUrls().toSet()
+                val existing = downloadManager.knownUrls()
                 val res = PlaylistExtractor.extract(
                     url = url.trim(),
                     limit = limit,
@@ -480,7 +486,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val message = try {
                 val all = KvsPage.choose(items, settings.value.maxHeight)
                 // a video page already queued or downloaded (same permalink) is not added again
-                val have = app.database.jobDao().getAllUrls().toSet()
+                val have = downloadManager.knownUrls()
                 val chosen = all.filter { !(it.permalink && it.url in have) }
                 val already = all.size - chosen.size
                 if (all.isEmpty()) "No downloadable video found on this page."
