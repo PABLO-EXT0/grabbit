@@ -60,32 +60,58 @@ object BrowserCompat {
         data class Unresolved(val detail: String) : VideoTapPlan()
     }
 
-    /**
-     * For Facebook, the first link with a video ID wins. For a blob player, the caller can
-     * use a matching observed request before falling back to the page URL.
-     */
+    /** What a tap decided: [step] a = in-page flashvars (JS, before this), b = the video's own src, c = a recorded media request, d = page plan. */
+    data class TapDecision(val step: Char, val plan: VideoTapPlan, val why: String)
+
     fun planVideoTap(
         src: String?,
         pageUrl: String?,
         permalink: String? = null,
-        candidates: List<String> = emptyList()
-    ): VideoTapPlan {
-        if (pageUrl == null || !NavigationPolicy.isWebUrl(pageUrl)) return VideoTapPlan.Reject("no web page loaded")
+        candidates: List<String> = emptyList(),
+        recorded: List<String> = emptyList()
+    ): VideoTapPlan = decideTap(src, pageUrl, permalink, candidates, recorded).plan
+
+    /**
+     * Like the desktop extension, download what the browser actually plays, whether or not the player is
+     * recognised: (b) the tapped video's own http(s) src, (c) the best media request the page made (a preview
+     * never beats a full video), (d) hand the page to the resolver. Step (a), flashvars read in the page,
+     * runs in JS before this is called. Facebook keeps its page-based logic. A card for another KVS video
+     * (permalink) skips b and c: those belong to the player of the current page.
+     * [recorded] is newest first.
+     */
+    fun decideTap(
+        src: String?,
+        pageUrl: String?,
+        permalink: String? = null,
+        candidates: List<String> = emptyList(),
+        recorded: List<String> = emptyList()
+    ): TapDecision {
+        if (pageUrl == null || !NavigationPolicy.isWebUrl(pageUrl)) {
+            return TapDecision('d', VideoTapPlan.Reject("no web page loaded"), "no web page loaded")
+        }
         val pageHost = hostOf(pageUrl)
         val cleaned = VideoBridge.cleanSrc(src)
         val facebook = isFacebookFamilyHost(pageHost) || isFacebookFamilyHost(hostOf(cleaned))
         if (!facebook) {
-            // KVS-engine sites: a thumbnail/preview button on a listing page has no usable media src,
-            // so hand the video's own page (permalink first) to the resolver.
+            val otherCard = permalink?.takeIf { isKvsVideoPage(it) && it.substringBefore('#') != pageUrl.substringBefore('#') }
+            if (otherCard == null) {
+                if (cleaned != null && NavigationPolicy.isWebUrl(cleaned) && !SniffFilter.isTeaser(cleaned) && !SniffFilter.isPiece(cleaned)) {
+                    return TapDecision('b', VideoTapPlan.Direct(cleaned), "video src ${BrowserDiagnostics.hostPath(cleaned)}")
+                }
+                val rec = chooseRecorded(recorded, cleaned)
+                if (rec != null) {
+                    return TapDecision('c', VideoTapPlan.Direct(rec), "recorded request ${BrowserDiagnostics.hostPath(rec)} of ${recorded.size}")
+                }
+            }
             val kvs = listOfNotNull(permalink, pageUrl).firstOrNull { isKvsVideoPage(it) }
-            if (kvs != null) return VideoTapPlan.Page(kvs, "kvs video page download")
+            if (kvs != null) {
+                return TapDecision('d', VideoTapPlan.Page(kvs, "kvs video page download"), "no src or recorded media (src=${srcKind(cleaned)}, recorded=${recorded.size}), page plan")
+            }
         }
-        val direct = VideoBridge.directMediaUrl(src)
-        if (direct != null && !facebook) return VideoTapPlan.Direct(direct)
         val target = if (facebook) {
             // Only a URL that carries a video id works with yt-dlp; page-level /watch/<page>/ URLs do not.
             facebookVideoUrl(listOfNotNull(permalink) + candidates + listOf(pageUrl))
-                ?: return VideoTapPlan.Unresolved("no facebook video id in ${1 + candidates.size + 1} candidates")
+                ?: return TapDecision('d', VideoTapPlan.Unresolved("no facebook video id in ${1 + candidates.size + 1} candidates"), "facebook: no video id")
         } else pageUrl
         val reason = when {
             facebook -> "facebook page download"
@@ -93,9 +119,40 @@ object BrowserCompat {
             cleaned.startsWith("blob:") -> "blob source, page download"
             else -> "not a media file, page download"
         }
-        return VideoTapPlan.Page(target, reason, tryObserved = !facebook && cleaned?.startsWith("blob:") == true)
+        val plan = VideoTapPlan.Page(target, reason, tryObserved = !facebook && cleaned?.startsWith("blob:") == true)
+        return TapDecision('d', plan, "$reason (src=${srcKind(cleaned)}, recorded=${recorded.size})")
     }
 
+    private fun srcKind(cleaned: String?): String = when {
+        cleaned == null -> "none"
+        cleaned.startsWith("blob:") -> "blob"
+        NavigationPolicy.isWebUrl(cleaned) -> if (SniffFilter.isTeaser(cleaned)) "preview" else "http"
+        else -> "other"
+    }
+
+    /**
+     * Best recorded media request (newest first in [recorded]): never a preview/trailer or stream piece; the
+     * exact tapped [src] first, else a progressive file over a manifest, higher quality first, then newest.
+     */
+    fun chooseRecorded(recorded: List<String>, src: String? = null): String? {
+        val usable = recorded.asSequence().filter { SniffFilter.isMediaUrl(it) && !SniffFilter.isTeaser(it) && !SniffFilter.isPiece(it) }
+            .distinct().toList()
+        if (usable.isEmpty()) return null
+        if (src != null) usable.firstOrNull { it == src }?.let { return it }
+        fun score(url: String): Int {
+            val quality = Regex("(\\d{3,4})p").find(url.substringBefore('?').lowercase())?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            return when (SniffFilter.extOf(url)) {
+                "mp4", "webm", "m4v", "mov", "mkv" -> 2_000_000 + quality
+                "m3u8", "mpd" -> 1_000_000 + quality
+                "" -> 1_500_000 + quality // KVS /get_file/ without an extension
+                else -> quality
+            }
+        }
+        // maxByOrNull keeps the first of equal scores, which is the newest.
+        return usable.maxByOrNull { score(it) }
+    }
+
+    private val kvsPlaylistPath = Regex("^/(?:[a-z]{2}/)?playlists/[^/]+/[^/]+/?$", RegexOption.IGNORE_CASE)
     private val kvsVideoPath = Regex("^/(?:[a-z]{2}/)?videos?/\\d+(?:/.*)?$", RegexOption.IGNORE_CASE)
 
     /** True for http(s) URLs shaped like /videos/<id>/<slug>/ or /video/<id>/..., optionally under a locale like /en/. */
@@ -103,7 +160,8 @@ object BrowserCompat {
         if (url.isNullOrBlank()) return false
         val uri = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return false
         if (uri.scheme?.lowercase() !in setOf("http", "https") || uri.host.isNullOrBlank()) return false
-        return kvsVideoPath.matches(uri.rawPath.orEmpty())
+        return kvsVideoPath.matches(uri.rawPath.orEmpty()) ||
+            (kvsPlaylistPath.matches(uri.rawPath.orEmpty()) && Regex("(^|&)video=[^&]+").containsMatchIn(uri.rawQuery.orEmpty()))
     }
 
     /**

@@ -101,7 +101,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.grabbit.android.core.KvsDiagnostics
 import com.grabbit.android.core.KvsPage
+import com.grabbit.android.core.PageMediaLog
+import com.grabbit.android.core.SniffFilter
 import com.grabbit.android.core.Page
 import com.grabbit.android.core.VideoBridge
 import com.grabbit.android.data.prefs.BrowserState
@@ -109,8 +112,6 @@ import com.grabbit.android.ui.MainViewModel
 import com.grabbit.android.ui.SniffedMedia
 import com.grabbit.android.ui.theme.GlowProgress
 import com.grabbit.android.ui.theme.GrabbitColors
-
-private val SNIFF_EXTENSIONS = VideoBridge.MEDIA_EXTENSIONS
 
 /**
  * Settings shared by the main and popup WebViews. Facebook and similar sites render black or blank for
@@ -205,6 +206,12 @@ private class VideoTapBridge(
         webView.post { onKvs(json) }
     }
 
+    /** kvs_page.js reports what it saw on the page (JSON, redacted again here) for the diagnostics KVS section. */
+    @android.webkit.JavascriptInterface
+    fun kvsState(json: String?) {
+        kvsDiag.updatePage(json)
+    }
+
     @android.webkit.JavascriptInterface
     fun report(msg: String?) {
         diagnostics.log("videobtn", "js: ${msg.orEmpty().take(120)}")
@@ -247,6 +254,19 @@ private class VideoTapBridge(
 
 /** Process-wide buffer shown by "Copy diagnostics" / "Share diagnostics" in the browser menu. */
 private val diagnostics = BrowserDiagnostics()
+
+/** Media requests the primary WebView made, per page; feeds the tap choice and the KVS diagnostics. */
+private val pageMedia = PageMediaLog()
+private val kvsDiag = KvsDiagnostics()
+@Volatile private var recordPageUrl: String? = null
+
+/** Records a media request for tap purposes. Never blocks or alters the request, whatever BrowserOptions says. */
+private fun recordMediaRequest(reqUrl: String) {
+    runCatching { pageMedia.record(recordPageUrl, reqUrl) }
+}
+
+private fun kvsDiagnosticsText(pageUrl: String?): String =
+    kvsDiag.render(pageUrl, pageMedia.forTap(pageUrl).map { it.url })
 
 /**
  * A WebView's prefers-color-scheme follows the theme of the context it is created with. The app theme
@@ -346,7 +366,7 @@ private class FullscreenHolder {
 }
 
 private fun copyDiagnostics(context: Context) {
-    val text = diagnostics.dump(diagnosticsHeader(context))
+    val text = diagnostics.dump(diagnosticsHeader(context), kvsDiagnosticsText(recordPageUrl))
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     clipboard.setPrimaryClip(ClipData.newPlainText("Grabbit diagnostics", text))
     Toast.makeText(context, "Diagnostics copied (${diagnostics.size()} lines)", Toast.LENGTH_SHORT).show()
@@ -356,7 +376,7 @@ private fun shareDiagnostics(context: Context) {
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_SUBJECT, "Grabbit diagnostics")
-        putExtra(Intent.EXTRA_TEXT, diagnostics.dump(diagnosticsHeader(context)))
+        putExtra(Intent.EXTRA_TEXT, diagnostics.dump(diagnosticsHeader(context), kvsDiagnosticsText(recordPageUrl)))
     }
     val chooser = Intent.createChooser(send, "Share diagnostics").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     runCatching { context.startActivity(chooser) }
@@ -641,6 +661,7 @@ fun BrowserSnifferScreen(
                                 val room = KvsPage.MAX_ITEMS - kvsQueued[0]
                                 val items = parsed.take(maxOf(room, 0))
                                 diagnostics.log("kvs", "request items=${parsed.size} room=$room page=${BrowserCompat.hostOf(url)}")
+                                kvsDiag.recordTap('a', "in-page videos items=${parsed.size} (flashvars or page media)")
                                 if (parsed.isEmpty()) {
                                     Toast.makeText(context, "No downloadable video found on this page.", Toast.LENGTH_LONG).show()
                                 } else if (items.isEmpty()) {
@@ -663,8 +684,20 @@ fun BrowserSnifferScreen(
                                 }
                             }) { src, permalink, candidates, label ->
                                 val url = webView.url
-                                val plan = BrowserCompat.planVideoTap(src, url, permalink, candidates)
-                                diagnostics.log("videobtn", "decision $plan")
+                                val recorded = pageMedia.forTap(url).map { it.url }
+                                val decision = BrowserCompat.decideTap(src, url, permalink, candidates, recorded)
+                                val plan = decision.plan
+                                kvsDiag.recordTap(decision.step, decision.why)
+                                diagnostics.log("videobtn", "decision ${decision.step} ${decision.why}")
+                                if (plan is BrowserCompat.VideoTapPlan.Direct) {
+                                    // A direct download needs the user's own touch just before, like the KVS single download.
+                                    val sinceTouch = android.os.SystemClock.uptimeMillis() - lastTouchUp[0]
+                                    if (lastTouchUp[0] == 0L || sinceTouch > KVS_TAP_WINDOW_MS) {
+                                        diagnostics.log("videobtn", "direct ignored: no recent touch (${sinceTouch}ms)")
+                                        kvsDiag.recordTap(decision.step, "ignored, no recent touch")
+                                        return@VideoTapBridge
+                                    }
+                                }
                                 val pageTitle = webView.title.orEmpty()
                                 if (BrowserCompat.isFacebookFamilyHost(BrowserCompat.hostOf(url))) {
                                     val chosen = (plan as? BrowserCompat.VideoTapPlan.Page)?.url
@@ -783,9 +816,7 @@ fun BrowserSnifferScreen(
                                         ): WebResourceResponse? {
                                             if (!BrowserOptions.requestSniffer) return super.shouldInterceptRequest(v, req)
                                             val reqUrl = req?.url?.toString() ?: return null
-                                            val ext = reqUrl.substringBefore('?').substringBefore('#')
-                                                .substringAfterLast('.', "").lowercase()
-                                            if (ext in SNIFF_EXTENSIONS) {
+                                            if (SniffFilter.isMediaUrl(reqUrl)) {
                                                 val cookies = runCatching {
                                                     CookieManager.getInstance().getCookie(reqUrl)
                                                 }.getOrNull()
@@ -836,6 +867,7 @@ fun BrowserSnifferScreen(
 
                             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                 diagnostics.log("page", "started $url")
+                                if (NavigationPolicy.isWebUrl(url)) recordPageUrl = url
                                 kvsQueued[0] = 0
                                 // Server redirects and back/forward skip shouldOverrideUrlLoading; fix the UA and reload once.
                                 if (view != null && NavigationPolicy.isWebUrl(url) && syncUserAgent(view, url)) {
@@ -902,6 +934,7 @@ fun BrowserSnifferScreen(
                             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                                 if (url == null || !NavigationPolicy.isWebUrl(url)) return
                                 diagnostics.log("nav", "history url=$url reload=$isReload")
+                                recordPageUrl = url
                                 onPageChanged(url, null)
                                 addressInput = url
                                 visit(url, "")
@@ -911,11 +944,11 @@ fun BrowserSnifferScreen(
                                 view: WebView?,
                                 request: WebResourceRequest?
                             ): WebResourceResponse? {
-                                if (!BrowserOptions.requestSniffer) return super.shouldInterceptRequest(view, request)
                                 val reqUrl = request?.url?.toString() ?: return null
-                                val ext = reqUrl.substringBefore('?').substringBefore('#')
-                                    .substringAfterLast('.', "").lowercase()
-                                if (ext in SNIFF_EXTENSIONS) {
+                                // Always remember media requests for the tap button (URL only), even with the sniffer off.
+                                recordMediaRequest(reqUrl)
+                                if (!BrowserOptions.requestSniffer) return super.shouldInterceptRequest(view, request)
+                                if (SniffFilter.isMediaUrl(reqUrl)) {
                                     val cookies = runCatching {
                                         CookieManager.getInstance().getCookie(reqUrl)
                                     }.getOrNull()
