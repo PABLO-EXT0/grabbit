@@ -43,7 +43,9 @@ object YtDlpEngine {
         StorageHelper.requireDownloadsAccess(context)
         val resolved = resolveShareLink(job)
         var challenged = false
+        var triedKvs = false
         try {
+            triedKvs = KvsResolver.isVideoUrl(resolved.url) && resolved.maxHeight != Quality.AUDIO
             downloadKvs(context, resolved, onProgress)?.let { return it }
         } catch (e: KvsResolver.ChallengeException) {
             challenged = true  // not necessarily KVS: yt-dlp goes first
@@ -53,6 +55,11 @@ object YtDlpEngine {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            // The generic extractor or a 403 on a page whose address says nothing: read the page we have loaded
+            // (cookies, user agent of the in-app browser) and look for a KVS player or a browser check.
+            if (!triedKvs && KvsResolver.wantsContentCheck(e.message) && resolved.maxHeight != Quality.AUDIO) {
+                downloadKvs(context, resolved, onProgress, byContent = true)?.let { return it }
+            }
             // yt-dlp's own error stays unless it reads like being blocked
             if (challenged && KvsResolver.looksBlocked(e.message)) throw KvsResolver.ChallengeException()
             throw e
@@ -68,9 +75,10 @@ object YtDlpEngine {
     private fun downloadKvs(
         context: Context,
         job: DownloadJob,
-        onProgress: (progress: Float, etaSeconds: Long, line: String) -> Unit
+        onProgress: (progress: Float, etaSeconds: Long, line: String) -> Unit,
+        byContent: Boolean = false
     ): Pair<String, Long>? {
-        if (!KvsResolver.isVideoUrl(job.url) || job.maxHeight == Quality.AUDIO) return null
+        if ((!byContent && !KvsResolver.isVideoUrl(job.url)) || job.maxHeight == Quality.AUDIO) return null
         val headers = parseHeaders(job.headersJson)
         val fromBrowser = BrowserSession.HEADER in headers
         val ua = headers["User-Agent"] ?: runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull()

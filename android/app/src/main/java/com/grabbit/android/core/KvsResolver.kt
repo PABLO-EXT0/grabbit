@@ -13,7 +13,7 @@ import java.util.Locale
  * It only uses the session the user's own browser already has; a bot check is reported, never solved.
  */
 object KvsResolver {
-    const val CHALLENGE = "This site checks your browser first. Open the page in GrabBit's browser tab " +
+    const val CHALLENGE = "This site checks your browser first. Open the page in GrabBit's Browser tab " +
         "and use the Download button there."
     const val USER_AGENT = FacebookResolver.USER_AGENT
     const val DEFAULT_LIMIT = 200
@@ -36,6 +36,12 @@ object KvsResolver {
     class NoVideoException(message: String) : IllegalStateException(message)
 
     private val VIDEO_PATH = Regex("^(/[a-z]{2})?/videos?/(\\d+)(/|$)", RegexOption.IGNORE_CASE)
+    // /videos/<slug>/ without an id (sites like pimpbunny): not a sort or paging page of a listing
+    private val SLUG_VIDEO_PATH = Regex("^(/[a-z]{2})?/videos?/([^/]+)(/|$)", RegexOption.IGNORE_CASE)
+    private val LISTING_WORDS = setOf(
+        "page", "latest", "new", "newest", "top", "top-rated", "most-popular", "popular", "most-viewed", "random",
+        "categories", "tags", "models", "search", "all", "best", "trending", "hd", "longest", "featured"
+    )
     private val LISTING_PATH = Regex(
         "^(/[a-z]{2})?/(creators|models|pornstars|channels|members|playlists|categories|tags|sites|search)(/|$)",
         RegexOption.IGNORE_CASE
@@ -182,7 +188,9 @@ object KvsResolver {
 
     fun isVideoUrl(url: String): Boolean {
         val path = url.toHttpUrlOrNull()?.encodedPath ?: return false
-        return VIDEO_PATH.containsMatchIn(path)
+        if (VIDEO_PATH.containsMatchIn(path)) return true
+        val slug = SLUG_VIDEO_PATH.find(path)?.groupValues?.get(2)?.lowercase() ?: return false
+        return slug !in LISTING_WORDS && !slug.all(Char::isDigit) && !path.trimEnd('/').substringAfter("/$slug").startsWith("/page")
     }
 
     fun isListingUrl(url: String): Boolean {
@@ -270,6 +278,11 @@ object KvsResolver {
         val tiny = html.replace(Regex("<[^>]+>"), "").trim().length < 400
         return WEAK_MARKERS.any { it in head } || ("<noscript" in head && tiny)
     }
+
+    private val GENERIC_FAIL = Regex("\\[generic]|\\b403\\b", RegexOption.IGNORE_CASE)
+
+    /** A yt-dlp failure of the generic extractor or a 403: worth reading the page itself for KVS flashvars. */
+    fun wantsContentCheck(error: String?): Boolean = error != null && GENERIC_FAIL.containsMatchIn(error)
 
     /** Whether a yt-dlp failure reads like the site refusing us (so a seen browser check explains it). */
     fun looksBlocked(error: String?): Boolean = error != null && BLOCK_ERROR.containsMatchIn(error)

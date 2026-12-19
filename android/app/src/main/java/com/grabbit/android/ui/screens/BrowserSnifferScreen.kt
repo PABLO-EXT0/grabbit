@@ -101,6 +101,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.grabbit.android.core.KvsPage
 import com.grabbit.android.core.Page
 import com.grabbit.android.core.VideoBridge
 import com.grabbit.android.data.prefs.BrowserState
@@ -177,9 +178,28 @@ private fun loadWithUserAgent(view: WebView, url: String) {
  */
 private class VideoTapBridge(
     private val webView: WebView,
+    private val onKvs: (json: String) -> Unit,
     private val onTap: (src: String?, permalink: String?, candidates: List<String>, label: String) -> Unit
 ) {
     private var lastCall = 0L
+    private var lastKvs = 0L
+
+    /**
+     * KVS videos the page decoded itself (assets/kvs_page.js): JSON `{items:[{title, referer, variants:[{url,height}]}]}`.
+     * Untrusted; [KvsPage.parse] checks it against the WebView's own URL on the main thread.
+     */
+    @android.webkit.JavascriptInterface
+    fun downloadKvs(json: String?) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val tooSoon = synchronized(this) {
+            val early = lastKvs != 0L && now - lastKvs < 800L
+            if (!early) lastKvs = now
+            early
+        }
+        diagnostics.log("kvs", "bridge call bytes=${json?.length ?: 0} throttled=$tooSoon")
+        if (tooSoon || json.isNullOrBlank() || json.length > KvsPage.MAX_JSON) return
+        webView.post { onKvs(json) }
+    }
 
     @android.webkit.JavascriptInterface
     fun report(msg: String?) {
@@ -351,6 +371,28 @@ private fun loadVideoButtonScript(context: android.content.Context): String? {
     return text
 }
 
+/** kvs.js + kvs_page.js, read once. */
+private var kvsScript: String? = null
+
+private fun loadKvsScript(context: android.content.Context): String? {
+    kvsScript?.let { return it }
+    val text = runCatching {
+        listOf("kvs.js", "kvs_page.js").joinToString("\n;\n") { name ->
+            context.assets.open(name).bufferedReader().use { it.readText() }
+        }
+    }.getOrNull()
+    kvsScript = text
+    return text
+}
+
+private fun injectKvs(view: WebView?, script: String?) {
+    if (view == null || script == null || !NavigationPolicy.isWebUrl(view.url)) return
+    val wrapped = "(function(){try{\n$script\n;return 'ok';}catch(e){return 'ERR '+e;}})()"
+    view.evaluateJavascript(wrapped) { result ->
+        if (result != null && result.contains("ERR")) diagnostics.scriptError("kvs_page.js", result)
+    }
+}
+
 private fun injectVideoButtons(view: WebView?, script: String?) {
     if (!BrowserOptions.videoButtons) return
     if (view == null || script == null || !NavigationPolicy.isWebUrl(view.url)) return
@@ -374,6 +416,7 @@ fun BrowserSnifferScreen(
     onDownloadSniffed: (SniffedMedia) -> Unit,
     onDownloadCurrentPage: (url: String, title: String) -> Unit,
     onDownloadVideo: (plan: BrowserCompat.VideoTapPlan, pageUrl: String, pageTitle: String, ua: String?, onResult: (String) -> Unit) -> Unit,
+    onDownloadKvs: (items: List<KvsPage.Item>, pageUrl: String, pageTitle: String, ua: String?) -> Unit,
     onGetPlaylistFromPage: (url: String) -> Unit,
     onClearSniffed: () -> Unit,
     onNukeSession: () -> Unit,
@@ -409,6 +452,7 @@ fun BrowserSnifferScreen(
     val pageTitle by rememberUpdatedState(currentTitle)
     val visit by rememberUpdatedState(onVisit)
     val downloadVideo by rememberUpdatedState(onDownloadVideo)
+    val downloadKvsItems by rememberUpdatedState(onDownloadKvs)
 
     BackHandler(enabled = fullscreen.active) {
         diagnostics.log("fullscreen", "back pressed, hiding custom view")
@@ -570,10 +614,20 @@ fun BrowserSnifferScreen(
                         configureWebView(this)
                         diagnostics.log("webview", "created ${diagnosticsHeader(ctx)}")
                         val videoScript = loadVideoButtonScript(ctx)
+                        val kvsScriptText = loadKvsScript(ctx)
                         val webView = this
                         // Runs on a JavaBridge thread; the bridge hops to the main thread. Trust only the WebView's own URL.
                         addJavascriptInterface(
-                            VideoTapBridge(webView) { src, permalink, candidates, label ->
+                            VideoTapBridge(webView, onKvs = { json ->
+                                val url = webView.url.orEmpty()
+                                val items = KvsPage.parse(json, url)
+                                diagnostics.log("kvs", "queue items=${items.size} page=${BrowserCompat.hostOf(url)}")
+                                if (items.isEmpty()) {
+                                    Toast.makeText(context, "No downloadable video found on this page.", Toast.LENGTH_LONG).show()
+                                } else {
+                                    downloadKvsItems(items, url, webView.title.orEmpty(), currentUa)
+                                }
+                            }) { src, permalink, candidates, label ->
                                 val url = webView.url
                                 val plan = BrowserCompat.planVideoTap(src, url, permalink, candidates)
                                 diagnostics.log("videobtn", "decision $plan")
@@ -636,7 +690,10 @@ fun BrowserSnifferScreen(
 
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                 loadProgress = newProgress
-                                if (newProgress >= 30) injectVideoButtons(view, videoScript)
+                                if (newProgress >= 30) {
+                                    injectVideoButtons(view, videoScript)
+                                    injectKvs(view, kvsScriptText)
+                                }
                             }
 
                             override fun onReceivedTitle(view: WebView?, title: String?) {
@@ -760,6 +817,7 @@ fun BrowserSnifferScreen(
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 diagnostics.log("page", "finished $url")
                                 injectVideoButtons(view, videoScript)
+                                injectKvs(view, kvsScriptText)
                                 logPageSummary(view, "finished")
                                 // A switch or crash may have destroyed the view by then; a destroyed WebView must not be touched.
                                 view?.postDelayed({ if (view.isAttachedToWindow) logPageSummary(view, "after3s") }, 3000)

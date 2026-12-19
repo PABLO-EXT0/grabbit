@@ -144,7 +144,7 @@ class KvsResolverTest {
             try {
                 KvsResolver.resolve(url, null, null, client); error("expected challenge")
             } catch (e: KvsResolver.ChallengeException) {
-                assertTrue(e.message!!.contains("GrabBit's browser"))
+                assertTrue(e.message!!.contains("GrabBit's Browser tab"))
             }
             try {
                 KvsResolver.resolve(url, null, null, client); error("expected no video (bare 403)")

@@ -95,6 +95,8 @@
       if (now - lastFire < 500) { report('dup ' + e.type); return; }
       lastFire = now;
       report('tap ' + e.type + ' trusted=' + e.isTrusted);
+      // A KVS page already holds its decoded video links: download those, never the page via yt-dlp.
+      try { if (typeof window.__grabbitKvsTap === 'function' && window.__grabbitKvsTap()) return; } catch (errKvs) { /* fall through */ }
       try {
         var src = String(video.currentSrc || video.src || '');
         if (typeof window.GrabbitBridge.downloadVideoCandidates === 'function') {

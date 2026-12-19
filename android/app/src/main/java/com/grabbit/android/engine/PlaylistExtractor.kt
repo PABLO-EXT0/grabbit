@@ -80,6 +80,10 @@ object PlaylistExtractor {
         if (failure is CancellationException || failure is ProtectedPlaylist) throw failure
         // Don't try another route for protected media.
         if (failure?.message?.contains("DRM", ignoreCase = true) == true) throw failure
+        // The generic extractor or a 403: the page itself may be a KVS video, or a browser check we should name.
+        if (KvsResolver.wantsContentCheck(failure?.message)) {
+            kvsByContent(url, existingUrls, httpClient, cookies, userAgent)?.let { return@withContext it }
+        }
         val fallback = extractPageLinks(url, limit, existingUrls, withCookies(httpClient, url, cookies))
         if (fallback.entries.isNotEmpty()) {
             return@withContext fallback
@@ -110,17 +114,7 @@ object PlaylistExtractor {
         val page = KvsResolver.fetch(url, cookies, ua, httpClient, maxBytes = PREFETCH_BYTES) ?: return null
         val title = Jsoup.parse(page.html).title()
         val flashvars = KvsResolver.parseFlashvars(page.html)
-        if (flashvars.isNotEmpty() && KvsResolver.isVideoPage(page.html)) {
-            val name = flashvars["video_title"]?.takeIf { it.isNotBlank() } ?: title.ifBlank { "Video" }
-            return PlaylistResult(
-                title = Categories.safeFileName(name, "Video"),
-                entries = listOf(
-                    PlaylistEntry(1, url, Categories.safeFileName(name, "Video"), null, "mp4", JobKind.YTDLP, url in existingUrls)
-                ),
-                single = true,
-                guessed = false
-            )
-        }
+        if (flashvars.isNotEmpty() && KvsResolver.isVideoPage(page.html)) return singleKvs(url, page.html, title, existingUrls)
         val links = KvsResolver.videoLinks(page.html, page.url)
         val looksLikeKvs = links.isNotEmpty() && !KvsResolver.isVideoUrl(url) && (
             KvsResolver.isListingUrl(url) || KvsResolver.pagers(page.html, page.url).any { it.page != null } ||
@@ -143,6 +137,33 @@ object PlaylistExtractor {
         if (links.isEmpty() && KvsResolver.isListingUrl(url) && KvsResolver.isChallenge(page.status, page.html)) {
             throw KvsResolver.ChallengeException()
         }
+        return null
+    }
+
+    private fun singleKvs(url: String, html: String, title: String, existingUrls: Set<String>): PlaylistResult {
+        val name = KvsResolver.parseFlashvars(html)["video_title"]?.takeIf { it.isNotBlank() } ?: title.ifBlank { "Video" }
+        val safe = Categories.safeFileName(name, "Video")
+        return PlaylistResult(
+            title = safe,
+            entries = listOf(PlaylistEntry(1, url, safe, null, "mp4", JobKind.YTDLP, url in existingUrls)),
+            single = true,
+            guessed = false
+        )
+    }
+
+    /** After yt-dlp failed: a page with KVS flashvars is a video (the engine reads it the same way); a browser check is named. */
+    internal fun kvsByContent(
+        url: String,
+        existingUrls: Set<String>,
+        httpClient: OkHttpClient,
+        cookies: String?,
+        userAgent: String?
+    ): PlaylistResult? {
+        if (url.toHttpUrlOrNull() == null) return null
+        val ua = userAgent ?: runCatching { WebSettings.getDefaultUserAgent(GrabbitApp.instance) }.getOrNull()
+        val page = KvsResolver.fetch(url, cookies, ua, httpClient, maxBytes = PREFETCH_BYTES) ?: return null
+        if (KvsResolver.isVideoPage(page.html)) return singleKvs(url, page.html, Jsoup.parse(page.html).title(), existingUrls)
+        if (KvsResolver.isChallenge(page.status, page.html)) throw IllegalStateException(KvsResolver.CHALLENGE)
         return null
     }
 
