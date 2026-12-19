@@ -16,6 +16,11 @@ class ThemeTest {
     }
 
     @Test
+    fun compressDefaultsToOff() {
+        assertEquals(com.grabbit.android.data.prefs.CompressMode.OFF, GrabbitSettings().compress)
+    }
+
+    @Test
     fun palettesMatchTokens() {
         assertEquals(Color(0xFF111214), DarkPalette.bg)
         assertEquals(Color(0xFFFFC847), DarkPalette.accent)
