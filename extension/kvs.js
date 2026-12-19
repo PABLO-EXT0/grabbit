@@ -536,7 +536,77 @@
     return `${base || fallback}.mp4`;
   }
 
+  /**
+   * Send a list of videos to the app one at a time: each link is resolved just before it is sent
+   * (signed links expire, and a newer one can cancel older ones) and the next one waits until the
+   * app says the job is over. Everything with side effects is passed in, so tests can fake it.
+   *   resolve(link) -> item | null (throws to skip), send(item) -> {ok, id?, error?},
+   *   status(id) -> {ok, status?, downloaded?, error?}, sleep(ms), now(), stopped() -> bool,
+   *   progress({index, total, title, state}).
+   * An app that answers "Unknown request." to a status query is an old one: its next video is sent
+   * after a fixed gap instead.
+   */
+  async function runBatch(links, o) {
+    const pollMs = o.pollMs ?? 2000;
+    const idleMs = o.idleMs ?? 30 * 60 * 1000;
+    const gapMs = o.gapMs ?? 5000;
+    const now = o.now ?? Date.now;
+    const out = { sent: 0, failed: 0, skipped: 0, stopped: false, legacy: false, error: "" };
+    /** "done" or "failed" once the job is over. */
+    async function wait(id) {
+      if (!out.legacy && id == null) out.legacy = true;
+      if (out.legacy) return (await o.sleep(gapMs), "done");
+      let last = -1;
+      let since = now();
+      let misses = 0;
+      for (;;) {
+        await o.sleep(pollMs);
+        const r = await o.status(id);
+        if (!r?.ok) {
+          if (r?.error === "Unknown request.") return ((out.legacy = true), await o.sleep(gapMs), "done");
+          if (++misses >= 5) return (await o.sleep(gapMs), "done"); // cannot tell: do not stall the rest
+          continue;
+        }
+        misses = 0;
+        if (r.status === "done") return "done";
+        if (["failed", "cancelled", "gone"].includes(r.status)) return ((out.error ||= r.error ?? ""), "failed");
+        if (r.downloaded !== last) (last = r.downloaded, (since = now()));
+        else if (now() - since > idleMs) return ((out.error ||= "The download stalled."), "failed");
+      }
+    }
+    for (let i = 0; i < links.length; i++) {
+      if (o.stopped?.()) return ((out.stopped = true), out);
+      const link = links[i];
+      const tell = (state) => o.progress?.({ index: i + 1, total: links.length, title: link.title ?? "", state });
+      let result = "failed";
+      let resolved = false;
+      for (let attempt = 0; attempt < 2 && result === "failed"; attempt++) {
+        tell(attempt ? "retrying" : "resolving");
+        let item = null;
+        try {
+          item = await o.resolve(link); // a fresh link every time
+        } catch (error) {
+          out.error ||= error?.message ?? "";
+        }
+        if (!item) continue;
+        resolved = true;
+        tell("downloading");
+        const reply = await o.send(item);
+        if (!reply?.ok) {
+          out.error ||= reply?.error ?? "";
+          continue;
+        }
+        result = await wait(reply.id);
+      }
+      if (result === "done") out.sent++;
+      else if (resolved) out.failed++;
+      else out.skipped++;
+    }
+    return out;
+  }
+
   globalThis.GrabbitKVS = {
+    runBatch,
     parseFlashvars,
     decodeUrl,
     variants,
