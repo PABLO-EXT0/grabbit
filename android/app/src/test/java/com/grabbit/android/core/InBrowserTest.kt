@@ -12,8 +12,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 
 class InBrowserTest {
-    private val page = "https://pimpbunny.com/playlists/1/x/?video=a"
-    private val media = "https://pimpbunny.com/get_video/28/abc/484000/484231/484231_720p.mp4/?v-acctoken=SECRET"
+    private val page = "https://playlist-site.example/playlists/1/x/?video=a"
+    private val media = "https://playlist-site.example/get_video/28/abc/484000/484231/484231_720p.mp4/?v-acctoken=SECRET"
     private fun tmp(): File = File.createTempFile("inbr", ".part").also { it.delete() }
 
     private fun session(top: String? = page, stored: Long = -1, start: Long = 0, part: File = tmp(), now: () -> Long = System::currentTimeMillis) =
@@ -103,7 +103,7 @@ class InBrowserTest {
         assertEquals(4000L, s.idleMs())
         assertEquals(InBrowser.REFUSED_403, InBrowser.failureText(403, "media", "HTTP 403"))
         assertTrue(InBrowser.failureText(500, "media", "").contains("HTTP 500"))
-        assertEquals("Waiting for GrabBit's Browser tab on pimpbunny.com", InBrowser.waitingText("pimpbunny.com"))
+        assertEquals("Waiting for GrabBit's Browser tab on playlist-site.example", InBrowser.waitingText("playlist-site.example"))
     }
 
     @Test fun diagnosticsRedactTokens() {
@@ -111,7 +111,7 @@ class InBrowserTest {
         DirectDiagnostics.recordInBrowser(3, "failed", media, 403, 12, 2, "HTTP 403 at $media?x=1 v-acctoken=SECRET")
         DirectDiagnostics.recordFailure("webview-fetch", 403, media, DirectDiagnostics.Sent(true, true, true), null, null, emptyList())
         val out = DirectDiagnostics.render()
-        assertTrue(out.contains("webview-fetch job=3 failed fresh=pimpbunny.com/get_video/28/abc/484000/484231/484231_720p.mp4/"))
+        assertTrue(out.contains("webview-fetch job=3 failed fresh=playlist-site.example/get_video/28/abc/484000/484231/484231_720p.mp4/"))
         assertTrue(out.contains("status=403 bytes=12 chunks=2"))
         assertFalse(out.contains("SECRET"))
         assertFalse(out.contains("acctoken"))
@@ -139,12 +139,12 @@ class InBrowserTest {
     }
 
     @Test fun exactHostRequiredForTabAndNonce() {
-        assertFalse(KvsPage.sameHost("https://evil.pimpbunny.com/x", page))
-        assertTrue(KvsPage.sameHost("https://www.pimpbunny.com/x", page))
-        val s = session(top = "https://evil.pimpbunny.com/x")
+        assertFalse(KvsPage.sameHost("https://evil.playlist-site.example/x", page))
+        assertTrue(KvsPage.sameHost("https://www.playlist-site.example/x", page))
+        val s = session(top = "https://evil.playlist-site.example/x")
         assertFalse(s.authorized(7, "nonce1"))
         assertEquals("reject", s.begin(7, "nonce1", media, 10, 0))
-        assertEquals("reject", session().begin(7, "nonce1", "https://cdn.pimpbunny.com/get_video/1/", 10, 0))
+        assertEquals("reject", session().begin(7, "nonce1", "https://cdn.playlist-site.example/get_video/1/", 10, 0))
     }
 
     @Test fun sharesSiteKnowsMultiPartSuffixes() {

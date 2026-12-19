@@ -320,7 +320,7 @@ def test_real_model_page_links_and_titles():
 
 def test_real_challenge_page_is_detected():
     html = real("pb_model")
-    url = "https://pimpbunny.com/models/flexylover/"
+    url = "https://playlist-site.example/models/flexylover/"
     assert kvs.classify(403, html, url) == "challenge"
     assert "extension's Download button" in kvs.CHALLENGE
 
@@ -432,7 +432,7 @@ def test_playlist_video_query_links_are_videos_not_pagers():
     assert kvs.playlist_video("https://pb.test/playlists/60376/some-list/") == ""
 
 
-# --- Astro "OpenPlayer" pages (synthetic fixtures mirroring pimpbunny) --------------------------
+# --- Astro "OpenPlayer" pages (synthetic fixtures mirroring the playlist site) ---
 
 PB = "https://pb.example.com/de/playlists/21297/example-list/"
 

@@ -187,7 +187,7 @@ def variants(flashvars: dict[str, str], base: str) -> tuple:
     return tuple(sorted(found, key=lambda v: v[0]))
 
 
-# --- Astro "OpenPlayer" pages (pimpbunny) ---------------------------------------------------------
+# --- Astro "OpenPlayer" pages (the playlist site) ---
 
 
 def site_of(url: str) -> str:

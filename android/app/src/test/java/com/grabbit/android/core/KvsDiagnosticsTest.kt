@@ -9,14 +9,14 @@ class KvsDiagnosticsTest {
     fun redactsQueryValuesAndSecrets() {
         val d = KvsDiagnostics()
         d.updatePage(
-            """{"page":"pimpbunny.com/playlists/1/x/","paramNames":["video"],
+            """{"page":"playlist-site.example/playlists/1/x/","paramNames":["video"],
             "cookie":"sid=SECRET1","token":"SECRET2",
             "videos":{"count":1,"first":[{"host":"st.x.com","path":"/get_file/1/2/a.mp4","url":"https://st.x.com/a.mp4?key=SECRET3&e=99"}]},
             "error":"fetch https://x.com/p?sess=SECRET4 failed"}"""
         )
         d.recordTap('c', "recorded https://st.x.com/a.mp4?key=SECRET5")
         val text = d.render(
-            "https://pimpbunny.com/playlists/1/x/?video=SECRET6",
+            "https://playlist-site.example/playlists/1/x/?video=SECRET6",
             listOf("https://st.x.com/get_file/9.mp4/?k=SECRET7", "https://st.x.com/b.mp4")
         )
         for (n in 1..7) assertFalse("SECRET$n leaked:\n$text", text.contains("SECRET$n"))

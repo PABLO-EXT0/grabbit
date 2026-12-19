@@ -12,7 +12,7 @@ kt_player('kt_player', 'p.swf', '100%', '100%', ${name});</script>${extra}</html
 test("single page: flashvars read from the live window by the kt_player argument name", () => {
   const html = player("t32be50d80e");
   const doc = { title: "T", getElementsByTagName: () => [{ src: "", textContent: html.replace(/<\/?[a-z]+>/g, "") }] };
-  const win = { location: { href: "https://www.pimpbunny.com/videos/ruth-lee65/" }, t32be50d80e: { video_url: "https://cdn.x.com/live.mp4", video_title: "Live" } };
+  const win = { location: { href: "https://www.playlist-site.example/videos/ruth-lee65/" }, t32be50d80e: { video_url: "https://cdn.x.com/live.mp4", video_title: "Live" } };
   const p = page.singlePayload(win, doc);
   assert.equal(p.items[0].title, "Live");
   assert.equal(p.items[0].referer, win.location.href);

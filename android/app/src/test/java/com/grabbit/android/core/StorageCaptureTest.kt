@@ -7,19 +7,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StorageCaptureTest {
-    private val page = "https://pimpbunny.com/playlists/1/x/?video=a"
-    private val get = "https://pimpbunny.com/get_video/28/abc/1/2/2_720p.mp4/?v-acctoken=S"
-    private val st = "https://st43.pimpbunny.com/remote_control.php?file=OPAQUE&acctoken=T"
+    private val page = "https://playlist-site.example/playlists/1/x/?video=a"
+    private val get = "https://playlist-site.example/get_video/28/abc/1/2/2_720p.mp4/?v-acctoken=S"
+    private val st = "https://st43.playlist-site.example/remote_control.php?file=OPAQUE&acctoken=T"
 
     @Test fun acceptsOnlySameSiteStorageHosts() {
         assertTrue(StorageCapture.isStorageUrl(st, page))
-        assertTrue(StorageCapture.isStorageUrl("https://st7.pimpbunny.com/x/file.mp4", page))
-        assertTrue(StorageCapture.isStorageUrl("https://cdn.pimpbunny.com/remote_control.php?file=a", page))
+        assertTrue(StorageCapture.isStorageUrl("https://st7.playlist-site.example/x/file.mp4", page))
+        assertTrue(StorageCapture.isStorageUrl("https://cdn.playlist-site.example/remote_control.php?file=a", page))
         assertFalse(StorageCapture.isStorageUrl("https://st43.evil.com/remote_control.php?file=a", page)) // other site
-        assertFalse(StorageCapture.isStorageUrl("https://cdn.pimpbunny.com/a.js", page))
-        assertFalse(StorageCapture.isStorageUrl("https://static.pimpbunny.com/a.mp4", page)) // "st" but no digits
+        assertFalse(StorageCapture.isStorageUrl("https://cdn.playlist-site.example/a.js", page))
+        assertFalse(StorageCapture.isStorageUrl("https://static.playlist-site.example/a.mp4", page)) // "st" but no digits
         assertFalse(StorageCapture.isStorageUrl(get, page)) // the signed link itself
-        assertFalse(StorageCapture.isStorageUrl("ftp://st1.pimpbunny.com/a", page))
+        assertFalse(StorageCapture.isStorageUrl("ftp://st1.playlist-site.example/a", page))
         assertFalse(StorageCapture.isStorageUrl(null, page))
     }
 
@@ -28,7 +28,7 @@ class StorageCaptureTest {
         assertFalse(c.offer(st, 999)) // before the trigger: the player's own request
         assertFalse(c.offer("https://st1.other.com/remote_control.php", 1_100))
         assertTrue(c.offer(st, 1_200))
-        assertFalse(c.offer("https://st44.pimpbunny.com/remote_control.php?file=b", 1_300)) // only the first
+        assertFalse(c.offer("https://st44.playlist-site.example/remote_control.php?file=b", 1_300)) // only the first
         assertEquals(st, c.result.getCompleted())
     }
 

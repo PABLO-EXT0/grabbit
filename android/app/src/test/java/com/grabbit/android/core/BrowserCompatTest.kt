@@ -228,8 +228,8 @@ class BrowserHostUaAndTapTest {
 
     @Test
     fun kvsPermalinkOnModelListingGivesPagePlan() {
-        val listing = "https://pimpbunny.com/models/jane/"
-        val link = "https://pimpbunny.com/videos/12345/some-slug/"
+        val listing = "https://playlist-site.example/models/jane/"
+        val link = "https://playlist-site.example/videos/12345/some-slug/"
         val plan = BrowserCompat.planVideoTap("https://cdn.example.com/preview.mp4", listing, link)
         assertEquals(BrowserCompat.VideoTapPlan.Page(link, "kvs video page download"), plan)
     }

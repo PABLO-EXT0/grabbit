@@ -189,17 +189,17 @@ test("the status message names the job", () => {
   assert.deepEqual(statusMessage(7), { type: "status", id: 7 });
 });
 
-const PAGE = "https://pimpbunny.com/videos/1/x/";
-const GET = "https://pimpbunny.com/get_video/28/abc/1/1_720p.mp4/?v-acctoken=t";
-const STORE = "https://st43.pimpbunny.com/remote_control.php?file=o&acctoken=t";
+const PAGE = "https://playlist-site.example/videos/1/x/";
+const GET = "https://playlist-site.example/get_video/28/abc/1/1_720p.mp4/?v-acctoken=t";
+const STORE = "https://st43.playlist-site.example/remote_control.php?file=o&acctoken=t";
 
 test("redirectTarget accepts https storage hosts of the page's site only", () => {
   assert.equal(K.redirectTarget(STORE, PAGE), STORE);
-  assert.equal(K.redirectTarget("/remote_control.php?x=1", PAGE, GET), "https://pimpbunny.com/remote_control.php?x=1");
-  assert.equal(K.redirectTarget("http://st43.pimpbunny.com/a", PAGE), "");
+  assert.equal(K.redirectTarget("/remote_control.php?x=1", PAGE, GET), "https://playlist-site.example/remote_control.php?x=1");
+  assert.equal(K.redirectTarget("http://st43.playlist-site.example/a", PAGE), "");
   assert.equal(K.redirectTarget("https://evil.example/a", PAGE), "");
-  assert.equal(K.redirectTarget("https://pimpbunny.com.evil.example/a", PAGE), "");
-  assert.equal(K.redirectTarget("https://u:p@st1.pimpbunny.com/a", PAGE), "");
+  assert.equal(K.redirectTarget("https://playlist-site.example.evil.example/a", PAGE), "");
+  assert.equal(K.redirectTarget("https://u:p@st1.playlist-site.example/a", PAGE), "");
   assert.equal(K.redirectTarget("nonsense", ""), "");
 });
 

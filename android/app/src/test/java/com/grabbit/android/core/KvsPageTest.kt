@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class KvsPageTest {
-    private val page = "https://www.pimpbunny.com/videos/ruth-lee65/"
+    private val page = "https://www.playlist-site.example/videos/ruth-lee65/"
 
     private fun json(vararg items: String) = """{"items":[${items.joinToString(",")}]}"""
     private fun item(title: String, referer: String, vararg variants: Pair<String, Int>) =
@@ -56,7 +56,7 @@ class KvsPageTest {
     }
 
     @Test fun headersCarryRefererUaAndSameSiteCookiesOnly() {
-        val own = KvsPage.Chosen("https://st1.pimpbunny.com/get_file/a.mp4/", page, "a.mp4")
+        val own = KvsPage.Chosen("https://st1.playlist-site.example/get_file/a.mp4/", page, "a.mp4")
         val h = KvsPage.headers(own, "UA/1", "a=b")
         assertEquals(page, h["Referer"]); assertEquals("UA/1", h["User-Agent"]); assertEquals("a=b", h["Cookie"])
         val other = KvsPage.Chosen("https://cdn.other.net/a.mp4", page, "a.mp4")
@@ -65,10 +65,10 @@ class KvsPageTest {
     }
 
     @Test fun slugVideoUrlsAreVideoPagesButListingSortsAreNot() {
-        assertTrue(KvsResolver.isVideoUrl("https://www.pimpbunny.com/videos/ruth-lee65/"))
+        assertTrue(KvsResolver.isVideoUrl("https://www.playlist-site.example/videos/ruth-lee65/"))
         assertTrue(KvsResolver.isVideoUrl("https://x.com/video/some-slug/"))
         assertTrue(KvsResolver.isVideoUrl("https://x.com/en/videos/12/clip/"))
-        assertFalse(KvsResolver.isPrefetchUrl("https://www.pimpbunny.com/videos/ruth-lee65/"))
+        assertFalse(KvsResolver.isPrefetchUrl("https://www.playlist-site.example/videos/ruth-lee65/"))
         assertFalse(KvsResolver.isPrefetchUrl("https://x.com/video/some-slug/"))
         assertTrue(KvsResolver.isPrefetchUrl("https://x.com/en/videos/12/clip/"))
         assertTrue(KvsResolver.isPrefetchUrl("https://x.com/playlists/1/a/?video=clip"))
