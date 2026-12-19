@@ -1,0 +1,254 @@
+"""KVS sites: a local server stands in for the site; tests never contact a real one."""
+
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+
+from grabbit.core import playlist
+from grabbit.core.api import Manager
+from grabbit.core.playlist import PlaylistError
+from grabbit.core.streams import kvs
+
+from .helpers import drain
+
+LICENSE = "$518744617311584"
+SCRAMBLED = (
+    "function/0/https://st1.example.com/get_file/7/0123456789abcdef0123456789abcdef"
+    "/12000/12345/12345_720p.mp4/"
+)
+DECODED = (
+    "https://st1.example.com/get_file/7/69a8f4564fd83dcb773c12be1509ae20"
+    "/12000/12345/12345_720p.mp4/"
+)
+MP4 = bytes(range(256)) * 400
+
+
+@pytest.fixture(autouse=True)
+def no_pause(monkeypatch):
+    monkeypatch.setattr(kvs, "PAUSE", 0)
+
+
+def test_the_scrambled_link_is_decoded():
+    assert kvs.real_url(SCRAMBLED, LICENSE) == DECODED
+    assert kvs.real_url("https://a.test/x.mp4", LICENSE) == "https://a.test/x.mp4"
+
+
+def test_flashvars_in_both_quote_styles_with_alternatives():
+    html = f"""<script>kt_player('kt_player', 'x', '100%', '100%', flashvars);
+    var flashvars = {{
+        video_id: '12345', video_title: "Some \\"clip\\"", license_code: '{LICENSE}',
+        video_url: '{SCRAMBLED}', video_url_text: '720p HD',
+        video_alt_url: "/get_file/1/a/1/1/1_480p.mp4/", video_alt_url_text: "480p",
+        video_alt_url2: 'https://c.test/get_file/1/b/1/1/1_1080p.mp4/',
+        video_alt_url3: 'https://c.test/get_file/1/b/1/1/nothing.mp4/', video_alt_url3_text: 'HD',
+        rnd: '1'
+    }};</script>"""
+    found = kvs.parse_video(html, "https://s.test/de/videos/12345/clip/")
+    assert found is not None
+    assert [(h, u) for h, u, _ in found.variants] == [
+        (0, "https://c.test/get_file/1/b/1/1/nothing.mp4/"),
+        (480, "https://s.test/get_file/1/a/1/1/1_480p.mp4/"),
+        (720, DECODED),
+        (1080, "https://c.test/get_file/1/b/1/1/1_1080p.mp4/"),
+    ]
+    assert {e for _, _, e in found.variants} == {".mp4"}
+    assert found.title == 'Some "clip"'
+
+
+def test_a_page_without_flashvars_is_not_a_video():
+    assert kvs.parse_video("<html>nothing</html>", "https://s.test/videos/1/x/") is None
+
+
+# --- a fake site --------------------------------------------------------------------------------
+
+
+def card(n):
+    return (
+        f'<a href="/de/videos/{n}/clip-{n}/" title="Clip {n}"><img src="t.jpg" alt="x"></a>'
+        f'<a href="/de/videos/{n}/clip-{n}/">Clip {n}</a>'
+    )
+
+
+def listing(numbers, extra=""):
+    cards = "".join(card(n) for n in numbers)
+    return f'<title>Anna - Site</title><div class="list-videos">{cards}</div>{extra}'
+
+
+AJAX = (
+    '<div class="pagination"><a data-action="ajax" data-block-id="list_videos"'
+    ' data-parameters="sort_by:post_date;from:3" href="#videos">3</a></div>'
+)
+
+
+class Site(ThreadingHTTPServer):
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.log: list[tuple[str, dict]] = []
+        self.pages = {}
+        self.mp4s = {}
+
+    @property
+    def base(self):
+        return f"http://127.0.0.1:{self.server_port}"
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: Site
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        parts = urlsplit(self.path)
+        query = {k: v[0] for k, v in parse_qs(parts.query).items()}
+        headers = {k.lower(): v for k, v in self.headers.items()}
+        self.server.log.append((self.path, headers))
+        status, kind, body = 404, "text/plain", b""
+        if parts.path in self.server.mp4s:
+            if headers.get("referer") == self.server.base + self.server.mp4s[parts.path]:
+                status, kind, body = 200, "video/mp4", MP4
+            else:
+                status = 403
+        elif parts.path in self.server.pages:
+            status, kind, text = self.server.pages[parts.path](query, headers)
+            body = text.encode()
+        self.send_response(status)
+        self.send_header("Content-Type", kind + ("; charset=utf-8" if "html" in kind else ""))
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@pytest.fixture
+def site():
+    server = Site()
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    path = "/de/creators/anna/"
+
+    def profile(query, headers):
+        if query.get("mode") == "async":  # the ajax page: from=3
+            assert query["block_id"] == "list_videos" and query["from"] == "3"
+            return 200, "text/html", listing([5, 6])
+        if query.get("per_page") == "2" and query.get("from") == "2":
+            return 200, "text/html", listing([3, 4], AJAX)
+        if query.get("per_page") == "2":
+            return 200, "text/html", listing([1, 2], '<link rel="next" href="?per_page=2&from=2">')
+        return 200, "text/html", listing([1, 2], '<link rel="next" href="?from=2">')
+
+    def second(query, headers):
+        return 200, "text/html", listing([3, 4], AJAX)
+
+    def routed(query, headers):
+        return (second if query.get("from") == "2" else profile)(query, headers)
+
+    server.pages[path] = routed
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def video_page(site, n, *, alt=False):
+    path = f"/de/videos/{n}/clip-{n}/"
+    low, high = f"/get_file/1/a/{n}/{n}_480p.mp4/", f"/get_file/1/b/{n}/{n}_720p.mp4/"
+    site.mp4s[low] = site.mp4s[high] = path
+    extra = f"video_alt_url: '{site.base}{high}', video_alt_url_text: '720p HD'," if alt else ""
+    html = (
+        f"<title>Clip {n}</title><script>kt_player('kt_player', 'x');"
+        f"var flashvars = {{ video_title: 'Clip {n}', license_code: '{LICENSE}', {extra}"
+        f" video_url: '{site.base}{low}', video_url_text: '480p' }};</script>"
+    )
+    site.pages[path] = lambda q, h: (200, "text/html", html)
+    return site.base + path
+
+
+async def test_a_profile_over_three_pages_is_listed(site):
+    url = site.base + "/de/creators/anna/"
+    result = await playlist.list_playlist(url)
+    assert [(e.title, e.kind, e.referer) for e in result.entries] == [
+        (f"Clip {n}", "ytdlp", url) for n in range(1, 7)
+    ]
+    assert [e.url for e in result.entries][:2] == [
+        f"{site.base}/de/videos/{n}/clip-{n}/" for n in (1, 2)
+    ]
+    assert (result.title, result.more) == ("Anna - Site", False)
+    ajax = [p for p, _ in site.log if "mode=async" in p]
+    assert len(ajax) == 1 and "block_id=list_videos" in ajax[0] and "sort_by=post_date" in ajax[0]
+
+
+async def test_per_page_is_kept_and_the_limit_applies(site):
+    url = site.base + "/de/creators/anna/?per_page=2"
+    result = await playlist.list_playlist(url)
+    assert [e.number for e in result.entries] == [1, 2, 3, 4, 5, 6]
+    assert any("per_page=2" in p and "mode=async" in p for p, _ in site.log)
+    short = await playlist.list_playlist(url, 3)
+    assert (len(short.entries), short.more) == (3, True)
+
+
+async def test_a_playlist_page_is_listed(site):
+    site.pages["/playlists/9/mix/"] = lambda q, h: (200, "text/html", listing([7, 8]))
+    result = await playlist.list_playlist(site.base + "/playlists/9/mix/")
+    assert [e.title for e in result.entries] == ["Clip 7", "Clip 8"]
+
+
+async def test_a_single_video_page_gives_its_variants(site):
+    url = video_page(site, 4, alt=True)
+    result = await playlist.list_playlist(url)
+    assert result.single
+    (entry,) = result.entries
+    assert (entry.kind, entry.referer, entry.title) == ("file", url, "Clip 4")
+    assert [v[0] for v in entry.variants] == [480, 720]
+    assert entry.url == entry.variants[1][1]
+    assert playlist.choose(entry, 480)[0] == entry.variants[0][1]
+
+
+async def test_a_page_needing_the_referer_downloads_through_the_manager(site, tmp_path):
+    url = video_page(site, 5, alt=True)
+    async with Manager(tmp_path / "jobs.db", backoff=0.01, interval=0.05) as manager:
+        job_id = manager.add(
+            url, {"Cookie": "a=1"}, str(tmp_path / "out") + "/", kind="ytdlp", max_height=480
+        )
+        await drain(manager, 30)
+        job = manager.get(job_id)
+    assert (job.status, job.error) == ("done", None)
+    assert job.path.read_bytes() == MP4
+    assert job.path.name == "Clip 5.mp4"
+    assert any("_480p" in p for p, _ in site.log)
+    assert not any("_720p" in p for p, _ in site.log)
+    assert site.log[0][1]["cookie"] == "a=1"
+
+
+async def test_a_direct_link_without_the_referer_is_refused(site):
+    url = video_page(site, 6)
+    path = next(iter(site.mp4s))
+    async with httpx.AsyncClient() as client:
+        assert (await client.get(site.base + path)).status_code == 403
+        found = await kvs.resolve(url, client)
+        assert (
+            found and (await client.get(found.variants[0][1], headers={"Referer": url})).is_success
+        )
+
+
+CHALLENGE = (
+    "<html><head><title>Just a moment...</title></head><body>"
+    "<noscript>Enable JavaScript</noscript></body></html>"
+)
+
+
+async def test_a_browser_check_is_reported_not_solved(site):
+    site.pages["/de/creators/blocked/"] = lambda q, h: (403, "text/html", CHALLENGE)
+    with pytest.raises(PlaylistError, match="checks your browser first"):
+        await playlist.list_playlist(site.base + "/de/creators/blocked/")
+    site.pages["/de/videos/9/x/"] = lambda q, h: (403, "text/html", CHALLENGE)
+    async with httpx.AsyncClient() as client:
+        with pytest.raises(kvs.Challenge, match="checks your browser"):
+            await kvs.resolve(site.base + "/de/videos/9/x/", client)
+
+
+async def test_other_pages_are_left_alone(site):
+    site.pages["/de/creators/plain/"] = lambda q, h: (200, "text/html", "<p>hi</p>")
+    async with httpx.AsyncClient() as client:
+        assert await kvs.resolve(site.base + "/de/creators/plain/", client) is None
