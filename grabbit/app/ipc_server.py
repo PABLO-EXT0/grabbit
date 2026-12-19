@@ -140,7 +140,13 @@ def _answer(service: AppService, show, playlist, line: bytes) -> dict:
             _link(service, message)
             return {"ok": True}
         if kind == "link_failed":
-            service.manager.link_failed(_job_id(message), _text(message, "error"))
+            retry = message.get("retry_after")
+            service.manager.link_failed(
+                _job_id(message),
+                _text(message, "error"),
+                rate_limited=message.get("reason") == "rate_limited",
+                retry_after=float(retry) if isinstance(retry, (int, float)) else None,
+            )
             return {"ok": True}
         if kind == "status":  # how a job is doing, so the extension can add the next video after it
             return _status(service, message)

@@ -1,5 +1,6 @@
 package com.grabbit.android.engine
 
+import java.io.IOException
 import android.content.Context
 import com.grabbit.android.core.BrowserCompat
 import com.grabbit.android.core.Categories
@@ -135,6 +136,7 @@ object InBrowserDownloader {
         var attempts = 0
         var backoff = 2_000L
         var storageTried = false
+        var storageLimited = 0
         startGate.pass()
         DirectDiagnostics.recordInBrowser(job.id, "start")
         while (true) {
@@ -156,6 +158,15 @@ object InBrowserDownloader {
                 // Primary path: let the browser follow /get_video/, take the storage link it lands on, download that here.
                 when (val r = viaStorage(handle, httpClient, dao, job, pageUrl, workDir, cookieFor, onProgress)) {
                     is Storage.Done -> return r.file
+                    is Storage.RateLimited -> {
+                        val wait = InBrowser.rateWaitMs(storageLimited++, r.error)
+                        DirectDiagnostics.recordInBrowser(job.id, "rate-limited", null, 0, 0, 0, "storage, waiting ${wait / 1000} s")
+                        dao.updateStatus(job.id, JobStatus.RUNNING, InBrowser.RATE_LIMIT_TEXT)
+                        delay(wait)
+                        dao.updateStatus(job.id, JobStatus.RUNNING, null)
+                        if (storageLimited > InBrowser.RATE_MAX_TRIES) error("The site kept rate-limiting this download.")
+                        continue
+                    }
                     Storage.Interrupted -> {
                         if (++attempts > MAX_INTERRUPTS) error("The Browser tab kept interrupting the download.")
                         delay(backoff)
@@ -199,6 +210,7 @@ object InBrowserDownloader {
         class Done(val file: File) : Storage()
         class Fallback(val reason: String) : Storage()
         object Interrupted : Storage()
+        class RateLimited(val error: String?) : Storage()
     }
 
     private fun newNonce() = ByteArray(16).also { random.nextBytes(it) }.joinToString("") { "%02x".format(it) }
@@ -248,8 +260,8 @@ object InBrowserDownloader {
                     resolver.result.await()
                 }
                 // The site is rate-limiting (403/429/bot check): wait and ask again, never solve or get around it.
-                if (answer != null && answer.url == null && InBrowser.isRateLimited(answer.error) && rateTries < InBrowser.RATE_BACKOFF_MS.size) {
-                    val wait = InBrowser.RATE_BACKOFF_MS[rateTries++]
+                if (answer != null && answer.url == null && InBrowser.isRateLimited(answer.error) && rateTries < InBrowser.RATE_MAX_TRIES) {
+                    val wait = InBrowser.rateWaitMs(rateTries++, answer.error)
                     DirectDiagnostics.recordInBrowser(job.id, "rate-limited", null, 0, 0, 0, "try $rateTries, waiting ${wait / 1000} s")
                     dao.updateStatus(job.id, JobStatus.RUNNING, InBrowser.RATE_LIMIT_TEXT)
                     // The capture lock stays held: no new job starts resolving while the site is rate-limiting.
@@ -307,6 +319,13 @@ object InBrowserDownloader {
                 val file = SegmentedDownloader.fetch(httpClient, dao, storageJob, workDir, cookieFor, forceSingle = true, onProgress = onProgress)
                 DirectDiagnostics.recordInBrowser(job.id, "storage-done", storageUrl, 206, file.length(), 0)
                 Storage.Done(file)
+            } catch (e: IOException) {
+                // The storage host said 429/503 (after the downloader's own retries): wait and requeue, never fail.
+                if (InBrowser.isStorageLimited(e.message)) {
+                    DirectDiagnostics.recordInBrowser(job.id, "storage-rate-limited", storageUrl, 429, 0, 0, e.message)
+                    return Storage.RateLimited(e.message)
+                }
+                throw e
             } catch (e: IllegalStateException) {
                 val msg = e.message.orEmpty()
                 if (msg == KvsResolver.LINK_EXPIRED || msg.contains("403")) {

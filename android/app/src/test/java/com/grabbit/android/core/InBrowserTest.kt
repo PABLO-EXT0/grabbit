@@ -161,7 +161,15 @@ class InBrowserTest {
         assertTrue(InBrowser.isRateLimited("HTTP 403: page HTTP 403"))
         assertTrue(InBrowser.isRateLimited("HTTP 429: page HTTP 429"))
         assertTrue(InBrowser.isRateLimited("bot check"))
+        assertTrue(InBrowser.isRateLimited("HTTP 503: page HTTP 503"))
         assertFalse(InBrowser.isRateLimited("HTTP 404: page HTTP 404"))
+        assertEquals(7_000L, InBrowser.rateWaitMs(0, "HTTP 429 (retry-after 7)"))
+        assertEquals(30_000L, InBrowser.rateWaitMs(0, "HTTP 429"))
+        assertEquals(300_000L, InBrowser.rateWaitMs(99))
+        assertEquals(" (retry-after 5)", InBrowser.retryAfterSuffix("5"))
+        assertEquals("", InBrowser.retryAfterSuffix("Wed, 21 Oct 2026"))
+        assertTrue(InBrowser.isStorageLimited("HTTP 429 Too Many Requests"))
+        assertFalse(InBrowser.isStorageLimited("HTTP 404"))
         assertFalse(InBrowser.isRateLimited("no video found on the page"))
     }
 }

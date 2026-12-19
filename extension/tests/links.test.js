@@ -131,3 +131,32 @@ test("a resolve that never answers (its tab was closed) is given up on and repor
   await loop.run();
   assert.deepEqual(app.failed, [1]);
 });
+
+test("a rate-limited page is reported as rate_limited with retry_after, and the site is paused", async () => {
+  let t = 0;
+  const sent = [];
+  let resolved = 0;
+  const jobs = [{ id: 1, page_url: "https://s.test/v/1/" }, { id: 2, page_url: "https://s.test/v/2/" }, { id: 3, page_url: "https://o.test/v/3/" }];
+  let polled = 0;
+  const loop = createLinkLoop({
+    now: () => t,
+    ask: async (m) => {
+      sent.push(m);
+      if (m.type === "links_wanted") return { ok: true, jobs: [[jobs[0], jobs[2]], [jobs[1]], []][polled++] ?? [], waiting: polled < 3 ? 1 : 0 };
+      return { ok: true };
+    },
+    resolve: async (job) => {
+      resolved++;
+      if (job.id === 1) throw Object.assign(new Error("busy"), { rateLimited: true, retryAfter: 42 });
+      return { url: "https://cdn.test/f.mp4" };
+    },
+    deliver: async () => ({ ok: true }),
+    sleep: () => new Promise((r) => setTimeout(r, 10)),
+  });
+  await loop.run();
+  const failed = sent.filter((m) => m.type === "link_failed");
+  assert.equal(failed.length, 2); // job 1 hit the limit; job 2 (same site) was not even tried
+  assert.ok(failed.every((m) => m.reason === "rate_limited" && m.retry_after > 0));
+  assert.equal(failed.find((m) => m.id === 1).retry_after, 42);
+  assert.equal(resolved, 2); // jobs 1 and 3; job 2 skipped, other site unaffected
+});

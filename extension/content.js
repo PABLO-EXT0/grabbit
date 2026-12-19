@@ -103,6 +103,14 @@
     return { ...item, url: found.url, direct: !found.redirected };
   }
 
+  function retryAfter(response) {
+    const v = response.headers.get("retry-after");
+    if (!v) return null;
+    const n = Number(v);
+    if (Number.isFinite(n)) return Math.max(0, n);
+    const t = Date.parse(v);
+    return Number.isNaN(t) ? null : Math.max(0, (t - Date.now()) / 1000);
+  }
   let direct = 0; // videos sent with the front-door link because no redirect was seen
   const pause = () => new Promise((r) => setTimeout(r, globalThis.GrabbitKVS.LIMITS.pauseMs));
   // one request at a time, same origin, with the user's own session
@@ -111,7 +119,9 @@
     if (new URL(url).origin !== location.origin) throw new Error("other site");
     const response = await fetch(url, { credentials: "include" });
     const text = await response.text();
-    if (K.isChallenge(text, response.status)) throw new Error(K.CHALLENGE_MESSAGE);
+    const limited = (message) => Object.assign(new Error(message), { rateLimited: true, retryAfter: retryAfter(response) });
+    if (response.status === 429 || response.status === 503) throw limited(`The site answered ${response.status}.`);
+    if (K.isChallenge(text, response.status)) throw limited(K.CHALLENGE_MESSAGE);
     if (!response.ok) throw new Error(`The site answered ${response.status}.`);
     return text;
   }
@@ -149,7 +159,9 @@
       if (new URL(message.url).origin !== location.origin) return { error: "Not from this site." };
       const item = await resolveFresh({ url: message.url, title: message.title });
       return item ? { url: item.url, title: item.title, filename: item.filename } : { error: "No video found on the page." };
-    })().then(reply, (error) => reply({ error: error?.message || "The page could not be read." }));
+    })().then(reply, (error) =>
+      reply({ error: error?.message || "The page could not be read.", rateLimited: !!error?.rateLimited, retryAfter: error?.retryAfter ?? null }),
+    );
     return true;
   });
 
