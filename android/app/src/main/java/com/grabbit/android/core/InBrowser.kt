@@ -26,6 +26,29 @@ object InBrowser {
 
     /** Waits before asking a rate-limiting site again (30 s, 60 s, 120 s, then 5 min); after the last one the job fails. */
     val RATE_BACKOFF_MS = listOf(30_000L, 60_000L, 120_000L, 300_000L, 300_000L, 300_000L)
+    /** Rate-limit waits never give up (a limited video waits, it isn't dropped): the last wait repeats, to this many tries. */
+    const val RATE_MAX_TRIES = 40
+
+    /** The wait before try [n] (0-based): the server's own Retry-After if it gave one, else the backoff, never past 10 min. */
+    fun rateWaitMs(n: Int, error: String? = null): Long {
+        val asked = retryAfterMs(error)
+        val base = RATE_BACKOFF_MS[n.coerceIn(0, RATE_BACKOFF_MS.size - 1)]
+        return (asked ?: base).coerceIn(1_000L, 600_000L)
+    }
+
+    /** " (retry-after 7)" appended to an error message when the response carried a numeric Retry-After. */
+    fun retryAfterSuffix(header: String?): String =
+        header?.trim()?.toLongOrNull()?.takeIf { it >= 0 }?.let { " (retry-after $it)" } ?: ""
+
+    fun retryAfterMs(error: String?): Long? =
+        Regex("""retry-after (\d+)""").find(error.orEmpty())?.groupValues?.get(1)?.toLongOrNull()?.times(1000)
+
+    /** True for a storage download that the site refused with 429/503. */
+    fun isStorageLimited(error: String?): Boolean {
+        val e = error.orEmpty()
+        return e.startsWith("HTTP 429") || e.startsWith("HTTP 503")
+    }
+
     const val RATE_LIMIT_TEXT = "Site is rate-limiting, waiting..."
     /** Minimum gap between two in-browser job starts. */
     const val START_GAP_MS = 3_000L
@@ -34,7 +57,8 @@ object InBrowser {
     fun isRateLimited(error: String?): Boolean {
         val e = error.orEmpty()
         return e.startsWith("HTTP 403") || e.startsWith("HTTP 429") || e.contains("page HTTP 403") ||
-            e.contains("page HTTP 429") || e.contains("bot check", ignoreCase = true)
+            e.contains("page HTTP 429") ||
+            e.startsWith("HTTP 503") || e.contains("page HTTP 503") || e.contains("bot check", ignoreCase = true)
     }
 
     fun waitingText(host: String?) = "Waiting for GrabBit's Browser tab on ${host ?: "the site"}"

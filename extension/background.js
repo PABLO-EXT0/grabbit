@@ -373,7 +373,7 @@ async function resolveJob(job) {
     reply = await askTab(tabId, job);
   }
   if (!reply) throw new Error("The site's page could not be read in the browser.");
-  if (reply.error) throw new Error(reply.error);
+  if (reply.error) throw Object.assign(new Error(reply.error), { rateLimited: !!reply.rateLimited, retryAfter: reply.retryAfter ?? null });
   const item = await kvsItem(
     { url: reply.url, pageUrl: job.page_url, title: reply.title, filename: reply.filename },
     (u) => cookiesFor(u, tabId),

@@ -332,9 +332,23 @@ class Manager:
             raise ValueError("only http and https URLs can be downloaded")
         self._queue.attach_link(job_id, url, _clean_headers(headers))
 
-    def link_failed(self, job_id: int, error: str = "") -> None:
-        """The browser could not find the link: ask again, and give up after a few tries."""
-        self._queue.link_failed(job_id, error)
+    def link_failed(
+        self,
+        job_id: int,
+        error: str = "",
+        *,
+        rate_limited: bool = False,
+        retry_after: float | None = None,
+    ) -> None:
+        """The browser could not find the link: ask again, and give up after a few tries.
+        A rate-limited site is not a failure: it is left alone for a while, then asked again."""
+        self._queue.link_failed(job_id, error, rate_limited=rate_limited, retry_after=retry_after)
+
+    def rate_limit_wait(self, job: Job) -> float:
+        """Seconds a queued job waits because its site is rate-limiting (0 if it doesn't)."""
+        from .queue import site_of
+
+        return self._queue.cooldown_left(site_of(job)) if job.status == "queued" else 0.0
 
     def already_have(self, page_url: str | None) -> bool:
         """True if the video on this page was downloaded before or is queued or running now."""

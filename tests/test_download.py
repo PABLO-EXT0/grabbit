@@ -105,10 +105,11 @@ async def test_permanent_error_is_not_retried(manager, file_server, out):
 
 async def test_gives_up_then_resumes(tmp_path, file_server, test_files, out):
     file_server.errors = 10**6
+    file_server.error_status = 500  # a 503 would mean the site is rate-limiting: wait, not fail
     async with Manager(tmp_path / "jobs.db", retries=2, backoff=0.01) as manager:
         job = await fetch(manager, file_server.url("1mb.bin"), out, segments=2)
         assert job.status == "failed"
-        assert "503" in job.error
+        assert "500" in job.error
         file_server.errors = 0
         manager.resume(job.id)
         await drain(manager)

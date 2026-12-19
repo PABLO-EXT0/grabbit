@@ -7,12 +7,32 @@
  *   deliver(id, item) -> {ok, error?}               (sends the link to the app)
  *   sleep(ms), onIdle() -> called when the loop ends.
  */
-export function createLinkLoop({ ask, resolve, deliver, sleep, onIdle, pollMs = 3000, maxErrors = 5, jobMs = 45000 }) {
+export function createLinkLoop({ ask, resolve, deliver, sleep, onIdle, pollMs = 3000, maxErrors = 5, jobMs = 45000, now = () => Date.now() }) {
   const inflight = new Set();
+  const cool = new Map(); // site -> { until (ms), delay (s) }: sites that said slow down
   let running = false;
 
-  async function work(job) {
+  const siteOf = (job) => {
     try {
+      return new URL(job.page_url).hostname;
+    } catch {
+      return "";
+    }
+  };
+
+  /** Leave a site alone: Retry-After if it gave one, else 30 s doubling up to 10 min. */
+  function limited(site, retryAfter) {
+    const prev = cool.get(site)?.delay ?? 30;
+    const wait = retryAfter > 0 ? Math.min(retryAfter, 3600) : prev;
+    cool.set(site, { until: Math.max(cool.get(site)?.until ?? 0, now() + wait * 1000), delay: Math.min(Math.max(prev, wait) * 2, 600) });
+    return wait;
+  }
+
+  async function work(job) {
+    const site = siteOf(job);
+    try {
+      const left = (cool.get(site)?.until ?? 0) - now();
+      if (left > 0) throw Object.assign(new Error("The site is rate-limiting."), { rateLimited: true, retryAfter: Math.ceil(left / 1000) });
       // a tab closed in the middle of a request may never answer: do not wait for it forever
       let timer;
       const late = new Promise((_, no) => (timer = setTimeout(() => no(new Error("The browser took too long.")), jobMs)));
@@ -20,7 +40,15 @@ export function createLinkLoop({ ask, resolve, deliver, sleep, onIdle, pollMs = 
       if (!item?.url) throw new Error("No video link found on the page.");
       const reply = await deliver(job.id, item);
       if (!reply?.ok) throw new Error(reply?.error || "The app did not take the link.");
+      const c = cool.get(site);
+      if (c) cool.set(site, { until: c.until, delay: 30 }); // a success starts the backoff over
     } catch (error) {
+      if (error?.rateLimited) {
+        // the site is busy, not the video gone: pause this site and tell the app to wait, not fail
+        const wait = (cool.get(site)?.until ?? 0) - now() > 0 ? error.retryAfter : limited(site, error.retryAfter);
+        await ask({ type: "link_failed", id: job.id, reason: "rate_limited", retry_after: Math.ceil(wait ?? 30), error: "The site is rate-limiting." });
+        return;
+      }
       await ask({ type: "link_failed", id: job.id, error: String(error?.message ?? error).slice(0, 200) });
     } finally {
       inflight.delete(job.id);
