@@ -178,6 +178,15 @@ fun JobCard(
                             modifier = Modifier.weight(1f)
                         )
                     }
+                    if (job.status == JobStatus.RUNNING && job.kind == JobKind.WEBVIEW && !job.error.isNullOrBlank()) {
+                        Text(
+                            text = job.error,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GrabbitColors.Muted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     if (job.status == JobStatus.FAILED && !job.error.isNullOrBlank()) {
                         Text(
                             text = job.error,

@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import "../kvs.js";
+import { statusMessage } from "../bridge.js";
+
+const K = globalThis.GrabbitKVS;
+const links = (n) => Array.from({ length: n }, (_, i) => ({ id: String(i), url: `https://s.test/v/${i}/`, title: `T${i}` }));
+
+/** A fake app: each job runs for `ticks` polls, then ends as `outcomes[id]` (default "done"). */
+function world({ outcomes = {}, ticks = 2, legacy = false, sendFails = {} } = {}) {
+  const log = [];
+  const jobs = new Map();
+  let minted = 0;
+  const w = {
+    log,
+    clock: 0,
+    o: {
+      resolve: async (l) => (log.push(`resolve ${l.id}`), { url: `https://m.test/${l.id}?t=${++minted}`, pageUrl: l.url, title: l.title }),
+      send: async (item) => {
+        const n = item.url.match(/test\/(\d+)/)[1];
+        if (sendFails[n]-- > 0) return (log.push(`send ${n} fail`), { ok: false, error: "boom" });
+        const id = jobs.size + 1;
+        jobs.set(id, { n, polls: 0 });
+        log.push(`send ${n}`);
+        return { ok: true, id };
+      },
+      status: async (id) => {
+        if (legacy) return { ok: false, error: "Unknown request." };
+        const j = jobs.get(id);
+        j.polls++;
+        const end = j.polls > ticks;
+        return { ok: true, status: end ? (outcomes[j.n] ?? "done") : "running", downloaded: j.polls };
+      },
+      sleep: async (ms) => void (w.clock += ms),
+      now: () => w.clock,
+    },
+  };
+  return w;
+}
+
+test("each video is resolved after the previous one has finished", async () => {
+  const w = world();
+  const out = await K.runBatch(links(3), w.o);
+  assert.deepEqual(w.log, ["resolve 0", "send 0", "resolve 1", "send 1", "resolve 2", "send 2"]);
+  assert.deepEqual([out.sent, out.failed, out.skipped], [3, 0, 0]);
+});
+
+test("a failed job is re-resolved once, then skipped", async () => {
+  const w = world({ outcomes: { 1: "failed" } });
+  const out = await K.runBatch(links(3), w.o);
+  assert.deepEqual(w.log.filter((l) => l.endsWith("1")), ["resolve 1", "send 1", "resolve 1", "send 1"]);
+  assert.deepEqual([out.sent, out.failed], [2, 1]);
+  assert.equal(w.log.at(-1), "send 2");
+});
+
+test("a refused add is retried with a fresh link", async () => {
+  const w = world({ sendFails: { 0: 1 } });
+  const out = await K.runBatch(links(1), w.o);
+  assert.deepEqual(w.log, ["resolve 0", "send 0 fail", "resolve 0", "send 0"]);
+  assert.equal(out.sent, 1);
+});
+
+test("a video that cannot be resolved is skipped", async () => {
+  const w = world();
+  const inner = w.o.resolve;
+  w.o.resolve = async (l) => (l.id === "0" ? null : inner(l));
+  const out = await K.runBatch(links(2), w.o);
+  assert.deepEqual([out.sent, out.skipped, out.failed], [1, 1, 0]);
+});
+
+test("stop ends the batch after the current item", async () => {
+  const w = world();
+  let stop = false;
+  const send = w.o.send;
+  w.o.send = async (i) => ((stop = true), send(i));
+  const out = await K.runBatch(links(3), { ...w.o, stopped: () => stop });
+  assert.deepEqual(w.log, ["resolve 0", "send 0"]);
+  assert.deepEqual([out.sent, out.stopped], [1, true]);
+});
+
+test("an old app (Unknown request.) gets a fixed gap instead of status polls", async () => {
+  const w = world({ legacy: true });
+  const out = await K.runBatch(links(2), { ...w.o, gapMs: 5000 });
+  assert.equal(out.legacy, true);
+  assert.equal(out.sent, 2);
+  assert.ok(w.clock >= 10000);
+});
+
+test("a job that makes no progress for the idle time is given up on", async () => {
+  const w = world();
+  w.o.status = async () => ({ ok: true, status: "running", downloaded: 5 });
+  const out = await K.runBatch(links(1), { ...w.o, idleMs: 60_000 });
+  assert.equal(out.failed, 1);
+});
+
+test("progress is reported per video", async () => {
+  const w = world();
+  const seen = [];
+  await K.runBatch(links(2), { ...w.o, progress: (p) => seen.push(`${p.index}/${p.total} ${p.state}`) });
+  assert.deepEqual(seen, ["1/2 resolving", "1/2 downloading", "2/2 resolving", "2/2 downloading"]);
+});
+
+test("the status message names the job", () => {
+  assert.deepEqual(statusMessage(7), { type: "status", id: 7 });
+});

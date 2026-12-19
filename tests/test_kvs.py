@@ -241,8 +241,9 @@ CHALLENGE = (
 
 async def test_a_browser_check_is_reported_not_solved(site):
     site.pages["/de/creators/blocked/"] = lambda q, h: (403, "text/html", CHALLENGE)
-    with pytest.raises(PlaylistError, match="checks your browser first"):
+    with pytest.raises(PlaylistError, match="blocks apps with a browser check") as blocked:
         await playlist.list_playlist(site.base + "/de/creators/blocked/")
+    assert "Download all videos" in str(blocked.value)
     site.pages["/de/videos/9/x/"] = lambda q, h: (403, "text/html", CHALLENGE)
     async with httpx.AsyncClient() as client:
         with pytest.raises(kvs.Challenge, match="checks your browser"):
@@ -405,7 +406,7 @@ async def test_ytdlps_own_error_is_kept_unless_it_looks_blocked(site, monkeypatc
         raise PlaylistError("HTTP Error 403: Forbidden")
 
     monkeypatch.setattr(playlist, "_ask_ytdlp", forbidden)
-    with pytest.raises(PlaylistError, match="checks your browser"):
+    with pytest.raises(PlaylistError, match="blocks apps with a browser check"):
         await playlist.list_playlist(url)
 
 
@@ -498,3 +499,61 @@ def test_astro_playlist_links_titles_and_forward_pagers():
     p2 = PB + "?page=2&per_page=12"
     assert kvs.next_pages(html, p2, p2) == [PB + "?page=3&per_page=12"]
     assert kvs.classify(200, html, PB) == "listing"
+
+
+PROFILE = "https://pb.example.com/de/onlyfans-creators/jane-doe/"
+
+
+def _profile(extra: str = "") -> str:
+    def card(slug: str, title: str) -> str:
+        return (
+            f'<a class="_card_x" href="/de/videos/{slug}/"><img alt="{title}">'
+            f'<span class="_title_x">{title}</span></a>'
+        )
+
+    return f"""<html><body>
+    <astro-island component-url="/_astro/Header.js" props="{{}}"></astro-island>
+    <a href="{PROFILE}">Profile</a><a href="/de/videos/">All</a>
+    <a href="/de/videos/page/2/">p2</a><a href="/de/videos/popular/">Popular</a>
+    <a href="/de/categories/amateur/">Amateur</a>
+    {card("first-clip", "First clip")}{card("second-clip", "Second clip")}
+    <a href="/de/videos/first-clip/#c">again</a><a href="https://other.test/de/videos/foreign/">x</a>
+    <nav><a aria-label="Go to page 1" href="{PROFILE}">1</a>
+    <a aria-label="Go to page 2" href="{PROFILE}?page=2">2</a>
+    <a aria-label="Go to page 3" href="{PROFILE}?page=3">3</a></nav>{extra}</body></html>"""
+
+
+def test_profile_page_slug_links_match_the_extension():
+    assert kvs.is_listing_url(PROFILE)
+    assert kvs.is_listing_url("https://s.test/users/jane/")
+    links = kvs.video_links(_profile(), PROFILE)
+    assert links == [
+        ("https://pb.example.com/de/videos/first-clip/", "First clip"),
+        ("https://pb.example.com/de/videos/second-clip/", "Second clip"),
+    ]
+    assert kvs.classify(200, _profile(), PROFILE) == "listing"
+
+
+def test_slug_links_need_a_listing_path_or_marker_and_not_a_video_page():
+    html = '<a href="/videos/a-1/">A</a><a href="/videos/b-2/">B</a>'
+    island = '<astro-island component-url="/_astro/OpenPlayer.x.js" props="{}"></astro-island>'
+    assert kvs.video_links(html, "https://s.test/about/") == []
+    assert len(kvs.video_links(island + html, "https://s.test/about/")) == 2
+    assert len(kvs.video_links(html, "https://s.test/tags/x/")) == 2
+    assert kvs.video_links(island + html, "https://s.test/de/videos/current-clip/") == []
+
+
+def test_profile_pagers_go_to_page_page_param_and_path_pages():
+    assert kvs.next_pages(_profile(), PROFILE, PROFILE) == [
+        PROFILE + "?page=2",
+        PROFILE + "?page=3",
+    ]
+    p2 = PROFILE + "?page=2"
+    assert kvs.next_pages(_profile(), p2, p2) == [PROFILE + "?page=3"]
+    plain = (
+        '<a href="/de/onlyfans-creators/jane-doe/page/2/">2</a>'
+        '<a href="/de/onlyfans-creators/jane-doe/page/3/">3</a>'
+        '<a href="/de/onlyfans-creators/other/page/2/">o</a>'
+    )
+    assert kvs.next_pages(plain, PROFILE, PROFILE) == [PROFILE + "page/2/", PROFILE + "page/3/"]
+    assert kvs.next_pages(plain, PROFILE, PROFILE + "page/2/") == [PROFILE + "page/3/"]

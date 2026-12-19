@@ -285,3 +285,20 @@ def test_the_installed_extension_is_the_chrome_one(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "executable", str(tmp_path / "app" / "grabbit"))
     folder = "chrome-extension" if osutil.WINDOWS else "extension"
     assert host.extension_manifest() == tmp_path / folder / "manifest.json"
+
+
+@unix
+def test_a_status_query_is_forwarded_without_starting_the_app(monkeypatch):
+    monkeypatch.setattr(host, "start_app", lambda: pytest.fail("a poll must not start the app"))
+    seen = []
+    fake_app({"ok": True, "status": "running", "progress": 0.5}, seen)
+    message = {"type": "status", "id": 3}
+    assert talk(frame(message)) == [{"ok": True, "status": "running", "progress": 0.5}]
+    assert seen == [message]
+
+
+@unix
+def test_a_status_query_without_the_app_is_an_error_and_starts_nothing(monkeypatch, runtime_dir):
+    monkeypatch.setattr(host, "start_app", lambda: pytest.fail("a poll must not start the app"))
+    reply = talk(frame({"type": "status", "id": 3}))[0]
+    assert reply["ok"] is False

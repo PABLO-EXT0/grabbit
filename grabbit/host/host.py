@@ -155,6 +155,13 @@ def _handle(body: bytes) -> dict:
         return {"ok": True, "extension": extension_version()}
     if kind in ("add", "playlist"):
         return forward(message)
+    if kind == "status":  # a poll: never worth starting the app for
+        try:
+            return request(message)
+        except NOT_RUNNING:
+            return _error("Grabbit is not running.")
+        except (OSError, ValueError) as error:
+            return _error(f"No answer from Grabbit: {error}")
     return _error("Unknown request.")
 
 

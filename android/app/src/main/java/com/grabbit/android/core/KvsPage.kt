@@ -15,7 +15,7 @@ object KvsPage {
     data class Item(val title: String, val referer: String, val variants: List<KvsResolver.Variant>)
 
     /** One video to download: [url] with [referer], named [title]. */
-    data class Chosen(val url: String, val referer: String, val title: String)
+    data class Chosen(val url: String, val referer: String, val title: String, val height: Int? = null)
 
     /** [json] is `{items:[{title, referer, variants:[{url, height}]}]}`; bad entries are dropped, never fatal. */
     fun parse(json: String?, pageUrl: String?): List<Item> {
@@ -50,15 +50,37 @@ object KvsPage {
             val pick = KvsResolver.pick(item.variants.sortedByDescending { it.height ?: 0 }, maxHeight) ?: return@mapIndexedNotNull null
             val base = Categories.safeFileName(item.title.ifBlank { "Video ${i + 1}" }, "Video ${i + 1}")
             val named = if (numbered) String.format(java.util.Locale.US, "%0${digits}d - %s", i + 1, base) else base
-            Chosen(pick.url, item.referer, Categories.withExtension(named, "mp4"))
+            Chosen(pick.url, item.referer, Categories.withExtension(named, "mp4"), pick.height)
         }
     }
 
     /** Same registrable site (last two host labels), so the page's cookies never go to an unrelated CDN. */
     fun sharesSite(a: String?, b: String?): Boolean {
-        val x = BrowserCompat.hostOf(a)?.split('.')?.takeLast(2) ?: return false
-        val y = BrowserCompat.hostOf(b)?.split('.')?.takeLast(2) ?: return false
+        val x = registrable(BrowserCompat.hostOf(a)) ?: return false
+        val y = registrable(BrowserCompat.hostOf(b)) ?: return false
         return x == y
+    }
+
+    private val MULTI_SUFFIXES = setOf(
+        "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "co.nz", "co.jp", "ne.jp", "or.jp",
+        "com.br", "com.mx", "com.ar", "com.tr", "com.cn", "com.hk", "com.tw", "co.in", "co.za", "co.kr",
+        "github.io", "gitlab.io", "pages.dev", "netlify.app", "vercel.app", "herokuapp.com", "blogspot.com",
+        "workers.dev", "web.app", "firebaseapp.com", "appspot.com", "cloudfront.net", "s3.amazonaws.com"
+    )
+
+    /** Registrable domain: last two labels, three for common multi-part suffixes (co.uk, github.io, ...). */
+    internal fun registrable(host: String?): String? {
+        val labels = host?.lowercase()?.trim('.')?.takeIf { it.isNotEmpty() }?.split('.') ?: return null
+        if (labels.size <= 2) return labels.joinToString(".")
+        val two = labels.takeLast(2).joinToString(".")
+        return if (two in MULTI_SUFFIXES) labels.takeLast(3).joinToString(".") else two
+    }
+
+    /** Exact same host, allowing only a www. / bare variant. Used for the in-browser download tab check. */
+    fun sameHost(a: String?, b: String?): Boolean {
+        val x = BrowserCompat.hostOf(a)?.lowercase()?.trim('.')?.removePrefix("www.") ?: return false
+        val y = BrowserCompat.hostOf(b)?.lowercase()?.trim('.')?.removePrefix("www.") ?: return false
+        return x.isNotEmpty() && x == y
     }
 
     /** Referer = the video page; the browser's UA; its cookies only when the file is on the page's own site. */

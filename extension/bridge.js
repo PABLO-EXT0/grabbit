@@ -70,3 +70,16 @@ export async function sendToApp(item) {
     return { ok: false, error: `Could not reach Grabbit: ${error.message} ${advice}` };
   }
 }
+
+/** The host's status query for a job the app returned an id for. */
+export const statusMessage = (id) => ({ type: "status", id });
+
+/** How a job is doing: {ok: true, status, downloaded} or {ok: false, error}. "Unknown request." means an old app. */
+export async function jobStatus(id) {
+  try {
+    const reply = await chrome.runtime.sendNativeMessage(HOST, statusMessage(id));
+    return reply?.ok ? reply : { ok: false, error: reply?.error || "Grabbit sent no answer." };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+}

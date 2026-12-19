@@ -132,43 +132,91 @@
         const added = K.videoLinks(html, /[?&]mode=async\b/.test(url) ? first : url).filter((l) => !found.has(l.id)).length;
         if (!added) break;
       }
-      const items = [];
-      let challenged = 0;
-      let n = 0;
-      for (const link of found.values()) {
-        say(`Resolving ${++n} of ${found.size}…`);
-        await pause();
-        try {
-          const page = await get(link.url);
-          const found = K.resolve(page, link.url);
-          const best = found.variants[0];
-          if (!best) continue;
-          const title = (found.via === "flashvars" && found.title) || link.title || found.title;
-          items.push({ url: best.url, pageUrl: link.url, title, filename: K.fileName(title) });
-        } catch (error) {
-          // skip this video, keep the ones collected
-          if (error.message === K.CHALLENGE_MESSAGE) challenged++;
-        }
-      }
-      if (!items.length) throw new Error(challenged ? K.CHALLENGE_MESSAGE : "No videos could be read from this list.");
-      say(`Sending ${items.length}…`);
-      const reply = await chrome.runtime.sendMessage({ type: "kvsBatch", items });
-      if (!reply?.sent) throw new Error(reply?.error || "Not sent.");
-      say(`Sent ${reply.sent} to Grabbit.` + (reply.failed ? ` ${reply.failed} failed: ${reply.error}` : ""));
+      return [...found.values()];
     }
+    /** Resolve one video page right now: signed links are minted per page load and expire. */
+    async function resolveFresh(link) {
+      await pause();
+      const page = await get(link.url);
+      const info = K.resolve(page, link.url);
+      const best = info.variants[0];
+      if (!best) return null;
+      const title = (info.via === "flashvars" && info.title) || link.title || info.title;
+      return { url: best.url, pageUrl: link.url, title, filename: K.fileName(title) };
+    }
+    const ask = async (message) => {
+      try {
+        return await chrome.runtime.sendMessage(message);
+      } catch {
+        return { ok: false, error: "Reload the page and try again." };
+      }
+    };
+    async function download(links) {
+      const result = await K.runBatch(links, {
+        resolve: resolveFresh,
+        send: (item) => ask({ type: "kvsAdd", item }),
+        status: (id) => ask({ type: "kvsStatus", id }),
+        sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+        stopped: () => stopping,
+        progress: ({ index, total, title, state }) =>
+          say(`${state === "resolving" ? "Getting" : state === "retrying" ? "Retrying" : "Downloading"} ${index}/${total}${title ? ` — ${title}` : ""}`),
+      });
+      if (!result.sent && !result.stopped) throw new Error(result.error || "No videos could be read from this list.");
+      say(
+        `${result.stopped ? "Stopped. " : ""}Sent ${result.sent} of ${links.length} to Grabbit.` +
+          (result.failed + result.skipped ? ` ${result.failed + result.skipped} skipped${result.error ? `: ${result.error}` : ""}.` : ""),
+      );
+    }
+    let stopping = false;
+    let links = null; // the crawled list, waiting for the user's confirmation
     button.addEventListener("click", async (event) => {
       event.preventDefault();
       event.stopPropagation();
       if (!event.isTrusted) return; // user-initiated only
+      if (links) {
+        // second, confirming click: now fetch and send each video, one after the other
+        const list = links;
+        links = null;
+        stopping = false;
+        button.disabled = true;
+        stop.style.display = "inline-block";
+        try {
+          await download(list);
+        } catch (error) {
+          say(error?.message || "Not sent.");
+        }
+        stop.style.display = "none";
+        button.textContent = "Download all videos";
+        button.disabled = false;
+        return;
+      }
       button.disabled = true;
       try {
-        await run();
+        const list = await run();
+        if (!list.length) throw new Error("No videos could be read from this list.");
+        links = list;
+        say(`Found ${list.length} video${list.length === 1 ? "" : "s"}.`);
+        button.textContent = `Download ${list.length} video${list.length === 1 ? "" : "s"}`;
       } catch (error) {
         say(error?.message || "Not sent.");
       }
       button.disabled = false;
     });
-    root.append(button, status);
+    const stop = document.createElement("button");
+    stop.type = "button";
+    stop.textContent = "Stop";
+    stop.title = "Stop after the current video";
+    stop.style.cssText =
+      "display:none;font:600 13px system-ui,sans-serif;color:var(--gb-text);background:var(--gb-surface);border:1px solid var(--gb-border);" +
+      "border-radius:4px;padding:6px 8px;margin-left:4px;cursor:pointer;";
+    stop.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!event.isTrusted) return;
+      stopping = true;
+      stop.style.display = "none";
+      say("Stopping after this video…");
+    });
+    root.append(button, stop, status);
     return host;
   }
 
@@ -176,13 +224,14 @@
   function placeAll() {
     const K = globalThis.GrabbitKVS;
     if (!K || window !== top || allHost?.isConnected || hiddenSites.includes(location.hostname)) return;
-    // cheap check first: only KVS-looking pages (kt_player, list blocks) are serialized and read, once per URL
+    // cheap check first: only listing paths and KVS/Astro-looking pages (kt_player, list blocks, OpenPlayer) are serialized and read, once per URL
     const url = location.href;
     if (listingChecked.get(url) === false) return;
     if (!listingChecked.has(url)) {
       let listing = false;
       try {
         const kvsPage =
+          K.isListingPath(location.pathname) ||
           document.querySelector("#kt_player, [id^=kt_player], [data-block-id], .list-videos, astro-island") ||
           [...document.scripts].some((s) => s.textContent.includes("kt_player"));
         listing = !!kvsPage && K.isListing(url, document.documentElement.outerHTML);
