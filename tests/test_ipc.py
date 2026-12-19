@@ -348,7 +348,8 @@ async def test_status_needs_a_job_number(server, bad):
 
 def kvs_add(slug, **fields):
     page = f"https://site.test/videos/{slug}/"
-    return add(url=f"http://127.0.0.1:1/{slug}.mp4", page_url=page, dedupe=True, **fields)
+    fields = {"page_url": page, "dedupe": True} | fields
+    return add(url=f"http://127.0.0.1:1/{slug}.mp4", **fields)
 
 
 async def test_a_video_already_queued_is_skipped(server, service):
