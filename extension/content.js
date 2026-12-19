@@ -58,10 +58,10 @@
     try {
       const html = document.documentElement.outerHTML;
       if (!K.isVideoPage(location.href, html)) return undefined;
-      const flash = K.parseFlashvars(html);
-      const best = K.variants(flash, location.href)[0];
+      const found = K.resolve(html, location.href);
+      const best = found.variants[0];
       if (!best) return undefined;
-      const title = flash.video_title || document.title;
+      const title = found.title || document.title;
       return { url: best.url, title, filename: K.fileName(title) };
     } catch {
       return undefined;
@@ -140,10 +140,10 @@
         await pause();
         try {
           const page = await get(link.url);
-          const flash = K.parseFlashvars(page);
-          const best = K.variants(flash, link.url)[0];
+          const found = K.resolve(page, link.url);
+          const best = found.variants[0];
           if (!best) continue;
-          const title = flash.video_title || link.title;
+          const title = (found.via === "flashvars" && found.title) || link.title || found.title;
           items.push({ url: best.url, pageUrl: link.url, title, filename: K.fileName(title) });
         } catch (error) {
           // skip this video, keep the ones collected
@@ -183,7 +183,7 @@
       let listing = false;
       try {
         const kvsPage =
-          document.querySelector("#kt_player, [id^=kt_player], [data-block-id], .list-videos") ||
+          document.querySelector("#kt_player, [id^=kt_player], [data-block-id], .list-videos, astro-island") ||
           [...document.scripts].some((s) => s.textContent.includes("kt_player"));
         listing = !!kvsPage && K.isListing(url, document.documentElement.outerHTML);
       } catch {}

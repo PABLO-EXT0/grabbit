@@ -66,7 +66,8 @@ class BrowserDiagnostics(
     fun snapshot(): List<String> = synchronized(lines) { lines.toList() }
 
     /** Full text for the clipboard or a share intent: header lines first, then the buffer. */
-    fun dump(header: String): String = header + "\n" + snapshot().joinToString("\n")
+    fun dump(header: String, extra: String = ""): String =
+        header + "\n" + (if (extra.isBlank()) "" else extra.trimEnd() + "\n") + snapshot().joinToString("\n")
 
     companion object {
         /** `host/path` of a URL: no scheme, query or fragment. */
