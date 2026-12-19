@@ -7,6 +7,7 @@ media server are never passed on, they are not for whatever the page leads to.
 """
 
 import asyncio
+import dataclasses
 import os
 import shutil
 import sqlite3
@@ -14,11 +15,14 @@ from collections import deque
 from contextlib import suppress
 from pathlib import Path
 
+import httpx
+
 from ..db import Database, Job
 from ..osutil import find_tool, kill_group, own_session, replace
-from ..probe import FetchError, probe, safe_name
+from ..probe import FetchError, probe, safe_name, scoped
 from ..segmenter import download, part_path, parts_dir, reserve, retrying, unique_path
-from .base import DRM_MESSAGE, StreamError, output_name, title_name
+from . import kvs
+from .base import DRM_MESSAGE, StreamError, best, output_name, title_name
 from .facebook import LOGIN_REQUIRED, is_login_error, resolve
 from .firefox import cookie_options
 from .mux import tools
@@ -85,9 +89,66 @@ async def download_link(db: Database, job: Job, client, **options) -> None:
     await download(db, job, client, **options)
 
 
+async def _kvs_direct(db: Database, job: Job, client, seen: dict | None = None, **options) -> bool:
+    """Download a KVS video page's MP4 itself, no yt-dlp. False if the page is not one.
+
+    A page that is not confirmed KVS, or that shows a browser check, is left to yt-dlp;
+    `seen["challenge"]` then tells the caller about the check."""
+    page = job.page_url or job.url
+    if job.max_height == 0 or not kvs.worth_trying(page):
+        return False
+    for attempt in range(2):  # the signed links can expire: ask once more
+        try:
+            video = await kvs.resolve(page, client, job.headers)
+        except kvs.Challenge:
+            if seen is not None:
+                seen["challenge"] = True
+            return False  # yt-dlp may still get through
+        except StreamError:
+            return False  # let yt-dlp try
+        if video is None:
+            return False
+        _, url, ext = best(
+            list(video.variants),
+            job.max_height,
+            lambda v: v[0],
+            lambda v: v[0],
+        )
+        origin = httpx.URL(page)
+        headers = scoped(job.headers, origin, httpx.URL(url))
+        headers = {k: v for k, v in headers.items() if k.lower() != "referer"}
+        headers["Referer"] = video.url
+        # a copy: the stored job stays the page, so that a retry asks for fresh links
+        direct = dataclasses.replace(job, url=url, headers=headers, kind="file")
+        title = title_name(video.title or job.title or "")
+        reserve(db, direct, title + ext if title else output_name(url))
+        try:
+            await download(db, direct, client, **options)
+        except FetchError as error:
+            if attempt or error.status not in (403, 404, 410):
+                raise
+            continue
+        return True
+    return True
+
+
 async def download_ytdlp(
     db: Database, job: Job, client, *, retries: int, backoff: float, interval: float, report
 ) -> None:
+    seen: dict = {}
+    if await _kvs_direct(
+        db, job, client, seen, retries=retries, backoff=backoff, interval=interval, report=report
+    ):
+        return
+    try:
+        await _download_with_ytdlp(db, job, seen, interval=interval, retries=retries, report=report)
+    except StreamError as error:
+        if seen.get("challenge") and str(error) != DRM_MESSAGE:
+            raise StreamError(kvs.CHALLENGE) from error
+        raise
+
+
+async def _download_with_ytdlp(db: Database, job: Job, seen: dict, *, retries, interval, report):
     program = find_tool("yt-dlp")
     if not program:
         raise StreamError("yt-dlp is not installed.")

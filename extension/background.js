@@ -8,6 +8,7 @@ import {
   pickItem,
   references,
 } from "./detect.js";
+import { kvsItem } from "./kvsitem.js";
 import { takeOver } from "./takeover.js";
 import { backgroundCheck, dropStaleUpdate, reloadIfOutdated } from "./update.js";
 
@@ -199,6 +200,12 @@ async function download(tabId, item) {
   return sendToApp({ ...item, cookies: await cookiesFor(item.url, tabId) });
 }
 
+/** A KVS video, sent like a normal add. */
+async function sendKvs(tabId, video) {
+  const item = await kvsItem(video, (u) => cookiesFor(u, tabId), navigator.userAgent);
+  return item ? sendToApp(item) : { ok: false, error: "Not a web address." };
+}
+
 async function handle(message, sender) {
   // only our own pages (the popup) may name a tab; content scripts act on their own
   const ours = sender.url?.startsWith(chrome.runtime.getURL(""));
@@ -206,12 +213,33 @@ async function handle(message, sender) {
   if (message.type === "playlist" && ours) {
     return sendToApp({ kind: "playlist", url: (await chrome.tabs.get(tabId)).url });
   }
+  if (message.type === "kvsBatch" && !ours && sender.tab && Array.isArray(message.items)) {
+    // from the tab's own content script: one video after the other
+    let sent = 0;
+    let failed = 0;
+    let error = "";
+    for (const entry of message.items.slice(0, 200)) {
+      const sameSite = (() => {
+        try {
+          return new URL(entry?.pageUrl).origin === new URL(sender.tab.url).origin;
+        } catch {
+          return false;
+        }
+      })();
+      const reply = sameSite ? await sendKvs(tabId, entry) : { ok: false, error: "Not from this site." };
+      if (reply.ok) sent++;
+      else (failed++, (error ||= reply.error ?? ""));
+    }
+    return { ok: sent > 0, sent, failed, error };
+  }
+  if (message.type === "kvsVideo" && !ours && sender.tab) return sendKvs(tabId, message.item ?? {});
   const items = await getItems(tabId);
   if (message.type === "count") return { count: listed(items).length };
   if (message.type === "download") {
     return download(tabId, items.find((i) => i.url === message.url));
   }
   if (message.type === "downloadVideo") {
+    if (message.kvs && !ours) return sendKvs(tabId, { ...message.kvs, pageUrl: sender.tab.url });
     const item = pickItem(items, message.src);
     if (item) return download(tabId, item);
     // no stream seen (blob:/MSE player): let the app try the page itself

@@ -51,6 +51,150 @@
     setTimeout(() => host.remove(), ok ? 3000 : 8000);
   }
 
+  /** On a KVS video page: the best quality, decoded, to send instead of the sniffed src. */
+  function kvsVideo() {
+    const K = globalThis.GrabbitKVS;
+    if (!K || window !== top) return undefined;
+    try {
+      const html = document.documentElement.outerHTML;
+      if (!K.isVideoPage(location.href, html)) return undefined;
+      const flash = K.parseFlashvars(html);
+      const best = K.variants(flash, location.href)[0];
+      if (!best) return undefined;
+      const title = flash.video_title || document.title;
+      return { url: best.url, title, filename: K.fileName(title) };
+    } catch {
+      return undefined;
+    }
+  }
+
+  // "Download all videos" on KVS listing pages (profiles, playlists, categories, search)
+  let allHost;
+  function makeAllControl() {
+    const K = globalThis.GrabbitKVS;
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;z-index:2147483647;margin:0;padding:0;left:16px;bottom:16px;" + vars();
+    themed.add(host);
+    const root = host.attachShadow({ mode: "closed" });
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Download all videos";
+    button.title = "Send every video on this list to Grabbit";
+    button.style.cssText =
+      "font:600 13px system-ui,sans-serif;color:var(--gb-onAccent);background:var(--gb-accent);border:1px solid var(--gb-onAccent);" +
+      "border-radius:4px;padding:6px 12px;cursor:pointer;";
+    const status = document.createElement("div");
+    status.setAttribute("role", "status");
+    status.style.cssText =
+      "font:12px system-ui,sans-serif;color:var(--gb-text);background:var(--gb-surface);border:1px solid var(--gb-border);" +
+      "border-radius:4px;padding:4px 8px;margin-top:4px;max-width:300px;overflow-wrap:anywhere;display:none;";
+    const say = (text) => {
+      status.textContent = text;
+      status.style.display = text ? "block" : "none";
+    };
+    const pause = () => new Promise((r) => setTimeout(r, K.LIMITS.pauseMs));
+    // one request at a time, same origin, with the user's own session
+    async function get(url) {
+      if (new URL(url).origin !== location.origin) throw new Error("other site");
+      const response = await fetch(url, { credentials: "include" });
+      const text = await response.text();
+      if (K.isChallenge(text, response.status)) throw new Error(K.CHALLENGE_MESSAGE);
+      if (!response.ok) throw new Error(`The site answered ${response.status}.`);
+      return text;
+    }
+    async function run() {
+      const found = new Map();
+      const queue = [];
+      const seen = new Set();
+      const first = location.href.split("#")[0];
+      seen.add(first);
+      let html = document.documentElement.outerHTML;
+      let pageUrl = first;
+      let pages = 1;
+      for (;;) {
+        for (const link of K.videoLinks(html, pageUrl)) {
+          if (found.size < K.LIMITS.videos && !found.has(link.id)) found.set(link.id, link);
+        }
+        say(`Found ${found.size}…`);
+        for (const next of K.pagers(html, first, pageUrl)) if (!seen.has(next)) (seen.add(next), queue.push(next));
+        if (found.size >= K.LIMITS.videos || !queue.length || pages >= K.LIMITS.pages) break;
+        await pause();
+        const url = queue.shift();
+        try {
+          html = await get(url);
+        } catch (error) {
+          if (error.message === K.CHALLENGE_MESSAGE) throw error;
+          break; // keep what we have
+        }
+        pages++;
+        // an ajax fragment's links are relative to the listing; its URL tells pagers which page it is
+        pageUrl = url;
+        const added = K.videoLinks(html, /[?&]mode=async\b/.test(url) ? first : url).filter((l) => !found.has(l.id)).length;
+        if (!added) break;
+      }
+      const items = [];
+      let challenged = 0;
+      let n = 0;
+      for (const link of found.values()) {
+        say(`Resolving ${++n} of ${found.size}…`);
+        await pause();
+        try {
+          const page = await get(link.url);
+          const flash = K.parseFlashvars(page);
+          const best = K.variants(flash, link.url)[0];
+          if (!best) continue;
+          const title = flash.video_title || link.title;
+          items.push({ url: best.url, pageUrl: link.url, title, filename: K.fileName(title) });
+        } catch (error) {
+          // skip this video, keep the ones collected
+          if (error.message === K.CHALLENGE_MESSAGE) challenged++;
+        }
+      }
+      if (!items.length) throw new Error(challenged ? K.CHALLENGE_MESSAGE : "No videos could be read from this list.");
+      say(`Sending ${items.length}…`);
+      const reply = await chrome.runtime.sendMessage({ type: "kvsBatch", items });
+      if (!reply?.sent) throw new Error(reply?.error || "Not sent.");
+      say(`Sent ${reply.sent} to Grabbit.` + (reply.failed ? ` ${reply.failed} failed: ${reply.error}` : ""));
+    }
+    button.addEventListener("click", async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.isTrusted) return; // user-initiated only
+      button.disabled = true;
+      try {
+        await run();
+      } catch (error) {
+        say(error?.message || "Not sent.");
+      }
+      button.disabled = false;
+    });
+    root.append(button, status);
+    return host;
+  }
+
+  const listingChecked = new Map(); // url -> is a KVS listing
+  function placeAll() {
+    const K = globalThis.GrabbitKVS;
+    if (!K || window !== top || allHost?.isConnected || hiddenSites.includes(location.hostname)) return;
+    // cheap check first: only KVS-looking pages (kt_player, list blocks) are serialized and read, once per URL
+    const url = location.href;
+    if (listingChecked.get(url) === false) return;
+    if (!listingChecked.has(url)) {
+      let listing = false;
+      try {
+        const kvsPage =
+          document.querySelector("#kt_player, [id^=kt_player], [data-block-id], .list-videos") ||
+          [...document.scripts].some((s) => s.textContent.includes("kt_player"));
+        listing = !!kvsPage && K.isListing(url, document.documentElement.outerHTML);
+      } catch {}
+      listingChecked.set(url, listing);
+    }
+    if (!listingChecked.get(url)) return;
+    allHost = makeAllControl();
+    document.documentElement.append(allHost);
+  }
+  if (window === top) [500, 2000, 5000].forEach((ms) => setTimeout(placeAll, ms));
+
   function makeButton(video) {
     const host = document.createElement("div");
     host.style.cssText = "position:fixed;z-index:2147483647;margin:0;padding:0;" + vars();
@@ -73,7 +217,7 @@
       button.textContent = "Sending…";
       let reply;
       try {
-        reply = await chrome.runtime.sendMessage({ type: "downloadVideo", src: video.currentSrc });
+        reply = await chrome.runtime.sendMessage({ type: "downloadVideo", src: video.currentSrc, kvs: kvsVideo() });
       } catch {
         // the extension was reloaded or removed under this page
         reply = { ok: false, error: "Reload the page and try again." };
@@ -127,6 +271,9 @@
 
   function place() {
     const videos = new Set(document.querySelectorAll("video"));
+    // KVS players create their <video> late (or not at all before play): anchor on #kt_player meanwhile
+    const kt = document.getElementById("kt_player");
+    if (kt && !kt.querySelector("video")) videos.add(kt);
     for (const [video, host] of buttons) {
       if (!videos.has(video)) {
         host.remove();

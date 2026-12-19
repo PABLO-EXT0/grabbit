@@ -2,7 +2,9 @@ package com.grabbit.android.engine
 
 import com.grabbit.android.GrabbitApp
 import com.grabbit.android.core.BrowserSession
+import android.webkit.WebSettings
 import com.grabbit.android.core.Categories
+import com.grabbit.android.core.KvsResolver
 import com.grabbit.android.data.model.JobKind
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
@@ -42,6 +44,8 @@ data class PlaylistResult(
  * 2) Falls back to HTML thumbnail+anchor link scanning (pagelinks) when yt-dlp cannot list a page.
  */
 object PlaylistExtractor {
+    private const val PREFETCH_BYTES = 2_000_000L
+
 
     private val VIDEO_PATH_REGEX = Regex(
         "^(/[a-z]{2})?/(videos?|watch|v|view_video(\\.php)?|hd-porn|clips?|movies?)(?=[-/_.?]).*(\\d|[a-z][A-Z])",
@@ -56,8 +60,15 @@ object PlaylistExtractor {
         limit: Int,
         existingUrls: Set<String>,
         httpClient: OkHttpClient,
-        cookies: String? = null
+        cookies: String? = null,
+        userAgent: String? = null
     ): PlaylistResult = withContext(Dispatchers.IO) {
+        var blocked = false
+        try {
+            extractKvs(url, limit, existingUrls, httpClient, cookies, userAgent)?.let { return@withContext it }
+        } catch (e: KvsResolver.ChallengeException) {
+            blocked = true  // yt-dlp may still get through; if not, say why
+        }
         val ytResult = runCatching {
             GrabbitApp.instance.awaitEngine()
             extractWithYtDlp(url, limit, existingUrls, BrowserSession.cookieFile(url, cookies))
@@ -73,8 +84,66 @@ object PlaylistExtractor {
         if (fallback.entries.isNotEmpty()) {
             return@withContext fallback
         }
+        // yt-dlp's own message (sign-in, DRM, unsupported) stays unless it reads like being blocked
+        if (blocked && KvsResolver.looksBlocked(failure?.message)) throw IllegalStateException(KvsResolver.CHALLENGE)
         throw ytResult.exceptionOrNull()
             ?: IllegalStateException("No playlist or videos found on this page.")
+    }
+
+    /**
+     * Kernel Video Sharing sites: the page is read with the in-app browser's cookies and user agent, since a
+     * bot check there is already passed. Null means "not KVS" (or the page could not be read): yt-dlp goes next.
+     */
+    internal fun extractKvs(
+        url: String,
+        limit: Int,
+        existingUrls: Set<String>,
+        httpClient: OkHttpClient,
+        cookies: String?,
+        userAgent: String?,
+        pause: () -> Unit = { Thread.sleep(300) }
+    ): PlaylistResult? {
+        if (url.toHttpUrlOrNull() == null) return null
+        val ua = userAgent ?: runCatching { WebSettings.getDefaultUserAgent(GrabbitApp.instance) }.getOrNull()
+        // only addresses shaped like a KVS video or list are read ahead, and cheaply
+        if (!KvsResolver.isVideoUrl(url) && !KvsResolver.isListingUrl(url)) return null
+        val page = KvsResolver.fetch(url, cookies, ua, httpClient, maxBytes = PREFETCH_BYTES) ?: return null
+        val title = Jsoup.parse(page.html).title()
+        val flashvars = KvsResolver.parseFlashvars(page.html)
+        if (flashvars.isNotEmpty() && KvsResolver.isVideoPage(page.html)) {
+            val name = flashvars["video_title"]?.takeIf { it.isNotBlank() } ?: title.ifBlank { "Video" }
+            return PlaylistResult(
+                title = Categories.safeFileName(name, "Video"),
+                entries = listOf(
+                    PlaylistEntry(1, url, Categories.safeFileName(name, "Video"), null, "mp4", JobKind.YTDLP, url in existingUrls)
+                ),
+                single = true,
+                guessed = false
+            )
+        }
+        val links = KvsResolver.videoLinks(page.html, page.url)
+        val looksLikeKvs = links.isNotEmpty() && !KvsResolver.isVideoUrl(url) && (
+            KvsResolver.isListingUrl(url) || KvsResolver.pagers(page.html, page.url).any { it.page != null } ||
+                Jsoup.parse(page.html).select("meta[name=generator]").attr("content").contains("KVS", true)
+            )
+        if (looksLikeKvs) {
+            val listed = KvsResolver.listListing(url, limit, cookies, ua, httpClient, first = page, pause = pause)
+            return PlaylistResult(
+                title = Categories.safeFileName(title.ifBlank { URI(url).host ?: "Playlist" }, "Playlist"),
+                entries = listed.mapIndexed { i, e ->
+                    PlaylistEntry(i + 1, e.url, e.title, null, "mp4", JobKind.YTDLP, e.url in existingUrls)
+                },
+                single = false,
+                guessed = false
+            )
+        }
+        if (links.isEmpty() && flashvars.isEmpty() && KvsResolver.isVideoUrl(url) &&
+            KvsResolver.isChallenge(page.status, page.html)
+        ) throw KvsResolver.ChallengeException()
+        if (links.isEmpty() && KvsResolver.isListingUrl(url) && KvsResolver.isChallenge(page.status, page.html)) {
+            throw KvsResolver.ChallengeException()
+        }
+        return null
     }
 
     private fun extractWithYtDlp(
