@@ -2,7 +2,9 @@ package com.grabbit.android.engine
 
 import com.grabbit.android.GrabbitApp
 import com.grabbit.android.core.BrowserSession
+import android.webkit.WebSettings
 import com.grabbit.android.core.Categories
+import com.grabbit.android.core.KvsResolver
 import com.grabbit.android.data.model.JobKind
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
@@ -56,8 +58,10 @@ object PlaylistExtractor {
         limit: Int,
         existingUrls: Set<String>,
         httpClient: OkHttpClient,
-        cookies: String? = null
+        cookies: String? = null,
+        userAgent: String? = null
     ): PlaylistResult = withContext(Dispatchers.IO) {
+        extractKvs(url, limit, existingUrls, httpClient, cookies, userAgent)?.let { return@withContext it }
         val ytResult = runCatching {
             GrabbitApp.instance.awaitEngine()
             extractWithYtDlp(url, limit, existingUrls, BrowserSession.cookieFile(url, cookies))
@@ -75,6 +79,60 @@ object PlaylistExtractor {
         }
         throw ytResult.exceptionOrNull()
             ?: IllegalStateException("No playlist or videos found on this page.")
+    }
+
+    /**
+     * Kernel Video Sharing sites: the page is read with the in-app browser's cookies and user agent, since a
+     * bot check there is already passed. Null means "not KVS" (or the page could not be read): yt-dlp goes next.
+     */
+    internal fun extractKvs(
+        url: String,
+        limit: Int,
+        existingUrls: Set<String>,
+        httpClient: OkHttpClient,
+        cookies: String?,
+        userAgent: String?,
+        pause: () -> Unit = { Thread.sleep(300) }
+    ): PlaylistResult? {
+        if (url.toHttpUrlOrNull() == null) return null
+        val ua = userAgent ?: runCatching { WebSettings.getDefaultUserAgent(GrabbitApp.instance) }.getOrNull()
+        val page = KvsResolver.fetch(url, cookies, ua, httpClient) ?: return null
+        val title = Jsoup.parse(page.html).title()
+        val flashvars = KvsResolver.parseFlashvars(page.html)
+        if (flashvars.isNotEmpty() && KvsResolver.isVideoPage(page.html)) {
+            val name = flashvars["video_title"]?.takeIf { it.isNotBlank() } ?: title.ifBlank { "Video" }
+            return PlaylistResult(
+                title = Categories.safeFileName(name, "Video"),
+                entries = listOf(
+                    PlaylistEntry(1, url, Categories.safeFileName(name, "Video"), null, "mp4", JobKind.YTDLP, url in existingUrls)
+                ),
+                single = true,
+                guessed = false
+            )
+        }
+        val links = KvsResolver.videoLinks(page.html, page.url)
+        val looksLikeKvs = links.isNotEmpty() && (
+            KvsResolver.isListingUrl(url) || KvsResolver.pagers(page.html, page.url).any { it.page != null } ||
+                Jsoup.parse(page.html).select("meta[name=generator]").attr("content").contains("KVS", true)
+            )
+        if (looksLikeKvs) {
+            val listed = KvsResolver.listListing(url, limit, cookies, ua, httpClient, first = page, pause = pause)
+            return PlaylistResult(
+                title = Categories.safeFileName(title.ifBlank { URI(url).host ?: "Playlist" }, "Playlist"),
+                entries = listed.mapIndexed { i, e ->
+                    PlaylistEntry(i + 1, e.url, e.title, null, "mp4", JobKind.YTDLP, e.url in existingUrls)
+                },
+                single = false,
+                guessed = false
+            )
+        }
+        if (links.isEmpty() && flashvars.isEmpty() && KvsResolver.isVideoUrl(url) &&
+            KvsResolver.isChallenge(page.status, page.html)
+        ) throw IllegalStateException(KvsResolver.CHALLENGE)
+        if (links.isEmpty() && KvsResolver.isListingUrl(url) && KvsResolver.isChallenge(page.status, page.html)) {
+            throw IllegalStateException(KvsResolver.CHALLENGE)
+        }
+        return null
     }
 
     private fun extractWithYtDlp(
