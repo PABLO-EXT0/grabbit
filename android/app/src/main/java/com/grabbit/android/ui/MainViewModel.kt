@@ -403,7 +403,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pageUrl: String,
         pageTitle: String,
         userAgent: String?,
-        onResult: (String) -> Unit = {}
+        onResult: (String) -> Unit = {},
+        onChooseObserved: (List<SniffedMedia>) -> Unit,
     ) {
         viewModelScope.launch {
             val message = try {
@@ -413,13 +414,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         "Couldn't tell which video this is. Tap the video to open it, then try again."
                     is BrowserCompat.VideoTapPlan.Page -> {
                         val now = System.currentTimeMillis()
-                        val observed = BrowserCompat.observedForTap(
+                        val choices = BrowserCompat.observedChoicesForTap(
                             plan, pageUrl,
                             _sniffedMedia.value.filter {
                                 it.fromPrimaryView && now - it.detectedAtMs in 0L..120_000L
                             },
                             SniffedMedia::url, SniffedMedia::pageUrl,
                         )
+                        val observed = choices.singleOrNull()?.takeIf {
+                            plan.allowUnboundSingle || it.url in plan.declaredMedia
+                        }
+                        if (choices.isNotEmpty() && observed == null) {
+                            onChooseObserved(choices)
+                            return@launch
+                        }
                         if (observed != null) {
                             // Identical destination, kind, and headers to an explicit Sniffer download.
                             downloadManager.enqueue(

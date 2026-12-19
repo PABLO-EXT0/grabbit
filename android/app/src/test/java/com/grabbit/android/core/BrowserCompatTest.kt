@@ -211,17 +211,32 @@ class BrowserHostUaAndTapTest {
         val otherMovie = "https://media.example.com/other.mp4" to page
         val candidates = listOf(manifest, fragment, anotherPage, manifest)
         fun select(items: List<Pair<String, String>>) =
-            BrowserCompat.observedForTap(plan, page, items, { it.first }, { it.second })
-        assertEquals(manifest, select(candidates))
-        assertEquals(null, select(candidates + otherMovie))
-        assertEquals(null, select(listOf(anotherPage, fragment)))
+            BrowserCompat.observedChoicesForTap(plan, page, items, { it.first }, { it.second })
+        assertEquals(listOf(manifest), select(candidates))
+        assertEquals(listOf(manifest, otherMovie), select(candidates + otherMovie))
+        assertEquals(emptyList<Pair<String, String>>(), select(listOf(anotherPage, fragment)))
     }
 
     @Test
-    fun pageFallbackWithoutBlobDoesNotSelectAnObservation() {
+    fun pageFallbackWithoutBlobOffersObservationButDoesNotAllowAutomaticPick() {
         val page = "https://example.com/watch/1"
         val plan = BrowserCompat.planVideoTap(null, page) as BrowserCompat.VideoTapPlan.Page
         val observed = listOf("https://media.example.com/movie.mp4" to page)
-        assertEquals(null, BrowserCompat.observedForTap(plan, page, observed, { it.first }, { it.second }))
+        assertEquals(observed, BrowserCompat.observedChoicesForTap(plan, page, observed, { it.first }, { it.second }))
+        assertEquals(false, plan.allowUnboundSingle)
+    }
+    @Test
+    fun eighteenObservedStreamsRequireSelectionUnlessTheTappedPlayerDeclaresAMatch() {
+        val page = "https://example.com/playlist"
+        val streams = (1..18).map { "https://media.example.com/video-$it.m3u8" to page }
+        fun choices(declared: List<String>): List<Pair<String, String>> {
+            val plan = BrowserCompat.planVideoTap(
+                "blob:$page", page, declaredMedia = declared,
+            ) as BrowserCompat.VideoTapPlan.Page
+            return BrowserCompat.observedChoicesForTap(plan, page, streams, { it.first }, { it.second })
+        }
+        assertEquals(18, choices(emptyList()).size)
+        assertEquals(listOf(streams[12]), choices(listOf(streams[12].first)))
+        assertEquals(18, choices(listOf("https://example.com/never-observed.m3u8")).size)
     }
 }

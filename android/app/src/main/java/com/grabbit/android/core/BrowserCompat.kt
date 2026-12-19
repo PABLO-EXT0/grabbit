@@ -49,7 +49,13 @@ object BrowserCompat {
     /** What the per-video Download button should do. */
     sealed class VideoTapPlan {
         /** Enqueue the page URL (yt-dlp resolves it). */
-        data class Page(val url: String, val reason: String, val tryObserved: Boolean = false) : VideoTapPlan()
+        data class Page(
+            val url: String,
+            val reason: String,
+            val tryObserved: Boolean = false,
+            val declaredMedia: Set<String> = emptySet(),
+            val allowUnboundSingle: Boolean = false,
+        ) : VideoTapPlan()
 
         /** Enqueue the plain media file with the browser's cookies. */
         data class Direct(val url: String) : VideoTapPlan()
@@ -68,7 +74,8 @@ object BrowserCompat {
         src: String?,
         pageUrl: String?,
         permalink: String? = null,
-        candidates: List<String> = emptyList()
+        candidates: List<String> = emptyList(),
+        declaredMedia: List<String> = emptyList(),
     ): VideoTapPlan {
         if (pageUrl == null || !NavigationPolicy.isWebUrl(pageUrl)) return VideoTapPlan.Reject("no web page loaded")
         val pageHost = hostOf(pageUrl)
@@ -87,22 +94,28 @@ object BrowserCompat {
             cleaned.startsWith("blob:") -> "blob source, page download"
             else -> "not a media file, page download"
         }
-        return VideoTapPlan.Page(target, reason, tryObserved = !facebook && cleaned?.startsWith("blob:") == true)
+        return VideoTapPlan.Page(
+            target, reason, tryObserved = !facebook,
+            declaredMedia = if (facebook) emptySet() else declaredMedia.mapNotNull(VideoBridge::directMediaUrl).toSet(),
+            allowUnboundSingle = !facebook && cleaned?.startsWith("blob:") == true,
+        )
     }
 
-    /** Reuse one recent, non-fragment media request from this exact page. Never guess among videos. */
-    internal fun <T> observedForTap(
+    /** Only use already-observed media. A declared source can narrow matches, never introduce a URL. */
+    internal fun <T> observedChoicesForTap(
         plan: VideoTapPlan.Page,
         pageUrl: String,
         candidates: Iterable<T>,
         urlOf: (T) -> String,
         pageOf: (T) -> String,
-    ): T? {
-        if (!plan.tryObserved || plan.url != pageUrl) return null
-        return candidates.asSequence().filter {
+    ): List<T> {
+        if (!plan.tryObserved || plan.url != pageUrl) return emptyList()
+        val matches = candidates.asSequence().filter {
             pageOf(it) == pageUrl && VideoBridge.directMediaUrl(urlOf(it)) != null &&
                 !SniffFilter.isJunk(urlOf(it))
-        }.distinctBy(urlOf).take(2).toList().singleOrNull()
+        }.distinctBy(urlOf).toList()
+        val declared = matches.filter { urlOf(it) in plan.declaredMedia }
+        return declared.ifEmpty { matches }
     }
 
     /** Desktop pages are laid out on a wide viewport and zoomed out to fit the phone; mobile pages are not. */

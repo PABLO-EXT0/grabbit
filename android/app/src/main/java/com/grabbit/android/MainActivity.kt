@@ -186,8 +186,8 @@ class MainActivity : ComponentActivity() {
                                     viewModel.downloadBrowserPage(url, title)
                                     currentTab = "downloads"
                                 },
-                                onDownloadVideo = { plan, pageUrl, title, ua, onResult ->
-                                    viewModel.downloadVideoFromPage(plan, pageUrl, title, ua, onResult)
+                                onDownloadVideo = { plan, pageUrl, title, ua, onResult, onChoose ->
+                                    viewModel.downloadVideoFromPage(plan, pageUrl, title, ua, onResult, onChoose)
                                 },
                                 onGetPlaylistFromPage = { url ->
                                     playlistFromBrowser = true
