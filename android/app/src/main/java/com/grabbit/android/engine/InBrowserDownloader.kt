@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -37,6 +38,8 @@ interface BrowserHandle {
     fun topUrl(): String?
     /** Runs [js] in the top frame and returns its (JSON-encoded) result. */
     suspend fun eval(js: String): String?
+    /** Keeps the page's JS running while the activity is paused or the screen is off. */
+    fun keepRunning() {}
 }
 
 /**
@@ -62,6 +65,13 @@ object InBrowserDownloader {
 
     fun register(handle: BrowserHandle) { handles.addIfAbsent(handle) }
     fun unregister(handle: BrowserHandle) { handles.remove(handle) }
+
+    private val running = java.util.concurrent.atomic.AtomicInteger(0)
+    /** True while any in-browser job is resolving or transferring. */
+    fun isActive(): Boolean = running.get() > 0
+
+    /** Called from the Activity lifecycle: stops Android from freezing the WebView's timers mid-download. */
+    fun keepAwake() { if (isActive()) handles.forEach { it.keepRunning() } }
 
     internal fun handleFor(pageUrl: String?): BrowserHandle? =
         handles.lastOrNull { it.alive && KvsPage.sameHost(it.topUrl(), pageUrl) }
@@ -113,7 +123,14 @@ object InBrowserDownloader {
         StorageHelper.requireDownloadsAccess(context)
         val pageUrl = job.pageUrl ?: error("This download has no video page to open.")
         val workDir = File(StorageHelper.stagingDir(context), "job_${job.id}")
-        val finished = fetch(httpClient, dao, job, pageUrl, workDir, onProgress = onProgress)
+        running.incrementAndGet()
+        val finished = try {
+            coroutineScope {
+                // Re-assert every few seconds: the OS can re-throttle the WebView after a lock or doze.
+                val ticker = launch { while (true) { keepAwake(); delay(5_000) } }
+                try { fetch(httpClient, dao, job, pageUrl, workDir, onProgress = onProgress) } finally { ticker.cancel() }
+            }
+        } finally { running.decrementAndGet() }
         val subFolder = job.destDir.takeIf { it.isNotBlank() && it != "Downloads/Grabbit" }
         val exported = StorageHelper.exportToDownloads(context, finished, subFolder, job.categorize)
         workDir.deleteRecursively()
