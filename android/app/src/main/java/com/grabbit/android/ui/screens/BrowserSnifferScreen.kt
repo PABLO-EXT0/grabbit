@@ -177,7 +177,7 @@ private fun loadWithUserAgent(view: WebView, url: String) {
  */
 private class VideoTapBridge(
     private val webView: WebView,
-    private val onTap: (src: String?, permalink: String?, candidates: List<String>, label: String) -> Unit
+    private val onTap: (src: String?, permalink: String?, candidates: List<String>, label: String, declared: List<String>) -> Unit
 ) {
     private var lastCall = 0L
 
@@ -190,11 +190,11 @@ private class VideoTapBridge(
     fun downloadVideo(src: String?) = downloadVideoPage(src, null)
 
     @android.webkit.JavascriptInterface
-    fun downloadVideoPage(src: String?, permalink: String?) = downloadVideoCandidates(src, permalink, null, null)
+    fun downloadVideoPage(src: String?, permalink: String?) = downloadVideoCandidates(src, permalink, null, null, null)
 
     /** [candidatesJson] is a JSON array of URL strings and [label] the video's name, both from the page. */
     @android.webkit.JavascriptInterface
-    fun downloadVideoCandidates(src: String?, permalink: String?, candidatesJson: String?, label: String?) {
+    fun downloadVideoCandidates(src: String?, permalink: String?, candidatesJson: String?, label: String?, declaredJson: String?) {
         val now = android.os.SystemClock.elapsedRealtime()
         val tooSoon = synchronized(this) {
             val early = lastCall != 0L && now - lastCall < 800L
@@ -204,7 +204,8 @@ private class VideoTapBridge(
         diagnostics.log("videobtn", "bridge call srcHost=${BrowserCompat.hostOf(src) ?: src?.take(5).orEmpty()} throttled=$tooSoon")
         if (tooSoon) return
         val candidates = parseCandidates(candidatesJson)
-        webView.post { onTap(VideoBridge.cleanSrc(src), permalink, candidates, label.orEmpty().trim().take(200)) }
+        val declared = parseCandidates(declaredJson)
+        webView.post { onTap(VideoBridge.cleanSrc(src), permalink, candidates, label.orEmpty().trim().take(200), declared) }
     }
 
     /** Untrusted page input: at most 60 strings of at most 2048 chars; anything malformed gives an empty list. */
@@ -373,7 +374,7 @@ fun BrowserSnifferScreen(
     onMediaSniffed: (mediaUrl: String, pageUrl: String, pageTitle: String, cookies: String?, ua: String?, headers: Map<String, String>, fromPrimaryView: Boolean) -> Unit,
     onDownloadSniffed: (SniffedMedia) -> Unit,
     onDownloadCurrentPage: (url: String, title: String) -> Unit,
-    onDownloadVideo: (plan: BrowserCompat.VideoTapPlan, pageUrl: String, pageTitle: String, ua: String?, onResult: (String) -> Unit) -> Unit,
+    onDownloadVideo: (plan: BrowserCompat.VideoTapPlan, pageUrl: String, pageTitle: String, ua: String?, onResult: (String) -> Unit, onChoose: (List<SniffedMedia>) -> Unit) -> Unit,
     onGetPlaylistFromPage: (url: String) -> Unit,
     onClearSniffed: () -> Unit,
     onNukeSession: () -> Unit,
@@ -388,6 +389,7 @@ fun BrowserSnifferScreen(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var popupWebView by remember { mutableStateOf<WebView?>(null) }
     var showSniffedSheet by remember { mutableStateOf(false) }
+    var tapChoices by remember { mutableStateOf<List<SniffedMedia>?>(null) }
     var showMenu by remember { mutableStateOf(false) }
     var showBookmarks by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
@@ -573,9 +575,9 @@ fun BrowserSnifferScreen(
                         val webView = this
                         // Runs on a JavaBridge thread; the bridge hops to the main thread. Trust only the WebView's own URL.
                         addJavascriptInterface(
-                            VideoTapBridge(webView) { src, permalink, candidates, label ->
+                            VideoTapBridge(webView) { src, permalink, candidates, label, declared ->
                                 val url = webView.url
-                                val plan = BrowserCompat.planVideoTap(src, url, permalink, candidates)
+                                val plan = BrowserCompat.planVideoTap(src, url, permalink, candidates, declared)
                                 diagnostics.log("videobtn", "decision $plan")
                                 val pageTitle = webView.title.orEmpty()
                                 if (BrowserCompat.isFacebookFamilyHost(BrowserCompat.hostOf(url))) {
@@ -594,9 +596,14 @@ fun BrowserSnifferScreen(
                                 val title = label.ifBlank { pageTitle.takeUnless { it.startsWith("Facebook") }.orEmpty() }.ifBlank { pageTitle }
                                 val liveUa = currentUa
                                 try {
-                                    downloadVideo(plan, url.orEmpty(), title, liveUa) { result ->
-                                        diagnostics.log("videobtn", "result $result")
-                                    }
+                                    downloadVideo(
+                                        plan, url.orEmpty(), title, liveUa,
+                                        { result -> diagnostics.log("videobtn", "result $result") },
+                                        { choices ->
+                                            tapChoices = choices
+                                            showSniffedSheet = true
+                                        },
+                                    )
                                 } catch (e: Exception) {
                                     diagnostics.log("videobtn", "enqueue error ${e::class.simpleName} ${e.message}")
                                     Toast.makeText(context, "Download failed: ${e.message}", Toast.LENGTH_LONG).show()
@@ -838,7 +845,7 @@ fun BrowserSnifferScreen(
             )
             }
             FloatingActionButton(
-                onClick = { showSniffedSheet = true },
+                onClick = { tapChoices = null; showSniffedSheet = true },
                 containerColor = GrabbitColors.Accent,
                 contentColor = GrabbitColors.AccentText,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp)
@@ -944,8 +951,10 @@ fun BrowserSnifferScreen(
     }
 
     if (showSniffedSheet) {
+        val choices = tapChoices
+        val visibleMedia = choices ?: sniffedMedia
         ModalBottomSheet(
-            onDismissRequest = { showSniffedSheet = false },
+            onDismissRequest = { showSniffedSheet = false; tapChoices = null },
             containerColor = GrabbitColors.Glass
         ) {
             Column(
@@ -958,12 +967,12 @@ fun BrowserSnifferScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        "Detected Media & Page",
+                        if (choices == null) "Detected Media & Page" else "Choose the video stream",
                         style = MaterialTheme.typography.titleMedium,
                         color = GrabbitColors.Text,
                         modifier = Modifier.weight(1f)
                     )
-                    if (sniffedMedia.isNotEmpty()) {
+                    if (choices == null && sniffedMedia.isNotEmpty()) {
                         TextButton(onClick = onClearSniffed) {
                             Text("Clear", color = GrabbitColors.Muted)
                         }
@@ -972,7 +981,9 @@ fun BrowserSnifferScreen(
 
                 Spacer(Modifier.height(8.dp))
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (choices != null) {
+                    Text("GrabBit couldn’t match a stream to the tapped player. Nothing has been queued.")
+                } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = {
                             onDownloadCurrentPage(currentUrl, currentTitle)
@@ -1003,7 +1014,7 @@ fun BrowserSnifferScreen(
 
                 Spacer(Modifier.height(12.dp))
 
-                if (sniffedMedia.isEmpty()) {
+                if (visibleMedia.isEmpty()) {
                     Text(
                         "Play a video on the page to sniff direct .mp4, .m3u8 (HLS), or .mpd (DASH) streams.",
                         style = MaterialTheme.typography.bodySmall,
@@ -1016,7 +1027,7 @@ fun BrowserSnifferScreen(
                         contentPadding = PaddingValues(bottom = 24.dp),
                         modifier = Modifier.height(260.dp)
                     ) {
-                        items(sniffedMedia, key = { it.url }) { item ->
+                        items(visibleMedia, key = { it.url }) { item ->
                             Card(
                                 colors = CardDefaults.cardColors(containerColor = GrabbitColors.Glass),
                                 border = BorderStroke(1.dp, GrabbitColors.Edge),
@@ -1046,6 +1057,7 @@ fun BrowserSnifferScreen(
                                     IconButton(onClick = {
                                         onDownloadSniffed(item)
                                         showSniffedSheet = false
+                                        tapChoices = null
                                     }) {
                                         Icon(Icons.Default.Download, contentDescription = "Download", tint = GrabbitColors.Accent)
                                     }

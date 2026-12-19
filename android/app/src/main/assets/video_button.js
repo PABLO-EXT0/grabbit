@@ -100,7 +100,11 @@
         if (typeof window.GrabbitBridge.downloadVideoCandidates === 'function') {
           var list = '[]';
           try { list = JSON.stringify(candidates()); } catch (err3) { /* keep empty */ }
-          window.GrabbitBridge.downloadVideoCandidates(src, permalink(), list, label());
+          var declared = [];
+          if (video.src) declared.push(video.src);
+          Array.prototype.slice.call(video.querySelectorAll('source[src]'), 0, 12)
+            .forEach(function (source) { declared.push(source.src); });
+          window.GrabbitBridge.downloadVideoCandidates(src, permalink(), list, label(), JSON.stringify(declared));
         } else {
           window.GrabbitBridge.downloadVideoPage(src, permalink());
         }
