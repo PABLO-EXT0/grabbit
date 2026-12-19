@@ -24,7 +24,8 @@ object KvsResolver {
 
     data class Variant(val height: Int?, val url: String)
     data class Entry(val url: String, val title: String)
-    data class Page(val url: String, val status: Int, val html: String)
+    data class Page(val url: String, val status: Int, val html: String, val setCookies: List<String> = emptyList())
+    data class Resolved(val variants: List<Variant>, val pageUrl: String, val setCookies: List<String>)
 
     /** A listing pager: [page] is the number the link asks for, when it says so. */
     data class Pager(val url: String, val page: Int?)
@@ -44,6 +45,8 @@ object KvsResolver {
     private val HEIGHT = Regex("(\\d{3,4})\\s*p?", RegexOption.IGNORE_CASE)
     private val URL_HEIGHT = Regex("[_/.-](\\d{3,4})p?[_.]", RegexOption.IGNORE_CASE)
     private val MARKERS = listOf("bunny", "shield", "challenge", "cf-chl", "just a moment")
+    private val GENERIC_ALT = setOf("", "image", "thumb", "thumbnail", "img", "preview", "photo", "picture")
+    private val SKIP_PATH = Regex("/(login-required|members|signup|login)(/|$)", RegexOption.IGNORE_CASE)
     private val VIDEO_HREF = Regex("href=[\"'][^\"']*/videos?/\\d+", RegexOption.IGNORE_CASE)
 
     // ---- decoding ---------------------------------------------------------------------------------------
@@ -87,13 +90,35 @@ object KvsResolver {
 
     // ---- video pages ------------------------------------------------------------------------------------
 
-    fun isVideoPage(html: String): Boolean = "kt_player(" in html && parseFlashvars(html).containsKey("video_url")
+    /** A page with flashvars (the player's `video_url`) is a video page, whatever the variable is called. */
+    fun isVideoPage(html: String): Boolean = parseFlashvars(html).containsKey("video_url")
 
-    /** The `var flashvars = { key: 'value', ... }` object of the player, or empty. */
+    private val PLAYER_CALL = Regex("kt_player\\s*\\(([^)]*)\\)")
+
+    /** The player's settings object: named by the last `kt_player(...)` argument, else `flashvars`, else any object with `video_url`. */
     fun parseFlashvars(html: String): Map<String, String> {
-        val start = Regex("flashvars\\s*=\\s*\\{").find(html) ?: return emptyMap()
-        var i = start.range.last + 1
-        val begin = i
+        val names = ArrayList<String>()
+        for (m in PLAYER_CALL.findAll(html)) {
+            val last = m.groupValues[1].split(',').lastOrNull()?.trim().orEmpty()
+            if (Regex("^[A-Za-z_$][\\w$]*$").matches(last)) names += last
+        }
+        names += "flashvars"
+        for (name in names.distinct()) {
+            val start = Regex("(?<![\\w$])" + Regex.escape(name) + "\\s*=\\s*\\{").find(html) ?: continue
+            val found = parseObject(html, start.range.last + 1)
+            if (found.containsKey("video_url")) return found
+        }
+        for (m in Regex("video_url\\s*:").findAll(html)) {
+            val open = html.lastIndexOf('{', m.range.first)
+            if (open < 0) continue
+            val found = parseObject(html, open + 1)
+            if (found.containsKey("video_url")) return found
+        }
+        return emptyMap()
+    }
+
+    private fun parseObject(html: String, begin: Int): Map<String, String> {
+        var i = begin
         var quote: Char? = null
         while (i < html.length) {
             val c = html[i]
@@ -165,36 +190,59 @@ object KvsResolver {
             if (!seen.add(m.groupValues[2])) continue
             val slug = link.pathSegments.filter { it.isNotEmpty() && !it.all(Char::isDigit) && it != "videos" && it != "video" }
                 .lastOrNull()?.replace('-', ' ').orEmpty()
-            val title = a.attr("title").ifBlank { a.selectFirst("img")?.attr("alt").orEmpty() }
-                .ifBlank { a.text() }.ifBlank { slug }.ifBlank { "Video ${m.groupValues[2]}" }
+            val title = a.attr("title").trim()
+                .ifBlank { a.selectFirst(".card-title, .title, strong.title")?.text().orEmpty().trim() }
+                .ifBlank { a.text().trim() }
+                .ifBlank { a.selectFirst("img")?.attr("alt").orEmpty().trim().takeUnless { it.lowercase(Locale.ROOT) in GENERIC_ALT } .orEmpty() }
+                .ifBlank { slug }.ifBlank { "Video ${m.groupValues[2]}" }
             out += Entry(link.toString(), Categories.safeFileName(title.trim()))
         }
         return out
     }
 
-    /** Next-page links: `rel=next` and `.next` links first, then KVS ajax blocks (`data-block-id`). */
-    fun pagers(html: String, baseUrl: String): List<Pager> {
+    /**
+     * Next-page links: `rel=next` and `.next` links first, then KVS ajax blocks (`data-block-id`).
+     * Ajax links asking for a page not after [current] (default: the page marked `.page-current`, else 1) are dropped.
+     */
+    fun pagers(html: String, baseUrl: String, current: Int? = null): List<Pager> {
         val doc = Jsoup.parse(html, baseUrl)
+        val listing = baseUrl.toHttpUrlOrNull() ?: return emptyList()
         val out = ArrayList<Pager>()
         val plain = doc.select("a[rel~=next], link[rel~=next], .pagination a.next, .pagination .next a, li.next a, a.next")
         for (el in plain) {
+            if (el.attr("data-block-id").isNotBlank()) continue
             val href = el.absUrl("href").substringBefore('#')
-            if (href.toHttpUrlOrNull() != null && el.attr("data-block-id").isBlank()) out += Pager(href, null)
+            val url = href.toHttpUrlOrNull() ?: continue
+            if (url.host != listing.host || SKIP_PATH.containsMatchIn(url.encodedPath)) continue
+            if (href.trim().lowercase(Locale.ROOT).startsWith("javascript:")) continue
+            out += Pager(href, null)
         }
-        val listing = baseUrl.toHttpUrlOrNull() ?: return out
+        val here = current ?: doc.selectFirst(".page-current, .pagination .active, .pagination .current")
+            ?.text()?.trim()?.toIntOrNull() ?: 1
+        val base = listing.newBuilder().apply {
+            for (name in listing.queryParameterNames.toList()) {
+                if (name == "mode" || name == "function" || name == "block_id" || name == "from" || name.startsWith("from_")) {
+                    removeAllQueryParameters(name)
+                }
+            }
+        }.build()
         for (el in doc.select("[data-action=ajax][data-block-id], [data-block-id][data-parameters]")) {
             val params = el.attr("data-parameters").split(';', '+').mapNotNull { part ->
                 val at = part.indexOf(':')
-                if (at <= 0) null else part.substring(0, at).trim() to part.substring(at + 1).trim()
+                if (at <= 0) null else {
+                    val v = part.substring(at + 1).trim()
+                    part.substring(0, at).trim() to (v.takeIf { it.all(Char::isDigit) && it.isNotEmpty() }?.toBigIntegerOrNull()?.toString() ?: v)
+                }
             }
-            val builder = listing.newBuilder().apply {
+            val page = params.firstOrNull { it.first == "from" || it.first.startsWith("from_") }?.second?.toIntOrNull()
+            if (page == null || page <= here) continue
+            val builder = base.newBuilder().apply {
                 setQueryParameter("mode", "async")
                 setQueryParameter("function", "get_block")
                 setQueryParameter("block_id", el.attr("data-block-id"))
                 for ((k, v) in params) setQueryParameter(k, v)
             }
-            val page = params.firstOrNull { it.first.startsWith("from") }?.second?.toIntOrNull()
-            if (page != null) out += Pager(builder.build().toString(), page)
+            out += Pager(builder.build().toString(), page)
         }
         return out.distinctBy { it.url }
     }
@@ -229,20 +277,50 @@ object KvsResolver {
             .build()
         return runCatching {
             scoped(client, url, cookie).newCall(request).execute().use { resp ->
-                Page(resp.request.url.toString(), resp.code, resp.peekBody(MAX_BYTES).string())
+                Page(resp.request.url.toString(), resp.code, resp.peekBody(MAX_BYTES).string(), resp.headers("Set-Cookie"))
             }
         }.getOrNull()
     }
 
     /** The qualities of a video page. Throws [ChallengeException] on a bot check, else an error message. */
-    fun resolve(pageUrl: String, cookie: String?, userAgent: String?, client: OkHttpClient): List<Variant> {
+    fun resolve(pageUrl: String, cookie: String?, userAgent: String?, client: OkHttpClient): List<Variant> =
+        resolveWithCookies(pageUrl, cookie, userAgent, client).variants
+
+    /** Like [resolve], also returning the Set-Cookie headers the page fetch received (the MP4 request needs them). */
+    fun resolveWithCookies(pageUrl: String, cookie: String?, userAgent: String?, client: OkHttpClient): Resolved {
         val page = fetch(pageUrl, cookie, userAgent, client) ?: throw NoVideoException("Could not load the page.")
         val flashvars = parseFlashvars(page.html)
         if (flashvars.isEmpty()) {
             if (isChallenge(page.status, page.html)) throw ChallengeException()
             throw NoVideoException("No video found on this page.")
         }
-        return variants(flashvars, page.url).ifEmpty { throw NoVideoException("No video found on this page.") }
+        val list = variants(flashvars, page.url).ifEmpty { throw NoVideoException("No video found on this page.") }
+        return Resolved(list, page.url, page.setCookies)
+    }
+
+    private fun cookiePairs(header: String?): List<Pair<String, String>> =
+        header.orEmpty().split(';').mapNotNull { part ->
+            val at = part.indexOf('=')
+            if (at <= 0) null else part.substring(0, at).trim() to part.substring(at + 1).trim()
+        }
+
+    /**
+     * The MP4 request's client: every request (also after a redirect to the storage host) gets the cookies the
+     * browser holds for that very URL ([cookieFor]) plus the page fetch's Set-Cookie headers that apply to it.
+     */
+    fun withSession(client: OkHttpClient, pageUrl: String, setCookies: List<String>, cookieFor: (String) -> String?): OkHttpClient {
+        val page = pageUrl.toHttpUrlOrNull()
+        val received = if (page == null) emptyList() else setCookies.mapNotNull { okhttp3.Cookie.parse(page, it) }
+        return client.newBuilder().addNetworkInterceptor { chain ->
+            val request = chain.request()
+            val merged = LinkedHashMap<String, String>()
+            for ((k, v) in cookiePairs(runCatching { cookieFor(request.url.toString()) }.getOrNull())) merged[k] = v
+            for (c in received) if (c.matches(request.url)) merged[c.name] = c.value
+            chain.proceed(
+                if (merged.isEmpty()) request
+                else request.newBuilder().header("Cookie", merged.entries.joinToString("; ") { "${it.key}=${it.value}" }).build()
+            )
+        }.build()
     }
 
     /**
@@ -266,7 +344,7 @@ object KvsResolver {
                 found.putIfAbsent(e.url, e)
             }
             if (found.size >= limit || found.size == before) break
-            val next = pagers(page.html, url).filter { it.url !in visited }.let { all ->
+            val next = pagers(page.html, url, number).filter { it.url !in visited }.let { all ->
                 all.firstOrNull { it.page == null } ?: all.filter { (it.page ?: 0) > number }.minByOrNull { it.page!! }
             } ?: break
             visited += next.url

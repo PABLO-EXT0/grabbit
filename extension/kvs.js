@@ -26,18 +26,42 @@
       .replace(/&amp;/g, "&");
   }
 
-  /** The string values of `var flashvars = { key: 'value', ... }`, or null. */
-  function parseFlashvars(html) {
-    const start = /flashvars\s*=\s*\{/.exec(html);
-    if (!start) return null;
+  /** The key/value pairs of the object literal whose `{` ends at `from`. */
+  function readObject(html, from) {
     const out = {};
-    PAIR.lastIndex = start.index + start[0].length;
-    let end = PAIR.lastIndex;
+    PAIR.lastIndex = from;
+    let end = from;
     for (let m; (m = PAIR.exec(html)); end = PAIR.lastIndex) {
       if (html.slice(end, m.index).includes("}")) break;
       out[m[2]] = unescapeJs(m[4]);
     }
-    return Object.keys(out).length ? out : null;
+    return out;
+  }
+
+  const ARG = String.raw`\s*(?:'[^']*'|"[^"]*")\s*,`;
+  const PLAYER_CALL = new RegExp(String.raw`kt_player\s*\(${ARG}${ARG}${ARG}${ARG}\s*([A-Za-z_$][\w$]*)\s*[,)]`);
+
+  /**
+   * The string values of the player's flashvars object, or null. The variable name is random on real
+   * pages: take it from the last argument of kt_player(...), then try `flashvars`, then any object with video_url.
+   */
+  function parseFlashvars(html) {
+    const named = (name) => {
+      const re = new RegExp(String.raw`(?:^|[^\w$.])${name.replace(/\$/g, "\\$")}\s*=\s*\{`, "g");
+      for (let m; (m = re.exec(html)); ) {
+        const out = readObject(html, m.index + m[0].length);
+        if (Object.keys(out).length) return out;
+      }
+      return null;
+    };
+    const call = PLAYER_CALL.exec(html);
+    const found = (call && named(call[1])) || named("flashvars");
+    if (found) return found;
+    for (const m of html.matchAll(/[\w$]+\s*=\s*\{/g)) {
+      const out = readObject(html, m.index + m[0].length);
+      if (out.video_url) return out;
+    }
+    return null;
   }
 
   function licenseToken(license) {
@@ -115,7 +139,8 @@
   };
 
   function isVideoPage(url, html) {
-    return VIDEO_PATH.test(pathOf(url)) && /kt_player\s*\(|flashvars\s*=\s*\{/.test(html);
+    if (VIDEO_PATH.test(pathOf(url)) && /kt_player\s*\(|flashvars\s*=\s*\{/.test(html)) return true;
+    return !LISTING_PATH.test(pathOf(url)) && /video_url\s*['"]?\s*:/.test(html) && !!parseFlashvars(html)?.video_url;
   }
 
   function attrs(tag) {
@@ -128,6 +153,21 @@
 
   const slugTitle = (path) =>
     (path.split("/").filter(Boolean).find((p, i, a) => /^\d+$/.test(a[i - 1] ?? "")) ?? "").replace(/[-_]+/g, " ").trim();
+
+  const GENERIC_ALT = /^(?:image|img|thumb|thumbnail|photo|picture|preview|video|)$/i;
+  const plain = (html) => decodeEntities(html.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim();
+
+  function cardTitle(a, inner, slug) {
+    if (a.title?.trim()) return a.title.trim();
+    const el = /<(\w+)\b[^>]*class\s*=\s*["'][^"']*\b(?:card-title|title)\b[^"']*["'][^>]*>([\s\S]*?)<\/\1>/i.exec(inner);
+    const fromEl = el && plain(el[2]);
+    if (fromEl) return fromEl;
+    const text = plain(inner);
+    if (text) return text;
+    const img = /<img\b([^>]*)>/i.exec(inner);
+    const alt = img && attrs(img[1]).alt?.trim();
+    return alt && !GENERIC_ALT.test(alt) ? alt : slug;
+  }
 
   /** Links to single video pages, in page order, once per video id: [{id, url, title}]. */
   function videoLinks(html, baseUrl) {
@@ -147,46 +187,80 @@
       if (!id || seen.has(id)) continue;
       seen.add(id);
       url.hash = "";
-      const img = /<img\b([^>]*)>/i.exec(m[2]);
-      const title = (a.title || (img && attrs(img[1]).alt) || slugTitle(url.pathname) || `video ${id}`).trim();
+      const title = cardTitle(a, m[2], slugTitle(url.pathname) || `video ${id}`);
       out.push({ id, url: url.href, title });
     }
     return out;
   }
 
-  /** URLs of further listing pages: rel=next first, then pagination links, then KVS ajax blocks. */
-  function pagers(html, baseUrl) {
+  const NOT_LISTING = /^(?:\/[a-z]{2})?\/(?:login-required|login|signup|members)(?:\/|$)/i;
+  const FROM_KEY = /^from(?:_\w+)?$/;
+  const AJAX_KEYS = new Set(["mode", "function", "block_id"]);
+  const num = (v) => (/^\d+$/.test(v) ? String(Number(v)) : v);
+
+  /** The listing URL without any ajax paging state. */
+  function listingBase(baseUrl) {
+    const url = new URL(baseUrl);
+    url.hash = "";
+    for (const k of [...url.searchParams.keys()]) if (AJAX_KEYS.has(k) || FROM_KEY.test(k)) url.searchParams.delete(k);
+    return url;
+  }
+
+  /** The page number of `pageUrl` (the `from*` parameter of a fragment URL), 1 for the first page. */
+  function currentPage(pageUrl) {
+    let page = 1;
+    try {
+      for (const [k, v] of new URL(pageUrl).searchParams) if (FROM_KEY.test(k) && /^\d+$/.test(v)) page = Math.max(page, Number(v));
+    } catch {}
+    return page;
+  }
+
+  /**
+   * URLs of further listing pages: rel=next first, then pagination links, then KVS ajax blocks.
+   * `baseUrl` is the listing; `pageUrl` the page `html` came from (differs for ajax fragments).
+   * Only same-site listing links and ajax pages beyond the current one are returned.
+   */
+  function pagers(html, baseUrl, pageUrl = baseUrl) {
     const first = [];
     const rest = [];
     const ajax = [];
+    const base = new URL(baseUrl);
+    const current = currentPage(pageUrl);
     const add = (list, href) => {
       if (!href || /^(?:javascript|mailto|#)/i.test(href)) return;
       try {
         const url = new URL(href, baseUrl);
-        if (/^https?:$/.test(url.protocol)) {
-          url.hash = "";
-          list.push(url.href);
-        }
+        if (!/^https?:$/.test(url.protocol) || url.host !== base.host) return;
+        if (NOT_LISTING.test(url.pathname) && !NOT_LISTING.test(base.pathname)) return;
+        url.hash = "";
+        list.push(url.href);
       } catch {}
     };
     for (const m of html.matchAll(/<(a|link)\b([^>]*)>/gi)) {
       const a = attrs(m[2]);
       if (/\bnext\b/i.test(a.rel ?? "")) add(first, a.href);
       else if (m[1].toLowerCase() === "a" && a["data-action"] === "ajax" && a["data-block-id"]) {
-        const url = new URL(baseUrl);
-        const params = (a["data-parameters"] ?? "").split(/[;+]/).map((p) => p.split(":"));
-        if (!params.some(([k]) => /^from/.test(k ?? ""))) continue;
-        url.hash = "";
+        const params = (a["data-parameters"] ?? "")
+          .split(/[;+]/)
+          .map((p) => p.split(":"))
+          .filter(([k, ...v]) => k?.trim() && v.length)
+          .map(([k, ...v]) => [k.trim(), num(v.join(":").trim())]);
+        const froms = params.filter(([k, v]) => FROM_KEY.test(k) && /^\d+$/.test(v));
+        if (!froms.length || froms.some(([, v]) => Number(v) <= current)) continue; // back, first, current
+        const url = listingBase(baseUrl);
         url.searchParams.set("mode", "async");
         url.searchParams.set("function", "get_block");
         url.searchParams.set("block_id", a["data-block-id"]);
-        for (const [k, ...v] of params) if (k && v.length) url.searchParams.set(k.trim(), v.join(":").trim());
+        for (const [k, v] of params) url.searchParams.set(k, v);
         ajax.push(url.href);
       }
     }
     for (const m of html.matchAll(/<(\w+)\b[^>]*class\s*=\s*["'][^"']*\bpagination\b[^"']*["'][^>]*>/gi)) {
       const window = html.slice(m.index, m.index + 4000);
-      for (const link of window.matchAll(/<a\b([^>]*)>/gi)) add(rest, attrs(link[1]).href);
+      for (const link of window.matchAll(/<a\b([^>]*)>/gi)) {
+        const a = attrs(link[1]);
+        if (a["data-action"] !== "ajax") add(rest, a.href);
+      }
     }
     for (const m of html.matchAll(/<a\b([^>]*)>/gi)) {
       const a = attrs(m[1]);
@@ -197,13 +271,14 @@
 
   /** The page is a bot check, not content (never solved here). */
   function isChallenge(html, status = 200) {
-    if (isVideoPage("/videos/1/", html) || videoLinks(html, "https://x.test/").length) return false;
+    if (isVideoPage("https://x.test/videos/1/", html) || videoLinks(html, "https://x.test/").length) return false;
     if ([403, 429, 503].includes(status)) return true;
     if (/just a moment|cf-chl|challenge-platform|bunny|shield|challenge/i.test(html)) return true;
     return /<noscript/i.test(html) && html.length < 3000;
   }
 
   function isListing(url, html) {
+    if (/video_url\s*['"]?\s*:/.test(html) && parseFlashvars(html)?.video_url) return false; // a video page
     const links = videoLinks(html, url);
     return links.length >= 2 && (LISTING_PATH.test(pathOf(url)) || MARKERS.test(html));
   }
@@ -222,6 +297,7 @@
     isListing,
     videoLinks,
     pagers,
+    currentPage,
     isChallenge,
     fileName,
     LIMITS: { videos: 200, pages: 100, pauseMs: 300 },

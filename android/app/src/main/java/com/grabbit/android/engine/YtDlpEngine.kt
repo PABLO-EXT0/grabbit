@@ -62,23 +62,29 @@ object YtDlpEngine {
         val ua = headers["User-Agent"] ?: runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull()
         val pageCookie = if (fromBrowser) runCatching { CookieManager.getInstance().getCookie(job.url) }.getOrNull() else null
         val client = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
-        val variant = try {
-            KvsResolver.pick(KvsResolver.resolve(job.url, pageCookie, ua, client), job.maxHeight)
+        val resolved = try {
+            KvsResolver.resolveWithCookies(job.url, pageCookie, ua, client)
         } catch (e: KvsResolver.NoVideoException) {
             return null
-        } ?: return null
+        }
+        val variant = KvsResolver.pick(resolved.variants, job.maxHeight) ?: return null
 
         val workDir = workDir(context, job.id)
         workDir.deleteRecursively()
         workDir.mkdirs()
         val file = File(workDir, "download.mp4")
-        val mediaCookie = if (fromBrowser) runCatching { CookieManager.getInstance().getCookie(variant.url) }.getOrNull() else null
         val request = Request.Builder().url(variant.url)
             .header("Referer", job.url)
             .header("Accept-Encoding", "identity")
+            .header("Range", "bytes=0-")
+            .get()
             .apply { ua?.let { header("User-Agent", it) } }
             .build()
-        val call = KvsResolver.scoped(client, variant.url, mediaCookie).newCall(request)
+        // Cookies of the page host and of the storage host (re-read per redirect hop), plus the page's Set-Cookie.
+        val session = KvsResolver.withSession(client, resolved.pageUrl, resolved.setCookies) { u ->
+            if (fromBrowser) CookieManager.getInstance().getCookie(u) else null
+        }
+        val call = session.newCall(request)
         directCalls[job.id] = call
         try {
             call.execute().use { resp ->

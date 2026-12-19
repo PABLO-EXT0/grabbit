@@ -94,3 +94,74 @@ test("fileName strips unsafe characters", () => {
   assert.equal(K.fileName('a/b:c?"d'), "a b c d.mp4");
   assert.equal(K.fileName(""), "video.mp4");
 });
+
+// --- real pages (kvs-demo.com; pimpbunny.com is a Bunny Shield challenge) ---
+const VIDEO_URL = "https://www.kvs-demo.com/video/2188/easy/";
+const LIST_URL = "https://www.kvs-demo.com/playlists/1/pop/";
+const FRAGMENT_URL = `${LIST_URL}?mode=async&function=get_block&block_id=playlist_view_playlist_view&sort_by=added2fav_date&from=2`;
+
+test("real video page: random flashvars name gives 480/720/1080", () => {
+  const html = fixture("real_video.html");
+  assert.ok(K.isVideoPage(VIDEO_URL, html));
+  assert.ok(!K.isListing(VIDEO_URL, html), "related links must not make it a listing");
+  const flash = K.parseFlashvars(html);
+  assert.equal(flash.video_title, "Easy");
+  assert.deepEqual(K.variants(flash, VIDEO_URL).map((v) => v.height), [1080, 720, 480]);
+});
+
+test("flashvars: fallbacks when the player call or var name differ", () => {
+  assert.equal(K.parseFlashvars("var flashvars = { video_url: 'https://a.example/x_360p.mp4/' };").video_url, "https://a.example/x_360p.mp4/");
+  assert.equal(K.parseFlashvars("var q = { video_url: 'https://a.example/y.mp4/' };").video_url, "https://a.example/y.mp4/");
+  assert.equal(K.parseFlashvars("var other = { a: 'b' }; kt_player('x', 'y', '1', '2', other);").a, "b");
+});
+
+test("real playlist page: real titles and a correct ajax pager", () => {
+  const html = fixture("real_playlist.html");
+  const links = K.videoLinks(html, LIST_URL);
+  assert.ok(links.length >= 6);
+  assert.deepEqual(links.slice(0, 3).map((l) => l.title), ["Easy", "Attention", "Ciara - Speechless"]);
+  assert.ok(links.every((l) => !/^(?:image|thumb)$/i.test(l.title)));
+  assert.deepEqual(K.pagers(html, LIST_URL), [
+    `${LIST_URL}?mode=async&function=get_block&block_id=playlist_view_playlist_view&sort_by=added2fav_date&from=2`,
+  ]);
+});
+
+test("real playlist page 2 fragment: no duplicates, back, login or member links", () => {
+  const html = fixture("real_playlist_p2.html");
+  assert.equal(K.currentPage(FRAGMENT_URL), 2);
+  assert.deepEqual(K.pagers(html, LIST_URL, FRAGMENT_URL), []);
+  // even if the caller passes the fragment URL as the base, no params are duplicated
+  for (const url of K.pagers(html.replace(/from:1\b/g, "from:3"), FRAGMENT_URL)) {
+    const q = new URL(url).searchParams;
+    for (const k of ["mode", "function", "block_id", "from"]) assert.equal(q.getAll(k).length, 1, k);
+    assert.equal(q.get("from"), "3");
+  }
+  assert.ok(K.videoLinks(html, LIST_URL).every((l) => l.title.length > 5));
+});
+
+test("pagers: zero-padded numbers are normalised, other hosts and login links dropped", () => {
+  const html =
+    '<a data-action="ajax" data-block-id="b" data-parameters="from:03">3</a>' +
+    '<ul class="pagination"><a href="/login-required/">x</a><a href="https://evil.example/p/2/">y</a><a href="/members/9/">m</a><a href="/playlists/1/pop/2/">2</a></ul>';
+  assert.deepEqual(K.pagers(html, LIST_URL), [
+    "https://www.kvs-demo.com/playlists/1/pop/2/",
+    `${LIST_URL}?mode=async&function=get_block&block_id=b&from=3`,
+  ]);
+});
+
+test("real model page: nine videos with titles, no pager", () => {
+  const html = fixture("real_model.html");
+  const url = "https://www.kvs-demo.com/models/beyonce/";
+  const links = K.videoLinks(html, url);
+  assert.equal(links.length, 9);
+  assert.ok(links.every((l) => l.url.startsWith("https://www.kvs-demo.com/video/") && l.title !== "image"));
+  assert.ok(K.isListing(url, html));
+  assert.deepEqual(K.pagers(html, url), []);
+});
+
+test("real pimpbunny page is a bot challenge", () => {
+  const html = fixture("real_pimpbunny.html");
+  assert.ok(K.isChallenge(html, 403));
+  assert.ok(K.isChallenge(html, 200));
+  assert.ok(!K.isVideoPage("https://pimpbunny.com/videos/1/x/", html));
+});
