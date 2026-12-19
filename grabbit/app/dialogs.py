@@ -351,12 +351,19 @@ class GeneralForm(_Folders, QWidget):
         self.compress.setCurrentIndex(
             max(0, self.compress.findData(service.manager.settings.compress))
         )
-        self.compress.setAccessibleName("Compress after download")
+        self.compress.setAccessibleName("Default compression preset")
         self.compress.setToolTip(
-            "Re-encode every finished video to H.265 to save space. Slow, uses the CPU,"
-            " and the original is kept if the result isn't smaller. Needs ffmpeg."
+            "The preset the Compress tab starts with, and the one used when compressing"
+            " right after download. Re-encodes to H.265; the original is kept if the result"
+            " isn't smaller. Runs at low priority. Needs ffmpeg."
         )
-        self.form.addRow("Compress after &download", self.compress)
+        self.form.addRow("Default compression &preset", self.compress)
+        self.compress_after = QCheckBox("Compress right after &download")
+        self.compress_after.setToolTip(
+            "Off by default: compress later from the Compress tab instead, when you choose."
+        )
+        self.compress_after.setChecked(service.manager.settings.compress_after_download)
+        self.form.addRow("Compression", self.compress_after)
         self.clipboard = QCheckBox("&Offer links I copy (clipboard watch)")
         self.clipboard.setChecked(service.settings.clipboard_watch)
         self.form.addRow("Clipboard", self.clipboard)
@@ -399,9 +406,13 @@ class GeneralForm(_Folders, QWidget):
         manager.max_jobs = self.max_jobs.value()
         manager.cookies_from_browser = self.sign_in.currentData()
         core = manager.settings
-        if (core.theme, core.compress) != (self.theme.currentData(), self.compress.currentData()):
-            core.theme = self.theme.currentData()
-            core.compress = self.compress.currentData()
+        wanted = (
+            self.theme.currentData(),
+            self.compress.currentData(),
+            self.compress_after.isChecked(),
+        )
+        if (core.theme, core.compress, core.compress_after_download) != wanted:
+            core.theme, core.compress, core.compress_after_download = wanted
             manager.save_settings(core)
 
 

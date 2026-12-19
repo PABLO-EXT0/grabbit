@@ -19,7 +19,7 @@ from pathlib import Path
 import httpx
 
 from .categories import category
-from .compress import compress_video
+from .compress import compress_video, output_suffix
 from .db import Database, Job
 from .errors import describe
 from .osutil import find_tool, replace, try_lock
@@ -444,7 +444,7 @@ class JobQueue:
     async def _compress(self, job_id: int) -> None:
         """Shrink the finished file before it is renamed; never fails the download."""
         preset = self.settings.compress
-        if preset == "off":
+        if preset == "off" or not self.settings.compress_after_download:
             return
         try:
             job = self.db.get(job_id)
@@ -488,6 +488,11 @@ class JobQueue:
             part = part_path(job.path)
             smaller = self._compressed.pop(job_id, None)
             if smaller and smaller.is_file():
+                suffix = output_suffix(path)  # the data is MP4 or MKV, never the source's format
+                if path.suffix.lower() != suffix:
+                    path = unique_path(
+                        path.with_suffix(suffix), self.db.claimed_paths(job_id) | {str(path)}
+                    )
                 replace(smaller, part)  # the swap: the original is untouched until here
                 if job.kind == "file":  # streams count segments, not bytes
                     size = part.stat().st_size

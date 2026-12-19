@@ -109,3 +109,10 @@ async def test_mixed_audio_and_subtitle_kept(tmp_path):
     kinds = _streams(result.output)
     assert sum(k.endswith("audio") for k in kinds) == 2
     assert "mov_text,subtitle" in kinds
+
+
+async def test_progress_is_reported(video):
+    seen = []
+    result = await compress_video(video, "balanced", FFMPEG, on_progress=seen.append)
+    assert result.status == "compressed"
+    assert seen and all(0 <= f <= 1 for f in seen)
