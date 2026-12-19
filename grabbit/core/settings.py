@@ -11,6 +11,7 @@ from .schedule import ON_FINISH, ScheduleRule
 
 KEY = "settings"
 THEMES = ("auto", "dark", "light")
+COMPRESS = ("off", "light", "balanced", "small")
 UNLIMITED = "Unlimited"
 MIB = 1024 * 1024
 
@@ -34,6 +35,7 @@ class Settings:
     site_rules: list[SiteRule] = field(default_factory=list)  # the first match wins
     takeover_min_bytes: int = 10 * MIB  # browser downloads smaller than this are left alone
     theme: str = "auto"
+    compress: str = "off"  # re-encode finished videos to H.265; one of COMPRESS
 
     def validate(self) -> None:
         names = [p.name for p in self.profiles]
@@ -55,6 +57,8 @@ class Settings:
             raise ValueError("takeover_min_bytes can't be negative")
         if self.theme not in THEMES:
             raise ValueError(f"theme must be one of {', '.join(THEMES)}")
+        if self.compress not in COMPRESS:
+            raise ValueError(f"compress must be one of {', '.join(COMPRESS)}")
 
     def profile(self, name: str | None = None) -> SpeedProfile:
         """The named profile (default: the active one); unknown names mean unlimited."""

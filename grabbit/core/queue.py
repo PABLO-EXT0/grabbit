@@ -19,9 +19,10 @@ from pathlib import Path
 import httpx
 
 from .categories import category
+from .compress import compress_video
 from .db import Database, Job
 from .errors import describe
-from .osutil import replace, try_lock
+from .osutil import find_tool, replace, try_lock
 from .probe import FetchError, safe_name
 from .ratelimit import TokenBucket
 from .schedule import is_active
@@ -425,6 +426,7 @@ class JobQueue:
                     report=partial(self._progress, job.id, job.kind),
                     **extra,
                 )
+            await self._compress(job.id)
             self._complete(job.id)
         except Exception as error:  # whatever went wrong, the job must not stay 'running'
             expected = isinstance(error, (httpx.HTTPError, FetchError, StreamError, OSError))
@@ -436,6 +438,34 @@ class JobQueue:
         # Whoever sees 'done' or 'failed' may act on the job at once, before `_finished` runs.
         if self.db.get(job.id).status in ("done", "failed"):
             lock.close()
+
+    async def _compress(self, job_id: int) -> None:
+        """Shrink the finished file before it is renamed; never fails the download."""
+        preset = self.settings.compress
+        if preset == "off":
+            return
+        try:
+            job = self.db.get(job_id)
+            if job.status != "running" or not job.path:
+                return
+            ffmpeg = find_tool(os.environ.get("GRABBIT_FFMPEG", "ffmpeg"))
+            if not ffmpeg:
+                return
+            src = part_path(job.path)
+            if not src.is_file():
+                return
+            log.info("job %s compressing (%s): %s", job_id, preset, job.path)
+            result = await compress_video(src, preset, ffmpeg)
+            if result.status == "failed":
+                log.warning(
+                    "job %s: compression failed, kept the original: %s", job_id, result.reason
+                )
+            else:
+                log.info("job %s compression %s: %s", job_id, result.status, result)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            log.warning("job %s: compression error, kept the original: %r", job_id, error)
 
     def _complete(self, job_id: int) -> None:
         with self.db.transaction():
