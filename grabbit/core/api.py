@@ -20,7 +20,7 @@ from .probe import filename_from
 from .queue import Event, JobQueue, QueueEvent, quality_capable
 from .rules import SiteRule, find_rule
 from .schedule import is_active
-from .settings import COMPRESS, Settings
+from .settings import COMPRESS, SPEED_PRESETS, Settings, normalize_host, normalize_site_order
 from .settings import KEY as SETTINGS_KEY
 from .streams.ytdlp import BROWSERS, usable
 
@@ -229,8 +229,26 @@ class Manager:
     async def pause(self, job_id: int) -> None:
         await self._queue.pause(job_id)
 
+    async def pause_many(self, job_ids: list[int]) -> int:
+        return await self._queue.pause_many(job_ids)
+
     def resume(self, job_id: int) -> None:
         self._queue.resume(job_id)
+
+    def resume_many(self, job_ids: list[int]) -> int:
+        return self._queue.resume_many(job_ids)
+
+    async def resume_only_site(self, site: str) -> tuple[int, int]:
+        return await self._queue.resume_only_site(site)
+
+    async def pause_except_site(self, site: str) -> int:
+        return await self._queue.pause_except_site(site)
+
+    def retry_failed(self) -> int:
+        return self._queue.retry_failed()
+
+    def host_pacing_snapshot(self) -> list[dict]:
+        return self._queue.host_pacing_snapshot()
 
     async def cancel(self, job_id: int) -> None:
         """Stop the job and delete its partial file. Finished files are never touched."""
@@ -408,6 +426,48 @@ class Manager:
         """Switch the global speed cap to the named profile, also while downloading."""
         settings = self.settings
         settings.active_profile = name
+        self.save_settings(settings)
+
+    @property
+    def site_order(self) -> list[str]:
+        return list(self.settings.site_order)
+
+    def set_site_order(self, hosts: list[str]) -> list[str]:
+        settings = self.settings
+        settings.site_order = normalize_site_order(hosts)
+        self.save_settings(settings)
+        return list(settings.site_order)
+
+    def prioritize_site(self, host: str) -> list[str]:
+        target = normalize_host(host)
+        order = self.site_order
+        if not target:
+            return order
+        new_order = [target, *(entry for entry in order if entry != target)]
+        return self.set_site_order(new_order)
+
+    def move_site_priority(self, host: str, delta: int) -> list[str]:
+        target = normalize_host(host)
+        order = self.site_order
+        if not target:
+            return order
+        if target not in order:
+            order.append(target)
+        idx = order.index(target)
+        new_idx = max(0, min(len(order) - 1, idx + delta))
+        order.pop(idx)
+        order.insert(new_idx, target)
+        return self.set_site_order(order)
+
+    @property
+    def speed_preset(self) -> str:
+        return self.settings.speed_preset
+
+    def set_speed_preset(self, preset: str) -> None:
+        if preset not in SPEED_PRESETS:
+            raise ValueError(f"speed_preset must be one of {', '.join(SPEED_PRESETS)}")
+        settings = self.settings
+        settings.speed_preset = preset
         self.save_settings(settings)
 
     def schedule_active(self, now: datetime | None = None) -> bool:

@@ -25,21 +25,37 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-/** The soft gold light behind a screen. Paint it under transparent containers. */
+/** Radial gold obsidian light behind a screen. Paint it under transparent containers. */
 @Composable
 @ReadOnlyComposable
 fun glowBackground(): Brush = Brush.radialGradient(
-    colors = listOf(GrabbitColors.Glow, Color.Transparent),
-    radius = 1100f
+    colorStops = arrayOf(
+        0.0f to GrabbitColors.Glow,
+        0.45f to Color(0x0DFFC847),
+        1.0f to Color.Transparent
+    ),
+    radius = 1200f
 )
 
-/** Glass panel: translucent fill with a light rim. Use on cards and headers. */
+/** Glass panel: translucent fill with a crisp specular 1dp rim. Use on cards and headers. */
 fun Modifier.glassPanel(shape: Shape, fill: Color, rim: Color): Modifier =
-    this.clip(shape).background(fill).border(1.dp, rim, shape)
+    this.clip(shape)
+        .background(fill)
+        .border(
+            width = 1.dp,
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    rim,
+                    rim.copy(alpha = rim.alpha * 0.35f),
+                    Color.Transparent
+                )
+            ),
+            shape = shape
+        )
 
 /**
- * Gold progress bar with a moving sheen. The fill eases to the new value, and the sheen
- * runs only while [active] is true, so idle bars stay still.
+ * Smoked Obsidian Gold progress bar (`#FFC847` -> `#67D5E8`) with a moving sheen.
+ * The fill eases to the new value, and the sheen runs only while [active] is true.
  */
 @Composable
 fun GlowProgress(
@@ -50,6 +66,7 @@ fun GlowProgress(
     active: Boolean = true,
     barHeight: Dp = 6.dp
 ) {
+    val accent2 = GrabbitColors.Accent2
     val target = progress.coerceIn(0f, 1f)
     val eased by animateFloatAsState(targetValue = target, animationSpec = tween(500), label = "progress")
     val sheen = if (active) {
@@ -69,7 +86,11 @@ fun GlowProgress(
         val w = size.width * eased
         if (w > 0f) {
             drawRect(
-                brush = Brush.horizontalGradient(listOf(fill, fill.copy(alpha = 0.85f))),
+                brush = Brush.horizontalGradient(
+                    colors = listOf(fill, accent2),
+                    startX = 0f,
+                    endX = size.width.coerceAtLeast(1f)
+                ),
                 size = Size(w, size.height)
             )
             if (active && sheen in -1f..2f) {

@@ -227,6 +227,46 @@ class AppService:
         self.settings.store.remove("hidden")
         self.settings.store.sync()
 
+    # --- queue priority, batch controls, pacing, speed presets
+
+    async def pause_many(self, job_ids: list[int]) -> int:
+        return await self.manager.pause_many(job_ids)
+
+    def resume_many(self, job_ids: list[int]) -> int:
+        return self.manager.resume_many(job_ids)
+
+    async def resume_only_site(self, site: str) -> tuple[int, int]:
+        return await self.manager.resume_only_site(site)
+
+    async def pause_except_site(self, site: str) -> int:
+        return await self.manager.pause_except_site(site)
+
+    def retry_failed(self) -> int:
+        return self.manager.retry_failed()
+
+    def host_pacing_snapshot(self) -> list[dict]:
+        return self.manager.host_pacing_snapshot()
+
+    @property
+    def site_order(self) -> list[str]:
+        return self.manager.site_order
+
+    def set_site_order(self, hosts: list[str]) -> list[str]:
+        return self.manager.set_site_order(hosts)
+
+    def prioritize_site(self, host: str) -> list[str]:
+        return self.manager.prioritize_site(host)
+
+    def move_site_priority(self, host: str, delta: int) -> list[str]:
+        return self.manager.move_site_priority(host, delta)
+
+    @property
+    def speed_preset(self) -> str:
+        return self.manager.speed_preset
+
+    def set_speed_preset(self, preset: str) -> None:
+        self.manager.set_speed_preset(preset)
+
 
 def _bare(url: str) -> str:
     return url.partition("://")[2]

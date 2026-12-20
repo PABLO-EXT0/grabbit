@@ -3,27 +3,46 @@
 from collections.abc import Callable
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QLineEdit, QListWidget, QListWidgetItem, QVBoxLayout
+from PySide6.QtWidgets import (
+    QDialog,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QVBoxLayout,
+)
 
 Command = tuple[str, Callable[[], None]]
 
 
 class CommandPalette(QDialog):
-    """`commands` is called each time the palette opens, so it can list current choices."""
+    """Modal quick-launch dialog filtered live from the given commands."""
 
     def __init__(self, commands: list[Command], parent=None):
         super().__init__(parent)
         self.setWindowTitle("Command palette")
-        self.setMinimumWidth(460)
+        self.setObjectName("palette")
+        self.setMinimumWidth(480)
         self.commands = commands
+
+        self.hint = QLabel("Commands · ↑/↓ to navigate, Enter to run")
+        self.hint.setObjectName("micro")
+
         self.search = QLineEdit()
         self.search.setPlaceholderText("Type a command…")
         self.search.setAccessibleName("Command")
+
         self.list = QListWidget()
         self.list.setMinimumHeight(260)
+        self.list.setSpacing(2)
+
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(8)
+        layout.addWidget(self.hint)
         layout.addWidget(self.search)
         layout.addWidget(self.list)
+
         self.search.textChanged.connect(self._filter)
         self.search.returnPressed.connect(self.run)
         self.list.itemActivated.connect(self._activated)
@@ -45,9 +64,9 @@ class CommandPalette(QDialog):
         if obj is self.search and event.type() == event.Type.KeyPress:
             step = {Qt.Key.Key_Down: 1, Qt.Key.Key_Up: -1}.get(event.key())
             if step and self.list.count():
-                self.list.setCurrentRow(
-                    max(0, min(self.list.count() - 1, self.list.currentRow() + step))
-                )
+                next_row = self.list.currentRow() + step
+                clamped = max(0, min(self.list.count() - 1, next_row))
+                self.list.setCurrentRow(clamped)
                 return True
         return super().eventFilter(obj, event)
 

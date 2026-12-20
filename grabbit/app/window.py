@@ -1,9 +1,10 @@
-"""The main window: a table of downloads and a toolbar."""
+"""The main window: Smoked Obsidian Gold dashboard with 8-tab responsive navigation."""
 
 import asyncio
 import inspect
 import logging
 import os
+import shutil
 import sqlite3
 import time
 import weakref
@@ -30,6 +31,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -52,24 +54,41 @@ from PySide6.QtWidgets import (
 from grabbit.core.__main__ import human, percent, printable, size_text
 from grabbit.core.api import Event, Job
 from grabbit.core.clipboard import downloadable_urls, extract_urls
+from grabbit.core.queue import site_rank
+from grabbit.core.settings import SPEED_PRESETS
 
 from . import joblist, power, theme
+from . import pages as pages_mod
 from .batch import BatchDialog
 from .commands import CommandPalette
 from .dialogs import AddDialog, QualityDialog, SettingsDialog, chosen_height
 from .pages import CompressPage, HistoryPage, SchedulerPage, SettingsPage
 from .playlist_dialog import PlaylistDialog, duration_text
 from .service import FINISHED, AppService
-from .widgets import SpeedGraph
+from .widgets import CompactHudOverlay, FlowLayout, JobInspectorDrawer, SpeedGraph
 
 NAME, SIZE, PROGRESS, SPEED, ETA, STATUS, ADDED = range(7)
 HEADINGS = ("Name", "Size", "Progress", "Speed", "ETA", "Status", "Added")
 WIDTHS = (280, 90, 230, 90, 70, 160, 100)
+COMPACT_HIDDEN_COLUMNS = (SIZE, ETA, ADDED)
 SORT_COLUMNS = {NAME: "name", SIZE: "size", ADDED: "added"}
 CHIPS = (("all", "All"), ("active", "Active"), ("done", "Done"), ("failed", "Failed"))
 RANK = Qt.ItemDataRole.UserRole + 1  # a row's place in the chosen order
 FILE_POLL = 2.0  # seconds between looks at the disk (polling: no dependency, works on any mount)
 STEPS = 1000  # progress bar resolution; byte counts would overflow its 32-bit range
+COMPACT_BREAKPOINT = 760
+
+NAV_ITEMS = (
+    ("overview", "Overview", "OV"),
+    ("downloads", "Queue", "Q"),
+    ("history", "Library", "L"),
+    ("playlists", "Playlists", "PL"),
+    ("compress", "Compress", "C"),
+    ("sites", "Sites & Logs", "SL"),
+    ("scheduler", "Scheduler", "SC"),
+    ("settings", "Settings", "ST"),
+)
+SPEED_PRESET_LABELS = (("full", "Full"), ("half", "Half"), ("quiet", "Quiet"))
 
 PAUSABLE = {"queued", "running"}
 RESUMABLE = {"paused", "failed"}
@@ -103,6 +122,41 @@ def _sheen_start() -> None:
         _sheen_timer.timeout.connect(_sheen_tick)
     if not _sheen_timer.isActive():
         _sheen_timer.start()
+
+
+def _repolish(widget: QWidget) -> None:
+    style = widget.style()
+    style.unpolish(widget)
+    style.polish(widget)
+    widget.update()
+
+
+def _make_optional_page(name: str, service: AppService, title: str) -> QWidget:
+    cls = getattr(pages_mod, name, None)
+    if cls is not None:
+        return cls(service)
+    placeholder = QWidget()
+    layout = QVBoxLayout(placeholder)
+    layout.setContentsMargins(24, 16, 24, 16)
+    heading = QLabel(title)
+    heading.setObjectName("title")
+    layout.addWidget(heading)
+    layout.addStretch(1)
+    return placeholder
+
+
+def _format_free_disk(path: str | os.PathLike[str]) -> str:
+    target = str(path)
+    while target and not os.path.exists(target):
+        parent = os.path.dirname(target)
+        if parent == target:
+            break
+        target = parent
+    try:
+        free = shutil.disk_usage(target or "/").free
+        return f"Disk {human(free)} free"
+    except OSError:
+        return "Disk —"
 
 
 class _Bar(QProgressBar):
@@ -190,34 +244,35 @@ class _NameItem(QTableWidgetItem):
         return self.data(RANK) < other.data(RANK)
 
 
-def apply_palette(app: QApplication, palette: theme.Palette) -> None:
-    """Style the whole application from a palette."""
+def apply_palette(app: QApplication, palette: theme.Palette | None = None) -> None:
+    """Style the whole application from the Smoked Obsidian Gold dark palette."""
     from PySide6.QtGui import QPalette
 
-    theme.use(palette)
+    dark = theme.DARK if palette is None else palette
+    theme.use(dark)
     app.setStyle("Fusion")
     qt = QPalette()
     Role = QPalette.ColorRole
     for role, color in {
-        Role.Window: palette.surface,
-        Role.WindowText: palette.text,
-        Role.Base: palette.bg,
-        Role.AlternateBase: palette.surface,
-        Role.Text: palette.text,
-        Role.PlaceholderText: palette.muted,
-        Role.Button: palette.elevated,
-        Role.ButtonText: palette.text,
-        Role.ToolTipBase: palette.surface,
-        Role.ToolTipText: palette.text,
-        Role.Highlight: palette.accent,
-        Role.HighlightedText: palette.on_accent,
-        Role.Link: palette.accent_ink,
+        Role.Window: dark.surface,
+        Role.WindowText: dark.text,
+        Role.Base: dark.bg,
+        Role.AlternateBase: dark.surface,
+        Role.Text: dark.text,
+        Role.PlaceholderText: dark.muted,
+        Role.Button: dark.elevated,
+        Role.ButtonText: dark.text,
+        Role.ToolTipBase: dark.surface,
+        Role.ToolTipText: dark.text,
+        Role.Highlight: dark.accent,
+        Role.HighlightedText: dark.on_accent,
+        Role.Link: dark.accent_ink,
     }.items():
         qt.setColor(role, QColor(color))
     for role in (Role.WindowText, Role.Text, Role.ButtonText):
-        qt.setColor(QPalette.ColorGroup.Disabled, role, QColor(palette.muted))
+        qt.setColor(QPalette.ColorGroup.Disabled, role, QColor(dark.muted))
     app.setPalette(qt)
-    app.setStyleSheet(theme.stylesheet(palette))
+    app.setStyleSheet(theme.stylesheet(dark))
 
 
 CLIP_REOFFER = 60.0  # seconds before a dismissed copied link may be offered again
@@ -226,6 +281,18 @@ CLIP_REOFFER = 60.0  # seconds before a dismissed copied link may be offered aga
 class MainWindow(QMainWindow):
     closed = Signal()
     notify = Signal(str, str)  # title, text: something the user may be waiting for
+
+    PAGES = {
+        "overview": 0,
+        "downloads": 1,
+        "queue": 1,
+        "history": 2,
+        "playlists": 3,
+        "compress": 4,
+        "sites": 5,
+        "scheduler": 6,
+        "settings": 7,
+    }
 
     def __init__(self, service: AppService):
         super().__init__()
@@ -245,8 +312,14 @@ class MainWindow(QMainWindow):
         self.finished_notice: int | None = None  # the job the latest notification is about
         self.notify.connect(self._forget_notice)  # first, so it runs before the notice shows
         self.listings: set[asyncio.Task] = set()  # playlists being listed
+        self._compact = False
+        self._nav_counts: dict[str, int] = {}
+        self._priority_hosts_drawn: tuple[str, ...] = ()
+        self._speed_preset_drawn = ""
+        self._disk_checked = 0.0
+
         self.setWindowTitle("Grabbit")
-        self.resize(1100, 600)
+        self.resize(1100, 640)
 
         self.table = QTableWidget(0, len(HEADINGS))
         self.table.setHorizontalHeaderLabels(HEADINGS)
@@ -262,28 +335,54 @@ class MainWindow(QMainWindow):
         header.setSortIndicatorShown(True)
         header.sectionClicked.connect(self._sort_by)
         self.table.itemSelectionChanged.connect(self._update_actions)
+
+        self.inspector = JobInspectorDrawer()
+        self.inspector.hide()
+        self.inspector.closed.connect(self._close_inspector)
+        self.inspector.retry_requested.connect(self._inspector_retry)
+        self.inspector.toggle_requested.connect(self._inspector_toggle)
+
         downloads = QWidget()
-        layout = QVBoxLayout(downloads)
+        dl_outer = QHBoxLayout(downloads)
+        dl_outer.setContentsMargins(0, 0, 0, 0)
+        dl_outer.setSpacing(0)
+
+        dl_main = QWidget()
+        layout = QVBoxLayout(dl_main)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(self._header())
-        layout.addLayout(self._filter_row())
-        layout.addWidget(self.table)
-        self.pages = QStackedWidget()
-        self.scheduler = SchedulerPage(service)
+        layout.addWidget(self._qol_bar())
+        layout.addWidget(self._filter_bar())
+        layout.addWidget(self._site_priority_bar())
+        layout.addWidget(self.table, 1)
+
+        dl_outer.addWidget(dl_main, 1)
+        dl_outer.addWidget(self.inspector)
+
+        self.overview_page = _make_optional_page("OverviewPage", service, "Overview")
         self.history = HistoryPage(service)
+        self.playlists_page = _make_optional_page("PlaylistsPage", service, "Playlists")
         self.compress_page = CompressPage(service)
+        self.sites_page = _make_optional_page("SitesLogsPage", service, "Sites & Logs")
+        self.scheduler = SchedulerPage(service)
         self.settings_page = SettingsPage(service)
+
+        self.pages = QStackedWidget()
         for page in (
+            self.overview_page,
             downloads,
-            self.scheduler,
             self.history,
+            self.playlists_page,
             self.compress_page,
+            self.sites_page,
+            self.scheduler,
             self.settings_page,
         ):
             # Ignored: a tall page must not keep the window from being made short.
             page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
             self.pages.addWidget(page)
+
         central = QWidget()
         central.setObjectName("root")  # the gold glow behind the glass panels
         outer = QHBoxLayout(central)
@@ -292,6 +391,16 @@ class MainWindow(QMainWindow):
         outer.addWidget(self._sidebar())
         outer.addWidget(self.pages, 1)
         self.setCentralWidget(central)
+
+        # In-app overlay parented to central (NEVER a top-level window; Hyprland safe).
+        self.hud_overlay = CompactHudOverlay(central)
+        self.hud_overlay.hide()
+        self.hud_overlay.closed.connect(self._close_hud)
+        self.hud_overlay.pause_all_requested.connect(self._hud_toggle_all)
+
+        self.pages.setCurrentIndex(self.PAGES["downloads"])
+        self.nav_button["downloads"].setChecked(True)
+
         self.setAcceptDrops(True)
         self._pending_links: list[str] = []  # copied links waiting for a click on the notice
         self._clip_seen: dict[str, float] = {}  # link -> when it was last offered
@@ -339,6 +448,7 @@ class MainWindow(QMainWindow):
         self.profile_box.activated.connect(self._profile_chosen)
         toolbar.addWidget(self.profile_box)
         self.palette_action = action("Commands", "Ctrl+K", self.open_palette)
+        self.inspector_action = action("Inspector", "Ctrl+I", self.toggle_inspector)
         toolbar.addSeparator()
         self.more = more = QMenu(self)
         self.file_action = action("Open file", "Ctrl+Shift+O", self._open_file, more)
@@ -387,6 +497,10 @@ class MainWindow(QMainWindow):
         self._update_actions()
         self._apply_theme()
         self._fill_profiles()
+        self._sync_speed_preset_buttons()
+        self._update_disk_pill(force=True)
+        self._apply_responsive(self.width())
+        self._position_hud()
 
     def _header(self) -> QWidget:
         """The live speed (big), a few counts, and the sparkline."""
@@ -410,33 +524,31 @@ class MainWindow(QMainWindow):
         return header
 
     def _sidebar(self) -> QWidget:
-        side = QWidget()
+        self.sidebar_widget = side = QWidget()
         side.setObjectName("sidebar")
         side.setFixedWidth(theme.SIDEBAR_WIDTH)
+        side.setProperty("compact", False)
         layout = QVBoxLayout(side)
-        layout.setContentsMargins(0, 12, 0, 12)
-        layout.setSpacing(2)
-        brand = QLabel("Grabbit")
-        brand.setObjectName("title")
-        brand.setContentsMargins(16, 0, 0, 8)
-        layout.addWidget(brand)
+        layout.setContentsMargins(0, 8, 0, 8)
+        layout.setSpacing(1)
+        self.brand = QLabel("Grabbit")
+        self.brand.setObjectName("title")
+        self.brand.setContentsMargins(16, 0, 0, 4)
+        layout.addWidget(self.brand)
         self.nav = QButtonGroup(self)
         self.nav_button: dict[str, QPushButton] = {}
-        for key, label in (
-            ("downloads", "Downloads"),
-            ("queue", "Queue"),
-            ("scheduler", "Scheduler"),
-            ("history", "History"),
-            ("compress", "Compress"),
-            ("settings", "Settings"),
-        ):
+        self._nav_meta: dict[str, tuple[str, str]] = {}
+        for key, label, short in NAV_ITEMS:
             button = QPushButton(label)
             button.setObjectName("nav")
             button.setCheckable(True)
             button.setAutoDefault(False)
             button.setProperty("page", key)
+            button.setProperty("compact", False)
+            button.setToolTip(label)
             self.nav.addButton(button)
             self.nav_button[key] = button
+            self._nav_meta[key] = (label, short)
             layout.addWidget(button)
         self.nav_button["downloads"].setChecked(True)
         self.nav.buttonClicked.connect(self._navigated)
@@ -451,9 +563,79 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.schedule_label)
         return side
 
-    def _filter_row(self) -> QHBoxLayout:
-        row = QHBoxLayout()
-        row.setContentsMargins(12, 8, 12, 8)
+    def _qol_bar(self) -> QWidget:
+        """Contextual QoL action bar using wrapping FlowLayout (zero overlap at 560px)."""
+        self.qol_bar = container = QWidget()
+        flow = FlowLayout(container, margin=10, spacing=6)
+
+        self.quick_url = QLineEdit()
+        self.quick_url.setPlaceholderText("Paste URL & press Enter…")
+        self.quick_url.setAccessibleName("Quick add URL")
+        self.quick_url.setMinimumWidth(180)
+        self.quick_url.setMaximumWidth(280)
+        self.quick_url.returnPressed.connect(self._quick_add)
+        flow.addWidget(self.quick_url)
+
+        self.quick_add_btn = QPushButton("Add")
+        self.quick_add_btn.setObjectName("accentBtn")
+        self.quick_add_btn.setAutoDefault(False)
+        self.quick_add_btn.clicked.connect(self._quick_add)
+        flow.addWidget(self.quick_add_btn)
+
+        self.speed_preset_group = QButtonGroup(self)
+        self.speed_preset_group.setExclusive(True)
+        self.speed_preset_buttons: dict[str, QPushButton] = {}
+        for preset, label in SPEED_PRESET_LABELS:
+            btn = QPushButton(label)
+            btn.setObjectName("chip")
+            btn.setCheckable(True)
+            btn.setAutoDefault(False)
+            btn.setProperty("preset", preset)
+            btn.setToolTip(f"Speed preset: {label}")
+            self.speed_preset_group.addButton(btn)
+            self.speed_preset_buttons[preset] = btn
+            flow.addWidget(btn)
+        self.speed_preset_group.buttonClicked.connect(self._speed_preset_clicked)
+
+        self.retry_failed_btn = QPushButton("Retry Failed")
+        self.retry_failed_btn.setObjectName("chip")
+        self.retry_failed_btn.setAutoDefault(False)
+        self.retry_failed_btn.clicked.connect(self._retry_failed)
+        flow.addWidget(self.retry_failed_btn)
+
+        self.disk_pill = QLabel("Disk —")
+        self.disk_pill.setObjectName("pill")
+        flow.addWidget(self.disk_pill)
+
+        self.inspector_btn = QPushButton("Inspector")
+        self.inspector_btn.setObjectName("chip")
+        self.inspector_btn.setCheckable(True)
+        self.inspector_btn.setAutoDefault(False)
+        self.inspector_btn.setToolTip("Toggle Job Inspector (Ctrl+I)")
+        self.inspector_btn.toggled.connect(self.set_inspector_visible)
+        flow.addWidget(self.inspector_btn)
+
+        self.hud_btn = QPushButton("HUD")
+        self.hud_btn.setObjectName("chip")
+        self.hud_btn.setCheckable(True)
+        self.hud_btn.setAutoDefault(False)
+        self.hud_btn.setToolTip("Toggle In-App HUD Overlay")
+        self.hud_btn.toggled.connect(self.set_hud_visible)
+        flow.addWidget(self.hud_btn)
+
+        self.palette_btn = QPushButton("Ctrl+K")
+        self.palette_btn.setObjectName("chip")
+        self.palette_btn.setAutoDefault(False)
+        self.palette_btn.setToolTip("Open Command Palette (Ctrl+K)")
+        self.palette_btn.clicked.connect(self.open_palette)
+        flow.addWidget(self.palette_btn)
+
+        return container
+
+    def _filter_bar(self) -> QWidget:
+        """Wrapping filter chips, type/site selectors, and search box."""
+        container = QWidget()
+        flow = FlowLayout(container, margin=10, spacing=6)
         self.chips = QButtonGroup(self)
         self.chip: dict[str, QPushButton] = {}
         for key, label in CHIPS:
@@ -465,8 +647,7 @@ class MainWindow(QMainWindow):
             chip.setChecked(key == self.view.status)
             self.chips.addButton(chip)
             self.chip[key] = chip
-            row.addWidget(chip)
-        row.addStretch()
+            flow.addWidget(chip)
         self.type_box = QComboBox()
         self.type_box.setAccessibleName("Type")
         self.type_box.addItem("All types", "")
@@ -475,20 +656,394 @@ class MainWindow(QMainWindow):
         self.type_box.setCurrentIndex(self.type_box.findData(self.view.type))
         self.site_box = QComboBox()
         self.site_box.setAccessibleName("Site")
-        self.site_box.setMinimumWidth(140)
+        self.site_box.setMinimumWidth(120)
         self._fill_sites([self.view.site] if self.view.site else [])
         self.search = QLineEdit()
         self.search.setAccessibleName("Search")
         self.search.setPlaceholderText("Search title or link")
         self.search.setClearButtonEnabled(True)
+        self.search.setMinimumWidth(150)
         self.search.setMaximumWidth(240)
         for widget in (self.type_box, self.site_box, self.search):
-            row.addWidget(widget)
+            flow.addWidget(widget)
         self.chips.buttonClicked.connect(self._filtered)
         self.type_box.currentIndexChanged.connect(self._filtered)
         self.site_box.currentIndexChanged.connect(self._filtered)
         self.search.textChanged.connect(self._filtered)
-        return row
+        return container
+
+    def _site_priority_bar(self) -> QWidget:
+        """Site Priority Ordering chips and site-scoped Pause/Resume pills."""
+        self.site_priority_strip = container = QWidget()
+        self._site_priority_flow = flow = FlowLayout(container, margin=10, spacing=6)
+
+        self.site_chips_host = QWidget()
+        self._site_chips_flow = FlowLayout(self.site_chips_host, margin=0, spacing=6)
+        flow.addWidget(self.site_chips_host)
+
+        self.resume_only_site_btn = QPushButton("Resume only this site")
+        self.resume_only_site_btn.setObjectName("chip")
+        self.resume_only_site_btn.setAutoDefault(False)
+        self.resume_only_site_btn.clicked.connect(self._resume_only_site)
+        flow.addWidget(self.resume_only_site_btn)
+
+        self.pause_except_site_btn = QPushButton("Pause all except this site")
+        self.pause_except_site_btn.setObjectName("chip")
+        self.pause_except_site_btn.setAutoDefault(False)
+        self.pause_except_site_btn.clicked.connect(self._pause_except_site)
+        flow.addWidget(self.pause_except_site_btn)
+
+        self.toggle_selected_btn = QPushButton("Pause/Resume selected")
+        self.toggle_selected_btn.setObjectName("chip")
+        self.toggle_selected_btn.setAutoDefault(False)
+        self.toggle_selected_btn.clicked.connect(self._toggle_selected)
+        flow.addWidget(self.toggle_selected_btn)
+
+        return container
+
+    # --- responsive layout & overlays
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._apply_responsive(event.size().width())
+        self._position_hud()
+
+    def _apply_responsive(self, width: int) -> None:
+        compact = width < COMPACT_BREAKPOINT
+        if compact == self._compact and self.sidebar_widget.property("compact") == compact:
+            return
+        self._compact = compact
+        side = self.sidebar_widget
+        side.setFixedWidth(theme.SIDEBAR_COMPACT_WIDTH if compact else theme.SIDEBAR_WIDTH)
+        side.setProperty("compact", compact)
+        _repolish(side)
+        self.brand.setVisible(not compact)
+        self.sidebar_watch.setVisible(not compact)
+        self.schedule_label.setVisible(not compact)
+        for key, button in self.nav_button.items():
+            button.setProperty("compact", compact)
+            _repolish(button)
+            self._render_nav_button(key)
+        for column in COMPACT_HIDDEN_COLUMNS:
+            self.table.setColumnHidden(column, compact)
+
+    def _render_nav_button(self, key: str) -> None:
+        button = self.nav_button[key]
+        label, short = self._nav_meta[key]
+        count = self._nav_counts.get(key, 0)
+        full_tip = f"{label} ({count})" if count else label
+        button.setToolTip(full_tip)
+        if self._compact:
+            button.setText(short)
+        else:
+            button.setText(f"{label} ({count})" if count else label)
+
+    def _update_nav_badges(self, jobs: list[Job]) -> None:
+        counts = {
+            "downloads": sum(j.status in ("running", "queued", "paused") for j in jobs),
+            "history": sum(j.status == "done" for j in jobs),
+            "playlists": sum(bool(j.page_url) for j in jobs),
+            "compress": sum(
+                j.status == "done" and joblist.type_of(j) == "Video" and not j.compressed_from
+                for j in jobs
+            ),
+        }
+        if counts == self._nav_counts:
+            return
+        self._nav_counts = counts
+        for key in counts:
+            if key in self.nav_button:
+                self._render_nav_button(key)
+
+    def _position_hud(self) -> None:
+        if not hasattr(self, "hud_overlay"):
+            return
+        central = self.centralWidget()
+        if central is None:
+            return
+        self.hud_overlay.adjustSize()
+        hint = self.hud_overlay.sizeHint()
+        margin = 16
+        x = max(margin, central.width() - hint.width() - margin)
+        y = max(margin, central.height() - hint.height() - margin)
+        self.hud_overlay.setGeometry(x, y, hint.width(), hint.height())
+        if self.hud_overlay.isVisible():
+            self.hud_overlay.raise_()
+
+    def toggle_inspector(self) -> None:
+        self.set_inspector_visible(not self.inspector.isVisible())
+
+    def set_inspector_visible(self, visible: bool) -> None:
+        self.inspector.setVisible(visible)
+        if self.inspector_btn.isChecked() != visible:
+            self.inspector_btn.blockSignals(True)
+            self.inspector_btn.setChecked(visible)
+            self.inspector_btn.blockSignals(False)
+        if visible:
+            self._update_inspector()
+
+    def _close_inspector(self) -> None:
+        self.set_inspector_visible(False)
+
+    def toggle_hud(self) -> None:
+        self.set_hud_visible(not self.hud_overlay.isVisible())
+
+    def set_hud_visible(self, visible: bool) -> None:
+        self.hud_overlay.setVisible(visible)
+        if self.hud_btn.isChecked() != visible:
+            self.hud_btn.blockSignals(True)
+            self.hud_btn.setChecked(visible)
+            self.hud_btn.blockSignals(False)
+        if visible:
+            self._position_hud()
+            self.hud_overlay.raise_()
+
+    def _close_hud(self) -> None:
+        self.set_hud_visible(False)
+
+    def _hud_toggle_all(self) -> None:
+        running = sum(s == "running" for s in self.statuses.values())
+        queued = sum(s == "queued" for s in self.statuses.values())
+        if running == 0 and queued > 0:
+            self._resume_all()
+        else:
+            self._pause_all()
+
+    def _update_inspector(self) -> None:
+        selected = self._selected()
+        if not selected:
+            self.inspector.set_job(None)
+            return
+        job_id = selected[0]
+        try:
+            job = self.service.manager.get(job_id)
+        except KeyError:
+            self.inspector.set_job(None)
+            return
+        event = self.events.get(job.id)
+        live = event if event and event.status == job.status == "running" else None
+        downloaded = live.downloaded if live else job.downloaded
+        ratio = percent(downloaded, job.size, job.status)
+        wait = self.service.manager.rate_limit_wait(job)
+        pacing = f"Cooldown {int(wait + 0.99)}s" if wait > 0 else ""
+        self.inspector.set_job(
+            {
+                "id": job.id,
+                "title": printable(joblist.name(job)),
+                "site": joblist.site_of(job),
+                "status": job.status,
+                "speed": f"{human(live.speed)}/s" if live and live.speed > 0 else "",
+                "progress": int(100 * min(ratio or 0, 1)),
+                "url": job.page_url or job.url,
+                "pacing": pacing,
+                "error": printable(job.error) if job.error else "",
+            }
+        )
+
+    def _inspector_retry(self, job_id: int) -> None:
+        if job_id <= 0 or job_id not in self.statuses:
+            return
+        status = self.statuses.get(job_id)
+        if status in RESUMABLE:
+            self._start(self.service.manager.resume, [job_id])
+        elif status in REPEATABLE:
+            self._start(self.service.manager.redownload, [job_id])
+
+    def _inspector_toggle(self, job_id: int) -> None:
+        if job_id <= 0 or job_id not in self.statuses:
+            return
+        status = self.statuses.get(job_id)
+        if status in PAUSABLE:
+            self._start(self.service.manager.pause, [job_id])
+        elif status in RESUMABLE:
+            self._start(self.service.manager.resume, [job_id])
+
+    # --- quick-add, speed presets, disk telemetry, site priority controls
+
+    def _quick_add(self) -> None:
+        raw = self.quick_url.text().strip()
+        if not raw:
+            return
+        urls = extract_urls(raw)
+        if not urls:
+            self.statusBar().showMessage("Enter a valid URL to add.", 6000)
+            return
+        added = 0
+        for url in urls:
+            try:
+                self.service.add_download(url)
+                added += 1
+            except ValueError as error:
+                self.statusBar().showMessage(printable(f"Could not add: {error}"), 8000)
+        if added:
+            self.quick_url.clear()
+            self.statusBar().showMessage(
+                f"Added {added} download{'s' if added != 1 else ''}.", 5000
+            )
+            self.refresh()
+
+    def _speed_preset_clicked(self, button: QPushButton) -> None:
+        preset = str(button.property("preset") or "full")
+        if preset not in SPEED_PRESETS:
+            return
+        try:
+            self.service.set_speed_preset(preset)
+            self._speed_preset_drawn = preset
+            self.statusBar().showMessage(f"Speed preset: {preset.capitalize()}", 4000)
+        except ValueError as error:
+            self.statusBar().showMessage(printable(f"Could not set preset: {error}"), 8000)
+
+    def _sync_speed_preset_buttons(self) -> None:
+        preset = self.service.speed_preset
+        if preset == self._speed_preset_drawn:
+            return
+        self._speed_preset_drawn = preset
+        if btn := self.speed_preset_buttons.get(preset):
+            btn.blockSignals(True)
+            btn.setChecked(True)
+            btn.blockSignals(False)
+
+    def set_speed_preset(self, preset: str) -> None:
+        self.service.set_speed_preset(preset)
+        self._sync_speed_preset_buttons()
+
+    def _retry_failed(self) -> None:
+        count = self.service.retry_failed()
+        self.statusBar().showMessage(
+            f"Retried {count} failed download{'s' if count != 1 else ''}."
+            if count
+            else "No failed downloads to retry.",
+            5000,
+        )
+        self.refresh()
+
+    def _update_disk_pill(self, *, force: bool = False) -> None:
+        now = time.monotonic()
+        if not force and now - self._disk_checked < 10.0:
+            return
+        self._disk_checked = now
+        self.disk_pill.setText(_format_free_disk(self.service.settings.folder))
+
+    def _active_site_target(self) -> str:
+        selected = self._selected()
+        if selected:
+            try:
+                job = self.service.manager.get(selected[0])
+                if host := joblist.site_of(job):
+                    return host
+            except KeyError:
+                pass
+        if self.view.site:
+            return self.view.site
+        if self._priority_hosts_drawn:
+            return self._priority_hosts_drawn[0]
+        return ""
+
+    def _move_site(self, host: str, delta: int) -> None:
+        self.service.move_site_priority(host, delta)
+        self.refresh()
+
+    def _resume_only_site(self) -> None:
+        site = self._active_site_target()
+        if not site:
+            self.statusBar().showMessage("Select a job or site first.", 5000)
+            return
+        self._start_coro(self._do_resume_only_site(site))
+
+    async def _do_resume_only_site(self, site: str) -> None:
+        try:
+            resumed, paused = await self.service.resume_only_site(site)
+            self.statusBar().showMessage(
+                f"Focused {printable(site)}: {resumed} resumed, {paused} paused.", 6000
+            )
+        except (ValueError, sqlite3.Error) as error:
+            self.statusBar().showMessage(printable(f"Could not focus site: {error}"), 8000)
+        self.refresh()
+
+    def _pause_except_site(self) -> None:
+        site = self._active_site_target()
+        if not site:
+            self.statusBar().showMessage("Select a job or site first.", 5000)
+            return
+        self._start_coro(self._do_pause_except_site(site))
+
+    async def _do_pause_except_site(self, site: str) -> None:
+        try:
+            paused = await self.service.pause_except_site(site)
+            self.statusBar().showMessage(
+                f"Paused {paused} download{'s' if paused != 1 else ''} outside {printable(site)}.",
+                6000,
+            )
+        except (ValueError, sqlite3.Error) as error:
+            self.statusBar().showMessage(printable(f"Could not pause others: {error}"), 8000)
+        self.refresh()
+
+    def _toggle_selected(self) -> None:
+        pausable = self._selected(PAUSABLE)
+        resumable = self._selected(RESUMABLE)
+        if pausable:
+            self._start_coro(self._do_pause_many(pausable))
+        elif resumable:
+            count = self.service.resume_many(resumable)
+            self.statusBar().showMessage(
+                f"Resumed {count} download{'s' if count != 1 else ''}.", 5000
+            )
+            self.refresh()
+
+    async def _do_pause_many(self, ids: list[int]) -> None:
+        count = await self.service.pause_many(ids)
+        self.statusBar().showMessage(f"Paused {count} download{'s' if count != 1 else ''}.", 5000)
+        self.refresh()
+
+    def _start_coro(self, coro) -> None:
+        task = asyncio.ensure_future(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    def _update_site_strip(self, jobs: list[Job]) -> None:
+        order = list(self.service.site_order)
+        active_hosts = {joblist.site_of(job) for job in jobs if job.status not in FINISHED} - {""}
+        ranked = sorted(
+            active_hosts | set(order),
+            key=lambda host: (site_rank(host, order), host),
+        )
+        hosts = tuple(ranked[:8])
+        if hosts != self._priority_hosts_drawn:
+            self._priority_hosts_drawn = hosts
+            while self._site_chips_flow.count():
+                item = self._site_chips_flow.takeAt(0)
+                if widget := item.widget():
+                    widget.hide()
+                    widget.setParent(None)
+                    widget.deleteLater()
+            for rank, host in enumerate(hosts, 1):
+                chip = QFrame()
+                chip.setObjectName("glassCard")
+                row = QHBoxLayout(chip)
+                row.setContentsMargins(8, 2, 4, 2)
+                row.setSpacing(4)
+                lbl = QLabel(f"#{rank} {printable(host)}")
+                lbl.setObjectName("meta")
+                up = QPushButton("↑")
+                up.setObjectName("ghostBtn")
+                up.setFixedWidth(22)
+                up.setToolTip(f"Move {printable(host)} up")
+                up.setEnabled(rank > 1)
+                up.clicked.connect(partial(self._move_site, host, -1))
+                down = QPushButton("↓")
+                down.setObjectName("ghostBtn")
+                down.setFixedWidth(22)
+                down.setToolTip(f"Move {printable(host)} down")
+                down.setEnabled(rank < len(hosts))
+                down.clicked.connect(partial(self._move_site, host, 1))
+                row.addWidget(lbl)
+                row.addWidget(up)
+                row.addWidget(down)
+                self._site_chips_flow.addWidget(chip)
+        has_hosts = bool(hosts)
+        self.site_priority_strip.setVisible(has_hosts)
+
+    # --- window lifecycle
 
     def quit(self) -> None:
         """Close for good, ending the app, even when closing only hides to the tray."""
@@ -571,6 +1126,8 @@ class MainWindow(QMainWindow):
         self.apply_metered()  # polled: covers the setting and the network changing
         self._apply_theme()
         self._fill_profiles()
+        self._sync_speed_preset_buttons()
+        self._update_disk_pill()
         jobs = self.service.jobs()
         self.statuses = {job.id: job.status for job in jobs}
         self.missing &= self.statuses.keys()
@@ -588,6 +1145,9 @@ class MainWindow(QMainWindow):
         self._update_actions()
         self._summarize(jobs)
         self._announce(jobs)
+        self._update_nav_badges(jobs)
+        if self.inspector.isVisible():
+            self._update_inspector()
 
     def _sync(self, jobs: list[Job]) -> None:
         for row in reversed(range(self.table.rowCount())):
@@ -621,7 +1181,20 @@ class MainWindow(QMainWindow):
         for key, count in joblist.counts(jobs, self.view).items():
             self.chip[key].setText(f"{dict(CHIPS)[key]} ({count})")
         self._fill_sites(sorted({joblist.site_of(job) for job in jobs} - {""}))
-        order = [job.id for job in joblist.arrange(jobs, self.view)]
+        self._update_site_strip(jobs)
+        ordered = joblist.arrange(jobs, self.view)
+        site_order = self.service.site_order
+        if site_order and self.view.sort == "added":
+            ordered = sorted(
+                ordered,
+                key=lambda job: (
+                    (0 if job.status in ("running", "queued", "paused") else 1)
+                    if self.view.active_first
+                    else 0,
+                    site_rank(joblist.site_of(job), site_order),
+                ),
+            )
+        order = [job.id for job in ordered]
         if [self._id(row) for row in range(self.table.rowCount())] != order:
             rank = {job_id: place for place, job_id in enumerate(order)}
             for row in range(self.table.rowCount()):
@@ -675,17 +1248,19 @@ class MainWindow(QMainWindow):
     def _summarize(self, jobs: list[Job]) -> None:
         running = [job.id for job in jobs if job.status == "running"]
         speed = sum(e.speed for i in running if (e := self.events.get(i)) and e.status == "running")
+        speed_text = f"{human(speed)}/s" if speed > 0 else "0 B/s"
         text = f"{len(running)} active"
         if speed > 0:
             text += f", {human(speed)}/s"
         if self.held:
             text = "Waiting: metered connection"
         self.summary.setText(text)
-        self.kpi.setText(f"{human(speed)}/s" if speed > 0 else "0 B/s")
+        self.kpi.setText(speed_text)
         queued = sum(job.status == "queued" for job in jobs)
         self.kpi_meta.setText(
             f"{len(running)} active, {queued} queued" if running or queued else "Idle"
         )
+        self.hud_overlay.update_stats(speed_text, len(running), queued)
         if time.monotonic() - self._last_sample >= 0.9:  # one sample a second
             self._last_sample = time.monotonic()
             self.graph.push(speed if running else 0)
@@ -779,16 +1354,13 @@ class MainWindow(QMainWindow):
             bar.setFormat("%p%")
         cell.label.setText(bar.text())
 
-    # --- theme, speed profiles, pages
+    # --- theme (dark mode only), speed profiles, pages
 
     def _apply_theme(self) -> None:
-        mode = self.service.manager.settings.theme
-        palette = theme.resolve(mode)
-        key = f"{mode}/{palette.name}"
-        if key == self._applied_theme:
+        if self._applied_theme == "dark":
             return
-        self._applied_theme = key
-        apply_palette(QApplication.instance(), palette)
+        self._applied_theme = "dark"
+        apply_palette(QApplication.instance(), theme.DARK)
         self._drawn.clear()  # row colours follow the palette
         self.graph.update()
 
@@ -836,22 +1408,21 @@ class MainWindow(QMainWindow):
         if (item := self.sender()) is not None:
             self.set_profile(item.data())
 
-    PAGES = {"downloads": 0, "queue": 0, "scheduler": 1, "history": 2, "compress": 3, "settings": 4}
-
     def _navigated(self, button) -> None:
         self.show_page(button.property("page"))
 
     def show_page(self, key: str) -> None:
-        """Switch the sidebar page; Queue is the list filtered to unfinished downloads."""
-        self.nav_button[key].setChecked(True)
-        self.pages.setCurrentIndex(self.PAGES[key])
+        """Switch the sidebar page; Queue alias filters to unfinished downloads."""
+        nav_key = "downloads" if key == "queue" else key
+        self.nav_button[nav_key].setChecked(True)
+        index = self.PAGES[key]
+        self.pages.setCurrentIndex(index)
         if key in ("downloads", "queue"):
             self.chip["active" if key == "queue" else "all"].setChecked(True)
             self._filtered()
-        if key == "history":
-            self.history.reload()
-        if key == "compress":
-            self.compress_page.reload()
+        page = self.pages.widget(index)
+        if key not in ("downloads", "queue") and hasattr(page, "reload"):
+            page.reload()
 
     # --- palette, batch add, drops, clipboard
 
@@ -863,12 +1434,21 @@ class MainWindow(QMainWindow):
             ("Add links from clipboard", self.add_from_clipboard),
             ("Pause all", self._pause_all),
             ("Resume all", self._resume_all),
-            ("Open settings", partial(self.show_page, "settings")),
-            ("Open scheduler", partial(self.show_page, "scheduler")),
-            ("Open history", partial(self.show_page, "history")),
+            ("Retry Failed", self._retry_failed),
+            ("Toggle Inspector", self.toggle_inspector),
+            ("Toggle HUD Overlay", self.toggle_hud),
+            ("Open Overview", partial(self.show_page, "overview")),
+            ("Open Queue", partial(self.show_page, "downloads")),
+            ("Open Library", partial(self.show_page, "history")),
             ("Search history", self._search_history),
-            ("Open compress", partial(self.show_page, "compress")),
+            ("Open Playlists", partial(self.show_page, "playlists")),
+            ("Open Compress", partial(self.show_page, "compress")),
+            ("Open Sites & Logs", partial(self.show_page, "sites")),
+            ("Open Scheduler", partial(self.show_page, "scheduler")),
+            ("Open Settings", partial(self.show_page, "settings")),
         ]
+        for preset, label in SPEED_PRESET_LABELS:
+            found.append((f"Speed preset: {label}", partial(self.set_speed_preset, preset)))
         for profile in manager.settings.profiles:
             found.append(
                 (f"Switch speed profile: {profile.name}", partial(self.set_profile, profile.name))
@@ -1032,6 +1612,10 @@ class MainWindow(QMainWindow):
         self.resume_all_action.setEnabled("paused" in everything)
         self.clear_action.setEnabled("done" in everything)
         self.ytdlp_action.setEnabled(bool(self.ytdlp_ids.intersection(selected)))
+        self.retry_failed_btn.setEnabled("failed" in everything)
+        self.toggle_selected_btn.setEnabled(bool(self._selected(PAUSABLE | RESUMABLE)))
+        if self.inspector.isVisible():
+            self._update_inspector()
 
     def _add(self) -> None:
         self._open(AddDialog)
@@ -1264,9 +1848,7 @@ class MainWindow(QMainWindow):
         self._start(*self._unconfirmed)
 
     def _start(self, operation, ids: list[int]) -> None:
-        task = asyncio.ensure_future(self._apply(operation, ids))
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        self._start_coro(self._apply(operation, ids))
 
     async def _apply(self, operation, ids: list[int]) -> None:
         for job_id in ids:

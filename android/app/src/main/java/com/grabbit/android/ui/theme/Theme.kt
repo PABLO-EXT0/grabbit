@@ -1,10 +1,8 @@
 package com.grabbit.android.ui.theme
 
 import android.app.Activity
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
@@ -15,7 +13,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import com.grabbit.android.data.prefs.ThemeMode
 
-/** Palette values from design/tokens.json (direction C, black/gold Pro Dashboard). */
+/** Palette values for Direction A — Smoked Obsidian Gold (dark mode only). */
 data class GrabbitPalette(
     val bg: Color,
     val surface: Color,
@@ -24,7 +22,7 @@ data class GrabbitPalette(
     val text: Color,
     val textMuted: Color,
     val accent: Color,
-    val accentHover: Color,
+    val accentHover: Color = Color(0xFFFFD56B),
     val accentSoft: Color,
     val onAccent: Color,
     val accentInk: Color,
@@ -34,32 +32,29 @@ data class GrabbitPalette(
     val glass: Color,
     val edge: Color,
     val glow: Color,
-    val dark: Boolean
+    val dark: Boolean,
+    val accent2: Color = Color(0xFF67D5E8),
+    val glassStrong: Color = Color(0xF018191D)
 )
 
 val DarkPalette = GrabbitPalette(
-    bg = Color(0xFF111214), surface = Color(0xFF1B1D21), elevated = Color(0xFF25282E),
-    border = Color(0xFF2F333A), text = Color(0xFFF0F2F5), textMuted = Color(0xFF9AA3AE),
-    accent = Color(0xFFFFC847), accentHover = Color(0xFFFFD36B), accentSoft = Color(0xFF3A2F14),
-    onAccent = Color(0xFF111214), accentInk = Color(0xFFFFC847),
-    success = Color(0xFF86B885), danger = Color(0xFFE87A6E), warning = Color(0xFF8FA8C4),
-    glass = Color(0xB81B1D21), edge = Color(0x1AFFFFFF), glow = Color(0x2EFFC847),
-    dark = true
+    bg = Color(0xFF0F1013), surface = Color(0xFF18191D), elevated = Color(0xFF22242A),
+    border = Color(0xFF2C2F36), text = Color(0xFFF5F2EB), textMuted = Color(0xFFB6B2AA),
+    accent = Color(0xFFFFC847), accentHover = Color(0xFFFFD56B), accentSoft = Color(0xFF3A2F14),
+    onAccent = Color(0xFF17130A), accentInk = Color(0xFFFFC847),
+    success = Color(0xFF69D39A), danger = Color(0xFFFF8585), warning = Color(0xFFFFD166),
+    glass = Color(0xC21F2024), edge = Color(0x29FFFFFF), glow = Color(0x33FFC847),
+    dark = true,
+    accent2 = Color(0xFF67D5E8),
+    glassStrong = Color(0xF018191D)
 )
 
-val LightPalette = GrabbitPalette(
-    bg = Color(0xFFFAF8F3), surface = Color(0xFFFFFFFF), elevated = Color(0xFFF0EDE4),
-    border = Color(0xFFD6D1C4), text = Color(0xFF1A1B1E), textMuted = Color(0xFF586069),
-    accent = Color(0xFFFFC847), accentHover = Color(0xFFFFD36B), accentSoft = Color(0xFFFFF0C6),
-    onAccent = Color(0xFF1A1405), accentInk = Color(0xFF8A5F00),
-    success = Color(0xFF2F6B3A), danger = Color(0xFFB03A2E), warning = Color(0xFF2F5578),
-    glass = Color(0xC8FFFFFF), edge = Color(0x1A1A1B1E), glow = Color(0x38FFC847),
-    dark = false
-)
+/** Alias retained for backward compatibility; GrabBit is dark mode only. */
+val LightPalette = DarkPalette
 
 val LocalGrabbitPalette = staticCompositionLocalOf { DarkPalette }
 
-/** Theme-aware color accessors; read inside composables, they follow the active scheme. */
+/** Theme-aware color accessors locked to Smoked Obsidian Gold (dark mode only). */
 object GrabbitColors {
     val Bg: Color @Composable @ReadOnlyComposable get() = LocalGrabbitPalette.current.bg
     val Surface: Color @Composable @ReadOnlyComposable get() = LocalGrabbitPalette.current.surface
@@ -73,69 +68,48 @@ object GrabbitColors {
     val AccentSoft: Color @Composable @ReadOnlyComposable get() = LocalGrabbitPalette.current.accentSoft
     val AccentText: Color @Composable @ReadOnlyComposable get() = LocalGrabbitPalette.current.onAccent
     val AccentInk: Color @Composable @ReadOnlyComposable get() = LocalGrabbitPalette.current.accentInk
+    val Accent2: Color @Composable @ReadOnlyComposable get() = LocalGrabbitPalette.current.accent2
     val Success: Color @Composable @ReadOnlyComposable get() = LocalGrabbitPalette.current.success
     val Danger: Color @Composable @ReadOnlyComposable get() = LocalGrabbitPalette.current.danger
     val Warning: Color @Composable @ReadOnlyComposable get() = LocalGrabbitPalette.current.warning
     /** Translucent fill of glass panels (cards, header). */
     val Glass: Color @Composable @ReadOnlyComposable get() = LocalGrabbitPalette.current.glass
+    /** Stronger translucent fill for elevated overlays and sheets. */
+    val GlassStrong: Color @Composable @ReadOnlyComposable get() = LocalGrabbitPalette.current.glassStrong
     /** Light rim of a glass panel. */
     val Edge: Color @Composable @ReadOnlyComposable get() = LocalGrabbitPalette.current.edge
     /** Soft gold light behind the window. */
     val Glow: Color @Composable @ReadOnlyComposable get() = LocalGrabbitPalette.current.glow
 }
 
-private fun schemeFor(p: GrabbitPalette) = if (p.dark) {
-    darkColorScheme(
-        primary = p.accent, onPrimary = p.onAccent,
-        primaryContainer = p.accentSoft, onPrimaryContainer = p.accentInk,
-        secondary = p.accent, onSecondary = p.onAccent,
-        secondaryContainer = p.accentSoft, onSecondaryContainer = p.accentInk,
-        tertiary = p.textMuted, onTertiary = p.onAccent,
-        tertiaryContainer = p.elevated, onTertiaryContainer = p.text,
-        background = p.bg, onBackground = p.text,
-        surface = p.surface, onSurface = p.text,
-        surfaceVariant = p.elevated, onSurfaceVariant = p.textMuted,
-        surfaceContainerLowest = p.bg, surfaceContainerLow = p.surface,
-        surfaceContainer = p.surface, surfaceContainerHigh = p.elevated,
-        surfaceContainerHighest = p.elevated,
-        outline = p.border, outlineVariant = p.border,
-        error = p.danger, onError = p.onAccent
-    )
-} else {
-    lightColorScheme(
-        primary = p.accentInk, onPrimary = p.surface,
-        primaryContainer = p.accentSoft, onPrimaryContainer = p.accentInk,
-        secondary = p.accentInk, onSecondary = p.surface,
-        secondaryContainer = p.accentSoft, onSecondaryContainer = p.accentInk,
-        tertiary = p.textMuted, onTertiary = p.surface,
-        tertiaryContainer = p.elevated, onTertiaryContainer = p.text,
-        background = p.bg, onBackground = p.text,
-        surface = p.surface, onSurface = p.text,
-        surfaceVariant = p.elevated, onSurfaceVariant = p.textMuted,
-        surfaceContainerLowest = p.bg, surfaceContainerLow = p.surface,
-        surfaceContainer = p.surface, surfaceContainerHigh = p.elevated,
-        surfaceContainerHighest = p.elevated,
-        outline = p.border, outlineVariant = p.border,
-        error = p.danger, onError = p.surface
-    )
-}
+private fun schemeFor(p: GrabbitPalette) = darkColorScheme(
+    primary = p.accent, onPrimary = p.onAccent,
+    primaryContainer = p.accentSoft, onPrimaryContainer = p.accentInk,
+    secondary = p.accent2, onSecondary = p.onAccent,
+    secondaryContainer = p.accentSoft, onSecondaryContainer = p.accentInk,
+    tertiary = p.textMuted, onTertiary = p.onAccent,
+    tertiaryContainer = p.elevated, onTertiaryContainer = p.text,
+    background = p.bg, onBackground = p.text,
+    surface = p.surface, onSurface = p.text,
+    surfaceVariant = p.elevated, onSurfaceVariant = p.textMuted,
+    surfaceContainerLowest = p.bg, surfaceContainerLow = p.surface,
+    surfaceContainer = p.surface, surfaceContainerHigh = p.elevated,
+    surfaceContainerHighest = p.elevated,
+    outline = p.border, outlineVariant = p.border,
+    error = p.danger, onError = p.onAccent
+)
 
 @Composable
 fun GrabbitTheme(mode: ThemeMode = ThemeMode.AUTO, content: @Composable () -> Unit) {
-    val dark = when (mode) {
-        ThemeMode.AUTO -> isSystemInDarkTheme()
-        ThemeMode.DARK -> true
-        ThemeMode.LIGHT -> false
-    }
-    val palette = if (dark) DarkPalette else LightPalette
+    // Dark mode only (Smoked Obsidian Gold) regardless of requested ThemeMode.
+    val palette = DarkPalette
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
-            // Dark icons on the light bars, light icons on the dark ones.
             val window = (view.context as? Activity)?.window ?: return@SideEffect
             val controller = WindowCompat.getInsetsController(window, view)
-            controller.isAppearanceLightStatusBars = !dark
-            controller.isAppearanceLightNavigationBars = !dark
+            controller.isAppearanceLightStatusBars = false
+            controller.isAppearanceLightNavigationBars = false
         }
     }
     CompositionLocalProvider(LocalGrabbitPalette provides palette) {

@@ -1,23 +1,32 @@
-"""The sidebar pages besides the download list: Scheduler, History and Settings."""
+"""Sidebar pages: Overview, Playlists, Sites & Logs, Scheduler, History, Compress, Settings."""
 
 import asyncio
+import html
 import os
+import shutil
+from collections import defaultdict
 from dataclasses import replace
 from functools import partial
+from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFormLayout,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
+    QProgressBar,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
@@ -35,6 +44,7 @@ from grabbit.core.schedule import ON_FINISH, ScheduleRule
 from . import joblist, theme
 from .dialogs import COMPRESS_LABELS, GeneralForm
 from .service import AppService
+from .widgets import FlowLayout, SpeedGraph, _format_rate
 
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 FINISH_LABELS = {
@@ -45,6 +55,7 @@ FINISH_LABELS = {
 }
 MIB = 1024 * 1024
 PAGE = 50
+MAX_LOG_LINES = 250
 
 
 def _table(headings: tuple[str, ...]) -> QTableWidget:
@@ -53,15 +64,29 @@ def _table(headings: tuple[str, ...]) -> QTableWidget:
     table.verticalHeader().hide()
     table.verticalHeader().setDefaultSectionSize(theme.ROW_HEIGHT + 4)
     table.setShowGrid(False)
+    table.setAlternatingRowColors(True)
     table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
     table.horizontalHeader().setStretchLastSection(True)
     return table
+
+
+def _glass_card(
+    padding: tuple[int, int, int, int] = (14, 12, 14, 12),
+) -> tuple[QFrame, QVBoxLayout]:
+    card = QFrame()
+    card.setObjectName("glassCard")
+    card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+    layout = QVBoxLayout(card)
+    layout.setContentsMargins(*padding)
+    layout.setSpacing(8)
+    return card, layout
 
 
 def _page(title: str, subtitle: str = "") -> tuple[QWidget, QVBoxLayout]:
     page = QWidget()
     layout = QVBoxLayout(page)
     layout.setContentsMargins(24, 16, 24, 16)
+    layout.setSpacing(12)
     heading = QLabel(title)
     heading.setObjectName("title")
     layout.addWidget(heading)
@@ -71,6 +96,542 @@ def _page(title: str, subtitle: str = "") -> tuple[QWidget, QVBoxLayout]:
         sub.setWordWrap(True)
         layout.addWidget(sub)
     return page, layout
+
+
+def _kpi_card(label: str, initial: str = "—", hint: str = "") -> tuple[QFrame, QLabel, QLabel]:
+    card, layout = _glass_card((14, 12, 14, 12))
+    layout.setSpacing(2)
+    caption = QLabel(label.upper())
+    caption.setObjectName("micro")
+    value = QLabel(initial)
+    value.setObjectName("kpi")
+    meta = QLabel(hint)
+    meta.setObjectName("meta")
+    meta.setWordWrap(True)
+    layout.addWidget(caption)
+    layout.addWidget(value)
+    layout.addWidget(meta)
+    return card, value, meta
+
+
+def _free_disk_text(folder: Path) -> tuple[str, str]:
+    target = Path(folder).expanduser()
+    while not target.exists() and target != target.parent:
+        target = target.parent
+    try:
+        usage = shutil.disk_usage(target)
+    except OSError:
+        return "—", "Unavailable"
+    free = human(usage.free)
+    pct_free = int(round((usage.free / usage.total) * 100)) if usage.total else 0
+    return free, f"{pct_free}% free of {human(usage.total)}"
+
+
+def _cookies_path(service: AppService) -> str:
+    manager = getattr(service, "manager", None)
+    if manager is None:
+        return ""
+    value = getattr(manager, "cookies_file", "")
+    if isinstance(value, str) and value:
+        return value
+    core = getattr(manager, "settings", None)
+    alt = getattr(core, "cookie_file", "") if core is not None else ""
+    return alt if isinstance(alt, str) else ""
+
+
+def _flow_widget(widgets: list[QWidget], spacing: int = 8) -> QWidget:
+    container = QWidget()
+    container.setStyleSheet("background: transparent;")
+    flow = FlowLayout(container, margin=0, spacing=spacing)
+    for widget in widgets:
+        flow.addWidget(widget)
+    return container
+
+
+def _clear_layout(layout) -> None:
+    while layout.count():
+        item = layout.takeAt(0)
+        widget = item.widget()
+        if widget is not None:
+            widget.hide()
+            widget.setParent(None)
+            widget.deleteLater()
+
+
+def _log_color(text: str) -> str:
+    lower = text.casefold()
+    p = theme.current()
+    if any(word in lower for word in ("error", "fail", "exception", "timeout")):
+        return p.danger
+    if any(word in lower for word in ("warn", "cooldown", "429", "503", "retry", "backoff")):
+        return p.warning
+    if any(word in lower for word in ("done", "complete", "saved", "ready", "ok")):
+        return p.success
+    if any(word in lower for word in ("start", "queued", "resume", "add")):
+        return p.accent2
+    return p.muted
+
+
+class OverviewPage(QWidget):
+    """Smoked Obsidian Gold dashboard: KPIs, live speed curve, recent completions, quick add."""
+
+    add_requested = Signal(str)
+
+    def __init__(self, service: AppService, parent=None):
+        super().__init__(parent)
+        self.service = service
+        page, layout = _page(
+            "Overview",
+            "Live throughput, queue health, storage headroom, and quick URL capture.",
+        )
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(page)
+
+        kpi_grid = QGridLayout()
+        kpi_grid.setSpacing(12)
+        speed_card, self.kpi_speed, self.kpi_speed_meta = _kpi_card("Live speed", "0 B/s", "Idle")
+        active_card, self.kpi_active, self.kpi_active_meta = _kpi_card(
+            "Active / Queued", "0 / 0", "0 paused · 0 failed"
+        )
+        disk_card, self.kpi_disk, self.kpi_disk_meta = _kpi_card("Free disk", "—", "")
+        health_card, self.kpi_health, self.kpi_health_meta = _kpi_card(
+            "Rate-limit health", "Nominal", "No hosts cooling down"
+        )
+        for idx, card in enumerate((speed_card, active_card, disk_card, health_card)):
+            kpi_grid.addWidget(card, idx // 2, idx % 2)
+        layout.addLayout(kpi_grid)
+
+        graph_card, graph_layout = _glass_card((14, 12, 14, 12))
+        graph_header = QHBoxLayout()
+        graph_title = QLabel("LIVE TRANSFER CURVE")
+        graph_title.setObjectName("micro")
+        self.graph_pill = QLabel("Last 60s")
+        self.graph_pill.setObjectName("pill")
+        graph_header.addWidget(graph_title)
+        graph_header.addStretch(1)
+        graph_header.addWidget(self.graph_pill)
+        graph_layout.addLayout(graph_header)
+        self.graph = SpeedGraph()
+        self.graph.setMinimumHeight(110)
+        graph_layout.addWidget(self.graph)
+        layout.addWidget(graph_card)
+
+        bottom = QHBoxLayout()
+        bottom.setSpacing(12)
+
+        recent_card, recent_layout = _glass_card((14, 12, 14, 12))
+        recent_title = QLabel("RECENT COMPLETIONS")
+        recent_title.setObjectName("micro")
+        recent_layout.addWidget(recent_title)
+        self.recent_layout = QVBoxLayout()
+        self.recent_layout.setSpacing(6)
+        recent_layout.addLayout(self.recent_layout)
+        recent_layout.addStretch(1)
+        bottom.addWidget(recent_card, 3)
+
+        add_card, add_layout = _glass_card((14, 12, 14, 12))
+        add_title = QLabel("QUICK ADD")
+        add_title.setObjectName("micro")
+        add_layout.addWidget(add_title)
+        self.quick_url = QLineEdit()
+        self.quick_url.setPlaceholderText("Paste a URL or playlist link…")
+        self.quick_url.setClearButtonEnabled(True)
+        self.quick_url.setAccessibleName("Quick add URL")
+        self.quick_add_btn = QPushButton("Add")
+        self.quick_add_btn.setObjectName("accentBtn")
+        self.quick_add_btn.setAutoDefault(False)
+        add_row = QHBoxLayout()
+        add_row.setSpacing(8)
+        add_row.addWidget(self.quick_url, 1)
+        add_row.addWidget(self.quick_add_btn)
+        add_layout.addLayout(add_row)
+        drop_hint = QLabel("Tip: drop a .txt file of links onto the window to batch-queue.")
+        drop_hint.setObjectName("meta")
+        drop_hint.setWordWrap(True)
+        add_layout.addWidget(drop_hint)
+        add_layout.addStretch(1)
+        bottom.addWidget(add_card, 2)
+
+        layout.addLayout(bottom, 1)
+
+        self.quick_add_btn.clicked.connect(self._submit_quick_add)
+        self.quick_url.returnPressed.connect(self._submit_quick_add)
+        self.refresh()
+
+    def _submit_quick_add(self) -> None:
+        url = self.quick_url.text().strip()
+        if not url:
+            return
+        self.add_requested.emit(url)
+        self.quick_url.clear()
+
+    def update_speed(self, bps: float) -> None:
+        rate = max(0.0, float(bps))
+        self.graph.push(rate)
+        self.kpi_speed.setText(_format_rate(rate))
+        peak = max(self.graph.samples) if self.graph.samples else 0.0
+        self.kpi_speed_meta.setText(
+            f"Peak {_format_rate(peak)}" if rate > 0 or peak > 0 else "Idle"
+        )
+
+    def refresh(self, jobs=None, speed_bps: float = 0.0) -> None:
+        if jobs is None:
+            try:
+                jobs = self.service.jobs()
+            except Exception:
+                jobs = []
+        jobs = list(jobs or [])
+
+        self.update_speed(speed_bps)
+
+        active = sum(1 for j in jobs if j.status == "running")
+        queued = sum(1 for j in jobs if j.status == "queued")
+        paused = sum(1 for j in jobs if j.status == "paused")
+        failed = sum(1 for j in jobs if j.status == "failed")
+        self.kpi_active.setText(f"{active} / {queued}")
+        self.kpi_active_meta.setText(f"{paused} paused · {failed} failed")
+
+        try:
+            free_text, disk_meta = _free_disk_text(self.service.settings.folder)
+        except Exception:
+            free_text, disk_meta = "—", "Unavailable"
+        self.kpi_disk.setText(free_text)
+        self.kpi_disk_meta.setText(disk_meta)
+
+        try:
+            snapshot = self.service.host_pacing_snapshot()
+        except Exception:
+            snapshot = []
+        cooling = [row for row in snapshot if float(row.get("cooldown_left", 0.0) or 0.0) > 0]
+        if cooling:
+            longest = max(float(row.get("cooldown_left", 0.0) or 0.0) for row in cooling)
+            self.kpi_health.setText("Pacing")
+            self.kpi_health.setStyleSheet(f"color: {theme.WARNING};")
+            self.kpi_health_meta.setText(f"{len(cooling)} host(s) · max {longest:.0f}s")
+        else:
+            self.kpi_health.setText("Nominal")
+            self.kpi_health.setStyleSheet(f"color: {theme.SUCCESS};")
+            self.kpi_health_meta.setText("No hosts cooling down")
+
+        _clear_layout(self.recent_layout)
+        done_jobs = [j for j in jobs if j.status == "done"]
+        done_jobs.sort(
+            key=lambda j: (getattr(j, "created_at", ""), getattr(j, "id", 0)),
+            reverse=True,
+        )
+        if not done_jobs:
+            empty = QLabel("No completed downloads yet.")
+            empty.setObjectName("meta")
+            self.recent_layout.addWidget(empty)
+            return
+        for job in done_jobs[:5]:
+            row = QWidget()
+            row.setStyleSheet("background: transparent;")
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 2, 0, 2)
+            row_layout.setSpacing(8)
+            name_lbl = QLabel(printable(joblist.name(job)))
+            name_lbl.setWordWrap(False)
+            site_lbl = QLabel(printable(joblist.site_of(job) or "direct"))
+            site_lbl.setObjectName("pill")
+            size_lbl = QLabel(printable(size_text(job)))
+            size_lbl.setObjectName("meta")
+            row_layout.addWidget(name_lbl, 1)
+            row_layout.addWidget(site_lbl)
+            row_layout.addWidget(size_lbl)
+            self.recent_layout.addWidget(row)
+
+
+class PlaylistsPage(QWidget):
+    """Grouped view of active and recent playlist or batch download folders."""
+
+    retry_failed_requested = Signal()
+
+    def __init__(self, service: AppService, parent=None):
+        super().__init__(parent)
+        self.service = service
+        page, layout = _page(
+            "Playlists",
+            "Active and recent batch downloads grouped by destination folder.",
+        )
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(page)
+
+        self.summary_pill = QLabel("0 groups")
+        self.summary_pill.setObjectName("pill")
+        self.retry_all = QPushButton("Retry failed")
+        self.retry_all.setObjectName("accentBtn")
+        self.retry_all.setAutoDefault(False)
+        self.retry_all.clicked.connect(self.retry_failed_requested)
+        header_row = _flow_widget([self.summary_pill, self.retry_all])
+        layout.addWidget(header_row)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.container = QWidget()
+        self.container.setStyleSheet("background: transparent;")
+        self.groups_layout = QVBoxLayout(self.container)
+        self.groups_layout.setContentsMargins(0, 0, 0, 0)
+        self.groups_layout.setSpacing(10)
+        self.scroll.setWidget(self.container)
+        layout.addWidget(self.scroll, 1)
+
+        self.refresh()
+
+    def _group_jobs(self, jobs: list) -> list[tuple[str, list]]:
+        try:
+            root = Path(self.service.settings.folder).expanduser().resolve()
+        except Exception:
+            root = None
+
+        buckets: dict[str, list] = defaultdict(list)
+        for job in jobs:
+            dest = str(getattr(job, "dest", "") or "")
+            folder = os.path.dirname(dest) if dest else ""
+            if not folder:
+                continue
+            key = folder
+            buckets[key].append(job)
+
+        groups: list[tuple[str, list]] = []
+        for folder, items in buckets.items():
+            is_subfolder = False
+            if root is not None:
+                try:
+                    resolved = Path(folder).expanduser().resolve()
+                    is_subfolder = resolved != root and root in resolved.parents
+                except OSError:
+                    is_subfolder = False
+            if is_subfolder or len(items) > 1:
+                label = os.path.basename(folder.rstrip(os.sep)) or folder
+                groups.append((label, items))
+        groups.sort(
+            key=lambda pair: (
+                -sum(1 for j in pair[1] if j.status in ("running", "queued")),
+                pair[0].casefold(),
+            )
+        )
+        return groups
+
+    def refresh(self, jobs=None) -> None:
+        if jobs is None:
+            try:
+                jobs = self.service.jobs()
+            except Exception:
+                jobs = []
+        groups = self._group_jobs(list(jobs or []))
+        _clear_layout(self.groups_layout)
+
+        total_failed = sum(1 for j in (jobs or []) if j.status == "failed")
+        self.summary_pill.setText(f"{len(groups)} group(s)")
+        self.retry_all.setEnabled(total_failed > 0)
+
+        if not groups:
+            card, card_layout = _glass_card((20, 18, 20, 18))
+            title = QLabel("No playlist or batch groups yet")
+            title.setObjectName("title")
+            note = QLabel(
+                "Add a playlist URL or a .txt batch file to see grouped progress, "
+                "counts, and one-click retries here."
+            )
+            note.setObjectName("meta")
+            note.setWordWrap(True)
+            card_layout.addWidget(title)
+            card_layout.addWidget(note)
+            self.groups_layout.addWidget(card)
+            self.groups_layout.addStretch(1)
+            return
+
+        for label, items in groups:
+            active = sum(1 for j in items if j.status == "running")
+            queued = sum(1 for j in items if j.status == "queued")
+            done = sum(1 for j in items if j.status == "done")
+            failed = sum(1 for j in items if j.status == "failed")
+            total = max(1, len(items))
+            pct = int(round((done / total) * 100))
+
+            card, card_layout = _glass_card((14, 12, 14, 12))
+            top = QHBoxLayout()
+            name = QLabel(printable(label))
+            name.setStyleSheet("font-weight: 600;")
+            pill = QLabel(f"{pct}% · {done}/{len(items)}")
+            pill.setObjectName("pill")
+            retry_btn = QPushButton("Retry failed")
+            retry_btn.setObjectName("dangerBtn" if failed else "ghostBtn")
+            retry_btn.setEnabled(failed > 0)
+            retry_btn.setAutoDefault(False)
+            retry_btn.clicked.connect(self.retry_failed_requested)
+            top.addWidget(name, 1)
+            top.addWidget(pill)
+            top.addWidget(retry_btn)
+            card_layout.addLayout(top)
+
+            bar = QProgressBar()
+            bar.setRange(0, 100)
+            bar.setValue(pct)
+            card_layout.addWidget(bar)
+
+            counts = QLabel(
+                f"Active: {active}  ·  Queued: {queued}  ·  Done: {done}  ·  Failed: {failed}"
+            )
+            counts.setObjectName("meta")
+            card_layout.addWidget(counts)
+            self.groups_layout.addWidget(card)
+
+        self.groups_layout.addStretch(1)
+
+
+class SitesLogsPage(QWidget):
+    """Per-host pacing/backoff table, cookies.txt status card, and compact live event log."""
+
+    def __init__(self, service: AppService, parent=None):
+        super().__init__(parent)
+        self.service = service
+        self._log_lines: list[str] = []
+        page, layout = _page(
+            "Sites & Logs",
+            "Per-host pacing and cooldowns, imported cookie status, and live activity log.",
+        )
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(page)
+
+        pacing_card, pacing_layout = _glass_card((14, 12, 14, 12))
+        pacing_header = QHBoxLayout()
+        pacing_title = QLabel("HOST PACING & BACKOFF")
+        pacing_title.setObjectName("micro")
+        self.refresh_btn = QPushButton("Refresh")
+        self.refresh_btn.setObjectName("ghostBtn")
+        self.refresh_btn.setAutoDefault(False)
+        self.refresh_btn.clicked.connect(self.refresh)
+        pacing_header.addWidget(pacing_title)
+        pacing_header.addStretch(1)
+        pacing_header.addWidget(self.refresh_btn)
+        pacing_layout.addLayout(pacing_header)
+
+        self.table = _table(
+            ("Host", "Priority", "Active", "Queued", "Paused", "Failed", "Cooldown")
+        )
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setColumnWidth(0, 220)
+        pacing_layout.addWidget(self.table, 1)
+        layout.addWidget(pacing_card, 3)
+
+        cookie_card, cookie_layout = _glass_card((14, 12, 14, 12))
+        cookie_header = QHBoxLayout()
+        cookie_title = QLabel("COOKIES.TXT STATUS")
+        cookie_title.setObjectName("micro")
+        self.cookie_pill = QLabel("Not configured")
+        self.cookie_pill.setObjectName("pill")
+        cookie_header.addWidget(cookie_title)
+        cookie_header.addStretch(1)
+        cookie_header.addWidget(self.cookie_pill)
+        cookie_layout.addLayout(cookie_header)
+        self.cookie_detail = QLabel(
+            "No cookies.txt file imported. Cookie contents are never shown."
+        )
+        self.cookie_detail.setObjectName("meta")
+        self.cookie_detail.setWordWrap(True)
+        cookie_layout.addWidget(self.cookie_detail)
+        layout.addWidget(cookie_card)
+
+        log_card, log_layout = _glass_card((14, 12, 14, 12))
+        log_header = QHBoxLayout()
+        log_title = QLabel("LIVE EVENTS")
+        log_title.setObjectName("micro")
+        self.clear_log_btn = QPushButton("Clear")
+        self.clear_log_btn.setObjectName("ghostBtn")
+        self.clear_log_btn.setAutoDefault(False)
+        self.clear_log_btn.clicked.connect(self._clear_log)
+        log_header.addWidget(log_title)
+        log_header.addStretch(1)
+        log_header.addWidget(self.clear_log_btn)
+        log_layout.addLayout(log_header)
+        self.log_view = QPlainTextEdit()
+        self.log_view.setReadOnly(True)
+        self.log_view.setMaximumBlockCount(MAX_LOG_LINES)
+        self.log_view.setMinimumHeight(120)
+        self.log_view.setPlaceholderText("Live download and pacing events appear here…")
+        log_layout.addWidget(self.log_view, 1)
+        layout.addWidget(log_card, 2)
+
+        self.refresh()
+
+    def _clear_log(self) -> None:
+        self._log_lines.clear()
+        self.log_view.clear()
+
+    def append_log(self, text: str) -> None:
+        clean = printable(text)
+        if not clean:
+            return
+        self._log_lines.append(clean)
+        if len(self._log_lines) > MAX_LOG_LINES:
+            self._log_lines = self._log_lines[-MAX_LOG_LINES:]
+        color = _log_color(clean)
+        escaped = html.escape(clean)
+        self.log_view.appendHtml(f'<span style="color:{color};">{escaped}</span>')
+
+    def refresh(self) -> None:
+        try:
+            rows = self.service.host_pacing_snapshot()
+        except Exception:
+            rows = []
+        self.table.setRowCount(len(rows))
+        for row_idx, entry in enumerate(rows):
+            priority = entry.get("priority")
+            cooldown = float(entry.get("cooldown_left", 0.0) or 0.0)
+            cells = (
+                str(entry.get("host", "")),
+                str(priority + 1) if isinstance(priority, int) else "—",
+                str(entry.get("active", 0)),
+                str(entry.get("queued", 0)),
+                str(entry.get("paused", 0)),
+                str(entry.get("failed", 0)),
+                f"{cooldown:.1f}s" if cooldown > 0 else "Ready",
+            )
+            for col_idx, text in enumerate(cells):
+                item = QTableWidgetItem(printable(text))
+                if col_idx == 6:
+                    item.setForeground(QColor(theme.WARNING if cooldown > 0 else theme.SUCCESS))
+                self.table.setItem(row_idx, col_idx, item)
+
+        cookie_path = _cookies_path(self.service)
+        if cookie_path:
+            exists = os.path.isfile(cookie_path)
+            name = os.path.basename(cookie_path)
+            if exists:
+                self.cookie_pill.setText("Loaded")
+                self.cookie_pill.setStyleSheet(
+                    f"color: {theme.SUCCESS}; border-color: {theme.SUCCESS};"
+                )
+                self.cookie_detail.setText(
+                    f"Active file: {printable(name)} (contents hidden for privacy)."
+                )
+            else:
+                self.cookie_pill.setText("Missing")
+                self.cookie_pill.setStyleSheet(
+                    f"color: {theme.DANGER}; border-color: {theme.DANGER};"
+                )
+                self.cookie_detail.setText(f"Configured file not found: {printable(name)}.")
+        else:
+            browser = getattr(getattr(self.service, "manager", None), "cookies_from_browser", "")
+            if browser:
+                self.cookie_pill.setText("Browser")
+                self.cookie_pill.setStyleSheet("")
+                self.cookie_detail.setText(
+                    f"Reading sign-in cookies from {printable(str(browser).capitalize())}; "
+                    "no cookies.txt imported."
+                )
+            else:
+                self.cookie_pill.setText("Off")
+                self.cookie_pill.setStyleSheet("")
+                self.cookie_detail.setText(
+                    "No cookies.txt file imported. Configure one in Settings for signed-in sites."
+                )
 
 
 class _Editor(QWidget):
@@ -83,6 +644,7 @@ class _Editor(QWidget):
         self.add_button = QPushButton("Add")
         self.remove_button = QPushButton("Remove")
         self.save_button = QPushButton("Save")
+        self.save_button.setObjectName("accentBtn")
         self.save_button.setDefault(True)
         for button in (self.add_button, self.remove_button, self.save_button):
             button.setAutoDefault(False)
@@ -90,16 +652,14 @@ class _Editor(QWidget):
         self.message.setObjectName("meta")
         self.message.setTextFormat(Qt.TextFormat.PlainText)
         self.message.setWordWrap(True)
-        row = QHBoxLayout()
-        row.addWidget(self.add_button)
-        row.addWidget(self.remove_button)
-        row.addStretch()
-        row.addWidget(self.save_button)
+        row = _flow_widget([self.add_button, self.remove_button, self.save_button])
+        card, card_layout = _glass_card((12, 10, 12, 10))
+        card_layout.addWidget(self.table, 1)
+        card_layout.addWidget(self.message)
+        card_layout.addWidget(row)
         self.layout_ = QVBoxLayout(self)
         self.layout_.setContentsMargins(0, 0, 0, 0)
-        self.layout_.addWidget(self.table)
-        self.layout_.addWidget(self.message)
-        self.layout_.addLayout(row)
+        self.layout_.addWidget(card, 1)
         self.add_button.clicked.connect(self.add_row)
         self.remove_button.clicked.connect(self.remove_rows)
         self.save_button.clicked.connect(self.save)
@@ -144,13 +704,15 @@ class SchedulerPage(QWidget):
         outer.addWidget(page)
         self.editor = _ScheduleEditor(service)
         layout.addWidget(self.editor, 1)
+        finish_card, finish_layout = _glass_card((14, 10, 14, 10))
         self.finish = QComboBox()
         self.finish.setAccessibleName("When the queue finishes")
         for action in ON_FINISH:
             self.finish.addItem(FINISH_LABELS[action], action)
         form = QFormLayout()
         form.addRow("When the queue &finishes", self.finish)
-        layout.addLayout(form)
+        finish_layout.addLayout(form)
+        layout.addWidget(finish_card)
         self.editor.save_button.clicked.disconnect()
         self.editor.save_button.clicked.connect(self.save)
         self.table = self.editor.table
@@ -227,20 +789,21 @@ class _ScheduleEditor(_Editor):
 
 
 class HistoryPage(QWidget):
-    """Finished and failed downloads, searchable."""
+    """Finished and failed downloads, searchable (Library)."""
 
     def __init__(self, service: AppService, parent=None):
         super().__init__(parent)
         self.service = service
         self.offset = 0
         self.total = 0
-        page, layout = _page("History")
+        page, layout = _page("History", "Search completed and failed downloads in your library.")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(page)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search address, file or title")
         self.search.setClearButtonEnabled(True)
+        self.search.setMinimumWidth(220)
         self.search.setAccessibleName("Search history")
         self.category = QComboBox()
         self.category.setAccessibleName("Category")
@@ -252,15 +815,16 @@ class HistoryPage(QWidget):
         self.status.setAccessibleName("Result")
         for label, value in (("Done and failed", ""), ("Done", "done"), ("Failed", "failed")):
             self.status.addItem(label, value)
-        row = QHBoxLayout()
-        for widget in (self.search, self.category, self.status):
-            row.addWidget(widget)
-        layout.addLayout(row)
+        filter_card, filter_layout = _glass_card((12, 10, 12, 10))
+        filter_layout.addWidget(_flow_widget([self.search, self.category, self.status]))
+        layout.addWidget(filter_card)
+
+        table_card, table_layout = _glass_card((10, 10, 10, 10))
         self.table = _table(("Name", "Site", "Size", "Result", "Added"))
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setColumnWidth(0, 300)
         self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
-        layout.addWidget(self.table, 1)
+        table_layout.addWidget(self.table, 1)
         self.prev = QPushButton("Previous")
         self.next = QPushButton("Next")
         self.count = QLabel()
@@ -270,7 +834,9 @@ class HistoryPage(QWidget):
         pager.addStretch()
         pager.addWidget(self.prev)
         pager.addWidget(self.next)
-        layout.addLayout(pager)
+        table_layout.addLayout(pager)
+        layout.addWidget(table_card, 1)
+
         self.jobs: list = []
         self.search.textChanged.connect(self._filtered)
         self.category.currentIndexChanged.connect(self._filtered)
@@ -312,8 +878,6 @@ class HistoryPage(QWidget):
             for column, text in enumerate(cells):
                 item = QTableWidgetItem(printable(text))
                 if column == 3:
-                    from PySide6.QtGui import QColor
-
                     item.setForeground(QColor(theme.status_color(job.status)))
                 self.table.setItem(row, column, item)
         end = self.offset + len(page.items)
@@ -361,28 +925,40 @@ class CompressPage(QWidget):
             max(0, self.preset.findData(default if default != "off" else "balanced"))
         )
         self.start = QPushButton("Compress selected")
+        self.start.setObjectName("accentBtn")
         self.start.setDefault(True)
         self.stop = QPushButton("Stop")
+        self.stop.setObjectName("dangerBtn")
         for button in (self.select_all, self.select_none, self.start, self.stop):
             button.setAutoDefault(False)
-        row = QHBoxLayout()
-        row.addWidget(self.hide_done)
-        row.addWidget(self.select_all)
-        row.addWidget(self.select_none)
-        row.addStretch()
-        row.addWidget(self.preset)
-        row.addWidget(self.start)
-        row.addWidget(self.stop)
-        layout.addLayout(row)
+
+        action_card, action_layout = _glass_card((12, 10, 12, 10))
+        action_layout.addWidget(
+            _flow_widget(
+                [
+                    self.hide_done,
+                    self.select_all,
+                    self.select_none,
+                    self.preset,
+                    self.start,
+                    self.stop,
+                ]
+            )
+        )
+        layout.addWidget(action_card)
+
+        table_card, table_layout = _glass_card((10, 10, 10, 10))
         self.table = _table(("", "Name", "Size", "Status"))
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setColumnWidth(0, 32)
         self.table.setColumnWidth(1, 360)
         self.table.setColumnWidth(2, 100)
-        layout.addWidget(self.table, 1)
+        table_layout.addWidget(self.table, 1)
         note = QLabel("Runs at low priority so you can keep using your PC.")
         note.setObjectName("meta")
-        layout.addWidget(note)
+        table_layout.addWidget(note)
+        layout.addWidget(table_card, 1)
+
         self.hide_done.toggled.connect(self.reload)
         self.select_all.clicked.connect(partial(self._check_all, True))
         self.select_none.clicked.connect(partial(self._check_all, False))
@@ -588,25 +1164,43 @@ class SettingsPage(QWidget):
     def __init__(self, service: AppService, parent=None):
         super().__init__(parent)
         self.service = service
-        page, layout = _page("Settings")
+        page, layout = _page("Settings", "Smoked Obsidian Gold · Dark Mode Only.")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(page)
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs, 1)
         self.general = GeneralForm(service)
+        # Lock desktop appearance to Dark · Smoked Obsidian Gold (remove theme picker).
+        theme_label = QLabel("Dark · Smoked Obsidian Gold")
+        theme_label.setObjectName("pill")
+        self.theme_label = theme_label
+        theme_combo = getattr(self.general, "theme", None)
+        if theme_combo is not None:
+            theme_combo.hide()
+            if (label_widget := self.general.form.labelForField(theme_combo)) is not None:
+                label_widget.hide()
+            self.general.form.setRowVisible(theme_combo, False)
+        self.general.form.addRow("Appearance", self.theme_label)
+
         self.save_general = QPushButton("Save")
+        self.save_general.setObjectName("accentBtn")
         self.save_general.setDefault(True)
         self.save_general.clicked.connect(self.general.apply)
+        general_card, general_card_layout = _glass_card((16, 14, 16, 14))
+        general_card_layout.addWidget(self.general)
+        general_card_layout.addWidget(self.save_general, alignment=Qt.AlignmentFlag.AlignRight)
         general = QWidget()
         box = QVBoxLayout(general)
-        box.addWidget(self.general)
-        box.addWidget(self.save_general, alignment=Qt.AlignmentFlag.AlignRight)
+        box.setContentsMargins(0, 10, 0, 0)
+        box.addWidget(general_card)
         box.addStretch()
+
         self.profiles = _ProfileEditor(service)
         self.rules = _RuleEditor(service)
         rules_tab = QWidget()
         rules_box = QVBoxLayout(rules_tab)
+        rules_box.setContentsMargins(0, 10, 0, 0)
         hint = QLabel(
             "The first rule that matches a new download decides its folder, speed and connections."
         )

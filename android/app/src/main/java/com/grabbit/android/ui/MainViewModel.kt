@@ -28,11 +28,14 @@ import com.grabbit.android.data.prefs.GrabbitSettings
 import com.grabbit.android.engine.PlaylistExtractor
 import com.grabbit.android.engine.PlaylistResult
 import com.grabbit.android.service.BatchItem
+import com.grabbit.android.service.SiteQueueOps
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -128,6 +131,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, BrowserState())
 
     init {
+        viewModelScope.launch {
+            settingsRepo.settings.map { it.siteOrder }.distinctUntilChanged().collect { order ->
+                downloadManager.setSiteOrder(order)
+            }
+        }
         viewModelScope.launch {
             val start = browserRepo.state.first().startPage ?: return@launch
             if (_browserUrl.value == DEFAULT_BROWSER_URL) _browserUrl.value = start
@@ -593,7 +601,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun resumeJob(id: Long) = downloadManager.resume(id)
     fun pauseAll() = downloadManager.pauseAll()
     fun resumeAll() = downloadManager.resumeAll()
+    fun pauseSelected(ids: Set<Long>) = downloadManager.pauseJobs(ids)
+    fun resumeSelected(ids: Set<Long>) = downloadManager.resumeJobs(ids)
+    fun resumeOnlySite(site: String) = downloadManager.resumeOnlySite(site)
+    fun pauseExceptSite(site: String) = downloadManager.pauseExceptSite(site)
+    fun retryAllFailed() = downloadManager.retryAllFailed()
     fun cancelJob(id: Long) = downloadManager.cancel(id)
+
+    fun setSiteOrder(order: List<String>) = viewModelScope.launch {
+        settingsRepo.setSiteOrder(order)
+    }
+
+    fun moveSitePriority(host: String, delta: Int, knownHosts: List<String> = emptyList()) {
+        val targetHost = SiteQueueOps.normalizeSiteHost(host)
+        if (targetHost.isEmpty() || delta == 0) return
+        val current = (settings.value.siteOrder + knownHosts)
+            .map { SiteQueueOps.normalizeSiteHost(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .toMutableList()
+        val index = current.indexOf(targetHost)
+        if (index < 0) return
+        val destination = (index + delta).coerceIn(0, current.lastIndex)
+        if (destination == index) return
+        current.removeAt(index)
+        current.add(destination, targetHost)
+        setSiteOrder(current)
+    }
+
+    fun prioritizeSite(host: String, knownHosts: List<String> = emptyList()) {
+        val targetHost = SiteQueueOps.normalizeSiteHost(host)
+        if (targetHost.isEmpty()) return
+        val updated = (listOf(targetHost) + settings.value.siteOrder + knownHosts)
+            .map { SiteQueueOps.normalizeSiteHost(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        setSiteOrder(updated)
+    }
+
+    fun setSpeedPreset(preset: String) = viewModelScope.launch {
+        settingsRepo.setSpeedPreset(preset)
+    }
 
     fun updateSegments(v: Int) = viewModelScope.launch { settingsRepo.setSegments(v) }
     fun updateMaxConcurrent(v: Int) = viewModelScope.launch { settingsRepo.setMaxConcurrent(v) }

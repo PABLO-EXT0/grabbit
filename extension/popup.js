@@ -1,11 +1,15 @@
 import { checkForUpdate, newer, reloadNow, safeUrl } from "./update.js";
-import { DEFAULT_TAKEOVER_MB, normalizeMb, normalizeTheme, withHidden } from "./prefs.js";
+import { DEFAULT_TAKEOVER_MB, normalizeMb, withHidden } from "./prefs.js";
 import { fileName, formatSize, listed } from "./detect.js";
 
 const list = document.querySelector("#items");
 const status = document.querySelector("#status");
 const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 const key = `tab:${tab.id}`;
+const host = /^https?:/i.test(tab.url ?? "") ? new URL(tab.url).hostname : "";
+
+// Dark mode only (Smoked Obsidian Gold)
+document.documentElement?.setAttribute?.("data-theme", "dark");
 
 const panel = document.querySelector("#settings");
 const gear = document.querySelector("#settings-toggle");
@@ -14,17 +18,7 @@ gear.addEventListener("click", () => {
   gear.setAttribute("aria-expanded", String(!panel.hidden));
 });
 
-const settings = await chrome.storage.local.get(["takeOver", "takeOverError", "takeOverMb", "theme"]);
-const themeSelect = document.querySelector("#theme");
-const applyTheme = (value) => {
-  const theme = normalizeTheme(value);
-  // no attribute = follow prefers-color-scheme (see popup.css)
-  if (theme === "auto") document.documentElement?.removeAttribute?.("data-theme");
-  else document.documentElement?.setAttribute?.("data-theme", theme);
-  return theme;
-};
-themeSelect.value = applyTheme(settings.theme);
-themeSelect.addEventListener("change", () => chrome.storage.local.set({ theme: applyTheme(themeSelect.value) }));
+const settings = await chrome.storage.local.get(["takeOver", "takeOverError", "takeOverMb", "hiddenSites", "prioritizedSites"]);
 
 const mb = document.querySelector("#take-over-mb");
 mb.value = normalizeMb(settings.takeOverMb ?? DEFAULT_TAKEOVER_MB);
@@ -39,6 +33,71 @@ document.querySelector("#take-over-error").textContent = settings.takeOverError 
 toggle.addEventListener("change", () => {
   document.querySelector("#take-over-error").textContent = "";
   chrome.storage.local.set({ takeOver: toggle.checked, takeOverError: "" });
+});
+
+// Desktop queue mini-status bar (graceful if background has no queueStatus handler)
+const queueBar = document.querySelector("#queue-bar");
+const queueStatus = document.querySelector("#queue-status");
+const queueHost = document.querySelector("#queue-host");
+if (queueHost) queueHost.textContent = host;
+
+async function refreshQueueStatus() {
+  if (!queueBar || !queueStatus) return;
+  const setQueue = (state, text) => {
+    queueBar.setAttribute?.("data-state", state);
+    queueStatus.textContent = text;
+  };
+  if (typeof chrome.runtime?.sendMessage !== "function") {
+    setQueue("standby", "Desktop queue ready");
+    return;
+  }
+  try {
+    const reply = await chrome.runtime.sendMessage({ type: "queueStatus", host });
+    if (reply && typeof reply === "object" && reply.ok !== false && (reply.text || reply.active != null || reply.queued != null)) {
+      const text =
+        reply.text ??
+        `${reply.active ?? 0} active · ${reply.queued ?? 0} queued`;
+      const state = reply.state ?? (reply.offline ? "offline" : reply.paused ? "warning" : "online");
+      setQueue(state, text);
+    } else {
+      setQueue("standby", "Desktop queue ready");
+    }
+  } catch {
+    setQueue("standby", "Desktop queue ready");
+  }
+}
+
+// Prioritize this site toggle (stored safely in chrome.storage.local)
+const prioritizeSite = document.querySelector("#prioritize-site");
+let prioritizedSites = Array.isArray(settings.prioritizedSites) ? settings.prioritizedSites : [];
+function renderPrioritize() {
+  if (!prioritizeSite) return;
+  const active = Boolean(host) && prioritizedSites.includes(host);
+  prioritizeSite.disabled = !host;
+  prioritizeSite.setAttribute("aria-pressed", String(active));
+  prioritizeSite.textContent = active ? "Site prioritized" : "Prioritize this site";
+}
+renderPrioritize();
+prioritizeSite?.addEventListener("click", async () => {
+  if (!host) return;
+  const nextActive = !prioritizedSites.includes(host);
+  try {
+    const stored = await chrome.storage.local.get("prioritizedSites");
+    const current = Array.isArray(stored?.prioritizedSites) ? stored.prioritizedSites : prioritizedSites;
+    prioritizedSites = nextActive ? [...new Set([...current, host])] : current.filter((h) => h !== host);
+    await chrome.storage.local.set({ prioritizedSites });
+    renderPrioritize();
+    if (typeof chrome.runtime?.sendMessage === "function") {
+      try {
+        await chrome.runtime.sendMessage({ type: "prioritizeSite", host, prioritized: nextActive });
+      } catch {
+        // background may not implement prioritizeSite yet
+      }
+    }
+    toast("ok", nextActive ? `${host} prioritized.` : `${host} removed from priority.`, "check");
+  } catch (error) {
+    toast("error", `Could not update priority: ${error?.message ?? "storage unavailable"}`, "alert");
+  }
 });
 
 const playlist = document.querySelector("#playlist");
@@ -152,8 +211,33 @@ function groups(items) {
   return [...byVideo.values()];
 }
 
+let activeGetters = []; // selected item getter for each rendered card
+const sendAll = document.querySelector("#send-all");
+sendAll?.addEventListener("click", async () => {
+  const items = activeGetters.map((get) => get()).filter((item) => item?.url);
+  if (!items.length) return;
+  sendAll.disabled = true;
+  toast("", `Sending ${items.length} item${items.length === 1 ? "" : "s"}…`, "spinner");
+  let sent = 0;
+  let failed = 0;
+  for (const item of items) {
+    try {
+      const reply = await chrome.runtime.sendMessage({ type: "download", tabId: tab.id, url: item.url });
+      if (reply?.ok) sent++;
+      else failed++;
+    } catch {
+      failed++;
+    }
+  }
+  sendAll.disabled = false;
+  if (failed === 0) toast("ok", `Sent ${sent} item${sent === 1 ? "" : "s"} to Grabbit.`, "check");
+  else if (sent > 0) toast("error", `Sent ${sent} of ${items.length} (${failed} failed).`, "alert");
+  else toast("error", `Could not send detected items (${failed} failed).`, "alert");
+});
+
 function row(variants) {
   let item = variants[0];
+  activeGetters.push(() => item);
   const info = document.createElement("div");
   info.className = "info";
   const button = document.createElement("button");
@@ -240,9 +324,15 @@ function row(variants) {
 
 function render(items = []) {
   const shown = listed(items);
+  const grouped = groups(shown);
+  activeGetters = [];
   document.querySelector("#empty").hidden = shown.length > 0;
-  document.querySelector("#count").textContent = shown.length ? `${groups(shown).length} found` : "";
-  list.replaceChildren(...groups(shown).map(row));
+  document.querySelector("#count").textContent = shown.length ? `${grouped.length} found` : "";
+  if (sendAll) {
+    sendAll.hidden = grouped.length === 0;
+    sendAll.textContent = grouped.length > 1 ? `Send all detected (${grouped.length})` : "Send all detected";
+  }
+  list.replaceChildren(...grouped.map(row));
 }
 
 chrome.storage.session.onChanged.addListener((changes) => {
@@ -252,13 +342,13 @@ chrome.storage.session.onChanged.addListener((changes) => {
   if (change && shown(change.newValue) !== shown(change.oldValue)) render(change.newValue);
 });
 render((await chrome.storage.session.get(key))[key]);
+await refreshQueueStatus();
 
 const showButton = document.querySelector("#show-button");
-const host = /^https?:/i.test(tab.url ?? "") ? new URL(tab.url).hostname : "";
-const { hiddenSites = [] } = await chrome.storage.local.get("hiddenSites");
+const hiddenSites = settings.hiddenSites ?? [];
 showButton.hidden = !hiddenSites.includes(host);
 showButton.addEventListener("click", async () => {
-  const { hiddenSites } = await chrome.storage.local.get("hiddenSites");
+  const { hiddenSites = [] } = await chrome.storage.local.get("hiddenSites");
   await chrome.storage.local.set({ hiddenSites: withHidden(hiddenSites, host, false) });
   showButton.hidden = true;
 });

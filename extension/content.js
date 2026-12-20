@@ -3,29 +3,30 @@
   const buttons = new Map(); // video element -> button host
   let timer;
   let hiddenSites = [];
-  // Design tokens (design/tokens.json, direction C); content scripts cannot import modules, so a copy lives here.
+  // Design tokens — Smoked Obsidian Gold (dark mode only); content scripts cannot import modules, so a copy lives here.
   const TOKENS = {
-    dark: { bg: "#111214", surface: "#1b1d21", border: "#2f333a", text: "#f0f2f5", accent: "#ffc847", hover: "#ffd36b", onAccent: "#111214", success: "#86b885", danger: "#e87a6e" },
-    light: { bg: "#faf8f3", surface: "#ffffff", border: "#d6d1c4", text: "#1a1b1e", accent: "#ffc847", hover: "#ffd36b", onAccent: "#1a1405", success: "#2f6b3a", danger: "#b03a2e" },
+    bg: "#0F1013",
+    surface: "#18191D",
+    elevated: "#22242A",
+    border: "#2C2F36",
+    text: "#F5F2EB",
+    textMuted: "#B6B2AA",
+    accent: "#FFC847",
+    hover: "#FFD56B",
+    accentSoft: "#3A2F14",
+    onAccent: "#17130A",
+    accent2: "#67D5E8",
+    success: "#69D39A",
+    warning: "#FFD166",
+    danger: "#FF8585",
   };
-  let theme = "auto"; // auto | dark | light, set in the popup
-  const scheme = matchMedia("(prefers-color-scheme: light)");
-  const palette = () => TOKENS[theme === "auto" ? (scheme.matches ? "light" : "dark") : theme === "light" ? "light" : "dark"];
-  /** Custom properties for a shadow host: the UI inside reads var(--gb-*) so it follows the theme. */
-  const vars = () => Object.entries(palette()).map(([k, v]) => `--gb-${k}:${v};`).join("");
-  const themed = new Set(); // hosts to restyle when the theme changes
-  function applyVars() {
-    const p = palette();
-    for (const host of themed) for (const [k, v] of Object.entries(p)) host.style.setProperty(`--gb-${k}`, v);
-  }
-  scheme.addEventListener?.("change", applyVars);
+  /** Custom properties for a shadow host: the UI inside reads var(--gb-*). */
+  const vars = () => Object.entries(TOKENS).map(([k, v]) => `--gb-${k}:${v};`).join("");
   let pos = { top: 8, right: 8 }; // the same on every site
   const clamp = (v, max) => Math.min(Math.max(v, 0), Math.max(max, 0));
   const load = () =>
-    chrome.storage.local.get(["hiddenSites", "buttonPos", "theme"]).then((s) => {
+    chrome.storage.local.get(["hiddenSites", "buttonPos"]).then((s) => {
       hiddenSites = s.hiddenSites ?? [];
-      theme = ["dark", "light"].includes(s.theme) ? s.theme : "auto";
-      applyVars();
       pos = s.buttonPos ?? pos;
       place();
     }, () => {});
@@ -37,7 +38,6 @@
     toast?.remove();
     const host = (toast = document.createElement("div"));
     host.style.cssText = "position:fixed;z-index:2147483647;right:16px;bottom:16px;" + vars();
-    themed.add(host);
     const box = document.createElement("div");
     box.setAttribute("role", ok ? "status" : "alert");
     box.textContent = text;
@@ -171,7 +171,6 @@
     const K = globalThis.GrabbitKVS;
     const host = document.createElement("div");
     host.style.cssText = "position:fixed;z-index:2147483647;margin:0;padding:0;left:16px;bottom:16px;" + vars();
-    themed.add(host);
     const root = host.attachShadow({ mode: "closed" });
     const button = document.createElement("button");
     button.type = "button";
@@ -354,7 +353,6 @@
   function makeButton(video) {
     const host = document.createElement("div");
     host.style.cssText = "position:fixed;z-index:2147483647;margin:0;padding:0;" + vars();
-    themed.add(host);
     // closed shadow root: page styles and scripts cannot reach the button
     const root = host.attachShadow({ mode: "closed" });
     const button = document.createElement("button");

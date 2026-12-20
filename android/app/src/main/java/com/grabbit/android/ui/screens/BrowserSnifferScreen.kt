@@ -35,7 +35,14 @@ import com.grabbit.android.core.UserAgentMode
 import com.grabbit.android.core.NavDecision
 import com.grabbit.android.core.NavigationPolicy
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,39 +54,41 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -95,8 +104,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -105,6 +117,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.grabbit.android.core.KvsDiagnostics
 import com.grabbit.android.core.KvsPage
+import com.grabbit.android.data.model.JobKind
 import com.grabbit.android.engine.BrowserHandle
 import com.grabbit.android.engine.InBrowserDownloader
 import com.grabbit.android.core.PageMediaLog
@@ -549,6 +562,7 @@ fun BrowserSnifferScreen(
     DisposableEffect(Unit) { onDispose { fullscreen.hide() } }
 
     var canGoBack by remember { mutableStateOf(false) }
+    var canGoForward by remember { mutableStateOf(false) }
     BackHandler(enabled = visible && canGoBack) { webViewRef?.goBack() }
     var handledNavToken by remember { mutableIntStateOf(navToken) }
     LaunchedEffect(navToken) {
@@ -589,118 +603,14 @@ fun BrowserSnifferScreen(
         Toast.makeText(context, "Browser data cleared", Toast.LENGTH_SHORT).show()
     }
 
-    Scaffold(
-        containerColor = androidx.compose.ui.graphics.Color.Transparent,
-        topBar = {
-            Column(modifier = Modifier.fillMaxWidth().padding(8.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    IconButton(onClick = { webViewRef?.goBack() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = GrabbitColors.Text)
-                    }
-                    OutlinedTextField(
-                        value = addressInput,
-                        onValueChange = { addressInput = it },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(onGo = { navigateTo(addressInput) }),
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = { webViewRef?.reload() }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = GrabbitColors.Text)
-                    }
-                    IconButton(onClick = { onToggleBookmark(Page(currentUrl, currentTitle)) }) {
-                        Icon(
-                            if (bookmarked) Icons.Default.Star else Icons.Default.StarBorder,
-                            contentDescription = if (bookmarked) "Remove bookmark" else "Bookmark this page",
-                            tint = if (bookmarked) GrabbitColors.Accent else GrabbitColors.Text
-                        )
-                    }
-                    Box {
-                        IconButton(onClick = { showMenu = true }) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "Browser menu", tint = GrabbitColors.Text)
-                        }
-                        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                            listOf<Pair<String, () -> Unit>>(
-                                "Home" to { navigateTo(browser.startPage ?: MainViewModel.DEFAULT_BROWSER_URL) },
-                                "Set as start page" to { onSetStartPage(currentUrl) },
-                                "Bookmarks" to { showBookmarks = true },
-                                "History" to { showHistory = true },
-                                "Playlist from this page" to { onGetPlaylistFromPage(currentUrl) },
-                                "Clear browser data…" to { confirmClear = true },
-                                "Copy diagnostics" to { copyDiagnostics(context) },
-                                "Share diagnostics" to { shareDiagnostics(context) },
-                                "Video buttons: ${if (videoButtonsOn) "on" else "off"}" to {
-                                    videoButtonsOn = !videoButtonsOn
-                                    BrowserOptions.videoButtons = videoButtonsOn
-                                    diagnostics.log("option", "videoButtons=$videoButtonsOn")
-                                    webViewGeneration++
-                                },
-                                "User agent: ${uaMode.label}" to {
-                                    uaMode = uaMode.next()
-                                    BrowserOptions.userAgentMode = uaMode
-                                    diagnostics.log("option", "userAgent=${uaMode.label}")
-                                    webViewGeneration++
-                                },
-                                "Page theme: ${if (darkTheme) "Dark" else "Light"}" to {
-                                    darkTheme = !darkTheme
-                                    BrowserOptions.darkPageTheme = darkTheme
-                                    diagnostics.log("option", "darkPageTheme=$darkTheme")
-                                    webViewGeneration++
-                                },
-                                "Hardware acceleration: ${BrowserOptions.onOff(hwAccel)}" to {
-                                    hwAccel = !hwAccel
-                                    BrowserOptions.hardwareAcceleration = hwAccel
-                                    diagnostics.log("option", "hardwareAcceleration=$hwAccel")
-                                    webViewGeneration++
-                                },
-                                "Request sniffer: ${BrowserOptions.onOff(sniffer)}" to {
-                                    sniffer = !sniffer
-                                    BrowserOptions.requestSniffer = sniffer
-                                    diagnostics.log("option", "requestSniffer=$sniffer")
-                                    webViewGeneration++
-                                },
-                                "Autoplay needs tap: ${BrowserOptions.onOff(autoplayTap)}" to {
-                                    autoplayTap = !autoplayTap
-                                    BrowserOptions.autoplayNeedsTap = autoplayTap
-                                    diagnostics.log("option", "autoplayNeedsTap=$autoplayTap")
-                                    webViewGeneration++
-                                }
-                            ).forEach { (label, action) ->
-                                DropdownMenuItem(
-                                    text = { Text(label) },
-                                    onClick = {
-                                        showMenu = false
-                                        action()
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-                if (loadProgress in 1..99) {
-                    Spacer(Modifier.height(4.dp))
-                    GlowProgress(
-                        progress = loadProgress / 100f,
-                        fill = GrabbitColors.Accent,
-                        track = GrabbitColors.Surface,
-                        modifier = Modifier.fillMaxWidth(),
-                        barHeight = 2.dp
-                    )
-                }
-            }
-        }
-    ) { padding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-        ) {
-            // Changing a switch bumps the generation, which rebuilds the WebView (the theme is fixed at
-            // construction) and reloads the current page.
-            key(webViewGeneration) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(GrabbitColors.Bg)
+    ) {
+        // Changing a switch bumps the generation, which rebuilds the WebView (the theme is fixed at
+        // construction) and reloads the current page.
+        key(webViewGeneration) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 onRelease = {
@@ -940,6 +850,7 @@ fun BrowserSnifferScreen(
                                 diagnostics.log("page", "started $url")
                                 dlHandle.top = url
                                 canGoBack = view?.canGoBack() == true
+                                canGoForward = view?.canGoForward() == true
                                 if (NavigationPolicy.isWebUrl(url)) recordPageUrl = url
                                 kvsQueued[0] = 0
                                 // Server redirects and back/forward skip shouldOverrideUrlLoading; fix the UA and reload once.
@@ -958,6 +869,7 @@ fun BrowserSnifferScreen(
                                 diagnostics.log("page", "finished $url")
                                 dlHandle.top = url ?: dlHandle.top
                                 canGoBack = view?.canGoBack() == true
+                                canGoForward = view?.canGoForward() == true
                                 injectVideoButtons(view, videoScript)
                                 injectKvs(view, kvsScriptText)
                                 logPageSummary(view, "finished")
@@ -1013,6 +925,7 @@ fun BrowserSnifferScreen(
                                 diagnostics.log("nav", "history url=$url reload=$isReload")
                                 dlHandle.top = url
                                 canGoBack = view?.canGoBack() == true
+                                canGoForward = view?.canGoForward() == true
                                 recordPageUrl = url
                                 onPageChanged(url, null)
                                 addressInput = url
@@ -1040,23 +953,224 @@ fun BrowserSnifferScreen(
                     }
                 }
             )
-            }
-            FloatingActionButton(
-                onClick = { showSniffedSheet = true },
-                containerColor = GrabbitColors.Accent,
-                contentColor = GrabbitColors.AccentText,
-                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp)
+        }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .imePadding()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AnimatedVisibility(
+                visible = visible && sniffedMedia.isNotEmpty() && !showSniffedSheet && !showBookmarks && !showHistory,
+                enter = fadeIn() + slideInVertically { it / 2 },
+                exit = fadeOut() + slideOutVertically { it / 2 }
             ) {
-                BadgedBox(
-                    badge = {
-                        if (sniffedMedia.isNotEmpty()) {
-                            Badge(containerColor = GrabbitColors.Surface) {
-                                Text("${sniffedMedia.size}", color = GrabbitColors.Text)
+                Surface(
+                    onClick = { showSniffedSheet = true },
+                    shape = RoundedCornerShape(50),
+                    color = GrabbitColors.Accent,
+                    contentColor = GrabbitColors.AccentText,
+                    shadowElevation = 6.dp,
+                    border = BorderStroke(1.dp, GrabbitColors.AccentHover.copy(alpha = 0.65f))
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Download,
+                            contentDescription = "Detected videos",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "${sniffedMedia.size} ${if (sniffedMedia.size == 1) "video" else "videos"} detected",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = GrabbitColors.Surface.copy(alpha = 0.92f),
+                shadowElevation = 10.dp,
+                border = BorderStroke(1.dp, GrabbitColors.Edge),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (loadProgress in 1..99) {
+                        GlowProgress(
+                            progress = loadProgress / 100f,
+                            fill = GrabbitColors.Accent,
+                            track = GrabbitColors.Border.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth(),
+                            barHeight = 2.dp
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
+                    ) {
+                        IconButton(
+                            onClick = { webViewRef?.goBack() },
+                            enabled = canGoBack,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = if (canGoBack) GrabbitColors.Text else GrabbitColors.Muted.copy(alpha = 0.4f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { webViewRef?.goForward() },
+                            enabled = canGoForward,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = "Forward",
+                                tint = if (canGoForward) GrabbitColors.Text else GrabbitColors.Muted.copy(alpha = 0.4f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Box(
+                            contentAlignment = Alignment.CenterStart,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(38.dp)
+                                .clip(RoundedCornerShape(19.dp))
+                                .background(GrabbitColors.Elevated.copy(alpha = 0.85f))
+                                .border(1.dp, GrabbitColors.Border.copy(alpha = 0.7f), RoundedCornerShape(19.dp))
+                                .padding(horizontal = 12.dp)
+                        ) {
+                            if (addressInput.isEmpty()) {
+                                Text(
+                                    text = "Search or enter URL",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = GrabbitColors.Muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = addressInput,
+                                onValueChange = { addressInput = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodySmall.copy(color = GrabbitColors.Text),
+                                cursorBrush = SolidColor(GrabbitColors.Accent),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                keyboardActions = KeyboardActions(onGo = { navigateTo(addressInput) }),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        IconButton(
+                            onClick = { webViewRef?.reload() },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Refresh,
+                                contentDescription = "Reload",
+                                tint = GrabbitColors.Text,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { onToggleBookmark(Page(currentUrl, currentTitle)) },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                if (bookmarked) Icons.Default.Star else Icons.Default.StarBorder,
+                                contentDescription = if (bookmarked) "Remove bookmark" else "Bookmark this page",
+                                tint = if (bookmarked) GrabbitColors.Accent else GrabbitColors.Text,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { showMenu = true },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.MoreVert,
+                                    contentDescription = "Browser menu",
+                                    tint = GrabbitColors.Text,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showMenu,
+                                onDismissRequest = { showMenu = false },
+                                containerColor = GrabbitColors.Elevated
+                            ) {
+                                listOf<Pair<String, () -> Unit>>(
+                                    "Detected media (${sniffedMedia.size})" to { showSniffedSheet = true },
+                                    "Home" to { navigateTo(browser.startPage ?: MainViewModel.DEFAULT_BROWSER_URL) },
+                                    "Set as start page" to { onSetStartPage(currentUrl) },
+                                    "Bookmarks" to { showBookmarks = true },
+                                    "History" to { showHistory = true },
+                                    "Playlist from this page" to { onGetPlaylistFromPage(currentUrl) },
+                                    "Clear browser data…" to { confirmClear = true },
+                                    "Copy diagnostics" to { copyDiagnostics(context) },
+                                    "Share diagnostics" to { shareDiagnostics(context) },
+                                    "Video buttons: ${if (videoButtonsOn) "on" else "off"}" to {
+                                        videoButtonsOn = !videoButtonsOn
+                                        BrowserOptions.videoButtons = videoButtonsOn
+                                        diagnostics.log("option", "videoButtons=$videoButtonsOn")
+                                        webViewGeneration++
+                                    },
+                                    "User agent: ${uaMode.label}" to {
+                                        uaMode = uaMode.next()
+                                        BrowserOptions.userAgentMode = uaMode
+                                        diagnostics.log("option", "userAgent=${uaMode.label}")
+                                        webViewGeneration++
+                                    },
+                                    "Page theme: ${if (darkTheme) "Dark" else "Light"}" to {
+                                        darkTheme = !darkTheme
+                                        BrowserOptions.darkPageTheme = darkTheme
+                                        diagnostics.log("option", "darkPageTheme=$darkTheme")
+                                        webViewGeneration++
+                                    },
+                                    "Hardware acceleration: ${BrowserOptions.onOff(hwAccel)}" to {
+                                        hwAccel = !hwAccel
+                                        BrowserOptions.hardwareAcceleration = hwAccel
+                                        diagnostics.log("option", "hardwareAcceleration=$hwAccel")
+                                        webViewGeneration++
+                                    },
+                                    "Request sniffer: ${BrowserOptions.onOff(sniffer)}" to {
+                                        sniffer = !sniffer
+                                        BrowserOptions.requestSniffer = sniffer
+                                        diagnostics.log("option", "requestSniffer=$sniffer")
+                                        webViewGeneration++
+                                    },
+                                    "Autoplay needs tap: ${BrowserOptions.onOff(autoplayTap)}" to {
+                                        autoplayTap = !autoplayTap
+                                        BrowserOptions.autoplayNeedsTap = autoplayTap
+                                        diagnostics.log("option", "autoplayNeedsTap=$autoplayTap")
+                                        webViewGeneration++
+                                    }
+                                ).forEach { (label, action) ->
+                                    DropdownMenuItem(
+                                        text = { Text(label, color = GrabbitColors.Text) },
+                                        onClick = {
+                                            showMenu = false
+                                            action()
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
-                ) {
-                    Icon(Icons.Default.Download, contentDescription = "Detected media")
                 }
             }
         }
@@ -1173,23 +1287,46 @@ fun BrowserSnifferScreen(
     if (visible && showSniffedSheet) {
         ModalBottomSheet(
             onDismissRequest = { showSniffedSheet = false },
-            containerColor = GrabbitColors.Glass
+            containerColor = GrabbitColors.Surface.copy(alpha = 0.96f),
+            contentColor = GrabbitColors.Text,
+            scrimColor = GrabbitColors.Bg.copy(alpha = 0.62f),
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            dragHandle = {
+                BottomSheetDefaults.DragHandle(color = GrabbitColors.Border)
+            }
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        "Detected Media & Page",
+                        "Detected Videos",
                         style = MaterialTheme.typography.titleMedium,
-                        color = GrabbitColors.Text,
-                        modifier = Modifier.weight(1f)
+                        fontWeight = FontWeight.SemiBold,
+                        color = GrabbitColors.Text
                     )
+                    if (sniffedMedia.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = GrabbitColors.AccentSoft,
+                            border = BorderStroke(1.dp, GrabbitColors.Accent.copy(alpha = 0.35f))
+                        ) {
+                            Text(
+                                text = "${sniffedMedia.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = GrabbitColors.AccentInk,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
                     if (sniffedMedia.isNotEmpty()) {
                         TextButton(onClick = onClearSniffed) {
                             Text("Clear", color = GrabbitColors.Muted)
@@ -1197,7 +1334,7 @@ fun BrowserSnifferScreen(
                     }
                 }
 
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
@@ -1205,21 +1342,24 @@ fun BrowserSnifferScreen(
                             onDownloadCurrentPage(currentUrl, currentTitle)
                             showSniffedSheet = false
                         },
+                        shape = RoundedCornerShape(50),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = GrabbitColors.Accent,
                             contentColor = GrabbitColors.AccentText
                         ),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Download Page Video")
+                        Text("Download Page", fontWeight = FontWeight.SemiBold)
                     }
                     Button(
                         onClick = {
                             showSniffedSheet = false
                             onGetPlaylistFromPage(currentUrl)
                         },
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, GrabbitColors.Edge),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = GrabbitColors.Hover,
+                            containerColor = GrabbitColors.Elevated,
                             contentColor = GrabbitColors.Text
                         ),
                         modifier = Modifier.weight(1f)
@@ -1235,46 +1375,100 @@ fun BrowserSnifferScreen(
                         "Play a video on the page to sniff direct .mp4, .m3u8 (HLS), or .mpd (DASH) streams.",
                         style = MaterialTheme.typography.bodySmall,
                         color = GrabbitColors.Muted,
-                        modifier = Modifier.padding(bottom = 24.dp)
+                        modifier = Modifier.padding(bottom = 28.dp)
                     )
                 } else {
                     LazyColumn(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(bottom = 24.dp),
-                        modifier = Modifier.height(260.dp)
+                        contentPadding = PaddingValues(bottom = 28.dp),
+                        modifier = Modifier.heightIn(max = 320.dp)
                     ) {
                         items(sniffedMedia, key = { it.url }) { item ->
+                            val formatLabel = sniffedFormatLabel(item)
+                            val qualityLabel = sniffedQualityLabel(item.url)
+                            val host = BrowserCompat.hostOf(item.url).orEmpty()
                             Card(
-                                colors = CardDefaults.cardColors(containerColor = GrabbitColors.Glass),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(containerColor = GrabbitColors.Elevated.copy(alpha = 0.85f)),
                                 border = BorderStroke(1.dp, GrabbitColors.Edge),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(10.dp)
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
                                         Text(
-                                            item.title,
+                                            item.title.ifBlank { host.ifBlank { "Detected video" } },
                                             style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
                                             color = GrabbitColors.Text,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        Text(
-                                            "${item.kind.name} · ${item.url}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = GrabbitColors.Muted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = GrabbitColors.AccentSoft,
+                                                border = BorderStroke(1.dp, GrabbitColors.Accent.copy(alpha = 0.3f))
+                                            ) {
+                                                Text(
+                                                    text = formatLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = GrabbitColors.AccentInk,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                            if (qualityLabel != null) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = GrabbitColors.Bg.copy(alpha = 0.85f),
+                                                    border = BorderStroke(1.dp, GrabbitColors.Border)
+                                                ) {
+                                                    Text(
+                                                        text = qualityLabel,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = GrabbitColors.Text,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                            if (host.isNotBlank()) {
+                                                Text(
+                                                    text = host,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = GrabbitColors.Muted,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
                                     }
-                                    Spacer(Modifier.width(8.dp))
-                                    IconButton(onClick = {
-                                        onDownloadSniffed(item)
-                                        showSniffedSheet = false
-                                    }) {
-                                        Icon(Icons.Default.Download, contentDescription = "Download", tint = GrabbitColors.Accent)
+                                    Spacer(Modifier.width(10.dp))
+                                    Surface(
+                                        onClick = {
+                                            onDownloadSniffed(item)
+                                            showSniffedSheet = false
+                                        },
+                                        shape = CircleShape,
+                                        color = GrabbitColors.Accent,
+                                        contentColor = GrabbitColors.AccentText,
+                                        modifier = Modifier.size(38.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                Icons.Default.Download,
+                                                contentDescription = "Download",
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1284,6 +1478,33 @@ fun BrowserSnifferScreen(
             }
         }
     }
+}
+
+private val QUALITY_REGEX = Regex("""(?:^|[^0-9])(2160|1440|1080|720|540|480|360|240)p?(?:[^0-9a-zA-Z]|$)""")
+
+private fun sniffedFormatLabel(item: SniffedMedia): String {
+    val lower = item.url.lowercase().substringBefore('?').substringBefore('#')
+    return when {
+        lower.endsWith(".m3u8") -> "HLS"
+        lower.endsWith(".mpd") -> "DASH"
+        lower.endsWith(".mp4") -> "MP4"
+        lower.endsWith(".webm") -> "WEBM"
+        lower.endsWith(".mov") -> "MOV"
+        lower.endsWith(".mkv") -> "MKV"
+        lower.endsWith(".m4v") -> "M4V"
+        item.kind == JobKind.STREAM -> "STREAM"
+        item.kind == JobKind.FILE -> "FILE"
+        item.kind == JobKind.WEBVIEW -> "WEB"
+        else -> "PAGE"
+    }
+}
+
+private fun sniffedQualityLabel(url: String): String? {
+    val lower = url.lowercase()
+    if (Regex("""(?:^|[^a-z0-9])4k(?:[^a-z0-9]|$)""").containsMatchIn(lower)) return "4K"
+    val match = QUALITY_REGEX.find(lower) ?: return null
+    val height = match.groupValues[1]
+    return "${height}p"
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

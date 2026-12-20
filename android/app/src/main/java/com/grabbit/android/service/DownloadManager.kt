@@ -60,6 +60,16 @@ class DownloadManager(
     private val retries = ConcurrentHashMap<Long, Int>()
     private val queueMutex = Mutex()
     private var lastNotificationMs = 0L
+    @Volatile
+    private var siteOrder: List<String> = emptyList()
+
+    fun setSiteOrder(order: List<String>) {
+        siteOrder = order
+            .map { SiteQueueOps.normalizeSiteHost(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        pumpQueue()
+    }
 
     private val connectivity by lazy { context.getSystemService(ConnectivityManager::class.java) }
     private val _heldForWifi = MutableStateFlow(false)
@@ -166,6 +176,82 @@ class DownloadManager(
     fun resumeAll() {
         scope.launch {
             dao.resumeAllPaused()
+            pumpQueue()
+        }
+    }
+
+    fun pauseJobs(ids: Set<Long>) {
+        if (ids.isEmpty()) return
+        scope.launch {
+            for (jobId in ids) {
+                val job = dao.getById(jobId) ?: continue
+                if (job.status == JobStatus.RUNNING || job.status == JobStatus.QUEUED) {
+                    activeTasks.remove(jobId)?.cancel()
+                    YtDlpEngine.cancel(jobId)
+                    dao.updateStatus(jobId, JobStatus.PAUSED, null)
+                }
+            }
+            pumpQueue()
+        }
+    }
+
+    fun resumeJobs(ids: Set<Long>) {
+        if (ids.isEmpty()) return
+        scope.launch {
+            for (jobId in ids) {
+                val job = dao.getById(jobId) ?: continue
+                if (job.status == JobStatus.PAUSED || job.status == JobStatus.FAILED || job.status == JobStatus.CANCELLED) {
+                    retries.remove(jobId)
+                    dao.updateStatus(jobId, JobStatus.QUEUED, null)
+                }
+            }
+            pumpQueue()
+        }
+    }
+
+    fun resumeOnlySite(site: String) {
+        val target = SiteQueueOps.normalizeSiteHost(site)
+        if (target.isEmpty()) return
+        scope.launch {
+            for (job in dao.getAll()) {
+                val host = SiteQueueOps.hostOf(job)
+                if (host == target && job.status == JobStatus.PAUSED) {
+                    retries.remove(job.id)
+                    dao.updateStatus(job.id, JobStatus.QUEUED, null)
+                } else if (host != target && (job.status == JobStatus.RUNNING || job.status == JobStatus.QUEUED)) {
+                    activeTasks.remove(job.id)?.cancel()
+                    YtDlpEngine.cancel(job.id)
+                    dao.updateStatus(job.id, JobStatus.PAUSED, null)
+                }
+            }
+            pumpQueue()
+        }
+    }
+
+    fun pauseExceptSite(site: String) {
+        val target = SiteQueueOps.normalizeSiteHost(site)
+        if (target.isEmpty()) return
+        scope.launch {
+            for (job in dao.getAll()) {
+                val host = SiteQueueOps.hostOf(job)
+                if (host != target && (job.status == JobStatus.RUNNING || job.status == JobStatus.QUEUED)) {
+                    activeTasks.remove(job.id)?.cancel()
+                    YtDlpEngine.cancel(job.id)
+                    dao.updateStatus(job.id, JobStatus.PAUSED, null)
+                }
+            }
+            pumpQueue()
+        }
+    }
+
+    fun retryAllFailed() {
+        scope.launch {
+            for (job in dao.getAll()) {
+                if (job.status == JobStatus.FAILED) {
+                    retries.remove(job.id)
+                    dao.updateStatus(job.id, JobStatus.QUEUED, null)
+                }
+            }
             pumpQueue()
         }
     }
@@ -304,10 +390,11 @@ class DownloadManager(
                     }
                 }
                 val pending = dao.getPendingJobs()
+                val orderedPending = SiteQueueOps.sortBySitePriority(pending, siteOrder)
                 _heldForWifi.value = held && pending.isNotEmpty()
                 val availableSlots = if (held) 0 else (settings.maxConcurrent - activeTasks.size).coerceAtLeast(0)
 
-                val toStart = pickStarts(pending, activeTasks.keys.toSet(), availableSlots)
+                val toStart = pickStarts(orderedPending, activeTasks.keys.toSet(), availableSlots)
 
                 for (job in toStart) {
                     dao.updateStatus(job.id, JobStatus.RUNNING, null)
@@ -555,6 +642,40 @@ class DownloadManager(
 }
 
 data class QualityChangeResult(val updated: Int, val copied: Int, val skipped: Int)
+
+object SiteQueueOps {
+    private const val UNRANKED_OFFSET = 1000
+
+    fun normalizeSiteHost(url: String): String {
+        val raw = url.trim()
+        if (raw.isEmpty()) return ""
+        val host = runCatching {
+            val candidate = if (raw.contains("://")) raw else "https://$raw"
+            java.net.URI(candidate).host
+        }.getOrNull()
+            ?: raw
+                .substringAfter("://", raw)
+                .substringBefore('/')
+                .substringBefore('?')
+                .substringBefore('#')
+                .substringAfterLast('@')
+                .substringBefore(':')
+        return host.trim().lowercase().removePrefix("www.")
+    }
+
+    internal fun hostOf(job: DownloadJob): String =
+        normalizeSiteHost(job.pageUrl?.takeIf { it.isNotBlank() } ?: job.url)
+
+    fun siteRank(host: String, siteOrder: List<String>): Int {
+        val normalized = normalizeSiteHost(host)
+        if (normalized.isEmpty()) return siteOrder.size + UNRANKED_OFFSET
+        val idx = siteOrder.indexOfFirst { normalizeSiteHost(it) == normalized }
+        return if (idx >= 0) idx else siteOrder.size + UNRANKED_OFFSET
+    }
+
+    fun sortBySitePriority(jobs: List<DownloadJob>, siteOrder: List<String>): List<DownloadJob> =
+        jobs.sortedWith(compareBy({ siteRank(hostOf(it), siteOrder) }, { it.id }))
+}
 
 data class BatchItem(
     val url: String,
