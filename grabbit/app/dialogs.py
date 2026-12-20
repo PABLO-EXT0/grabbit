@@ -209,7 +209,10 @@ class AddDialog(_Form):
     async def _list(self, url: str) -> None:
         try:
             found = await playlist.list_playlist(
-                url, 1, browser=self.service.manager.cookies_from_browser
+                url,
+                1,
+                browser=self.service.manager.cookies_from_browser,
+                cookies_file=self.service.manager.cookies_file,
             )
         except asyncio.CancelledError:
             raise
@@ -385,11 +388,32 @@ class GeneralForm(_Folders, QWidget):
             " private one. YouTube can restrict accounts used for downloading."
         )
         self.form.addRow("Use &browser's sign-in", self.sign_in)
+        self.cookies_file = QLineEdit(service.manager.cookies_file)
+        self.cookies_file.setPlaceholderText("Off")
+        self.cookies_file.setToolTip(
+            "A cookies.txt exported from your browser (Netscape format) while you are signed in."
+            " Its cookies are sent only to the site they belong to, and are never shown or"
+            " logged. Cookies a browser extension sends with a download win over it."
+        )
+        pick = QPushButton("Browse…")
+        pick.setAutoDefault(False)
+        pick.clicked.connect(self._browse_cookies)  # no lambda: see MainWindow
+        cookie_row = QHBoxLayout()
+        cookie_row.addWidget(self.cookies_file)
+        cookie_row.addWidget(pick)
+        self.form.addRow("Sign-in &cookies.txt", cookie_row)
         self.auto_update = QCheckBox("Check for &updates at startup and once a day")
         self.auto_update.setChecked(service.settings.auto_update)
         self.form.addRow("Updates", self.auto_update)
         self.version = QLabel(f"Grabbit {__version__}")
         self.form.addRow("Version", self.version)
+
+    def _browse_cookies(self) -> None:
+        chooser = QFileDialog(self, "Choose a cookies.txt", self.cookies_file.text())
+        chooser.setFileMode(QFileDialog.FileMode.ExistingFile)
+        chooser.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        chooser.fileSelected.connect(self.cookies_file.setText)
+        chooser.open()
 
     def apply(self) -> None:
         settings = self.service.settings
@@ -405,6 +429,10 @@ class GeneralForm(_Folders, QWidget):
         manager = self.service.manager
         manager.max_jobs = self.max_jobs.value()
         manager.cookies_from_browser = self.sign_in.currentData()
+        try:
+            manager.cookies_file = self.cookies_file.text()
+        except ValueError:  # not a file: keep the one set before
+            self.cookies_file.setText(manager.cookies_file)
         core = manager.settings
         wanted = (
             self.theme.currentData(),

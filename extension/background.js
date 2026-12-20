@@ -8,6 +8,7 @@ import {
   pickItem,
   references,
 } from "./detect.js";
+import "./kvs.js"; // GrabbitKVS.createPacers
 import { kvsItem, sameSite } from "./kvsitem.js";
 import { createLinkLoop } from "./links.js";
 import { createLock } from "./lock.js";
@@ -391,6 +392,7 @@ async function closeOwnTabs() {
 }
 
 const links = createLinkLoop({
+  pacers: globalThis.GrabbitKVS.createPacers(),
   ask: askApp,
   resolve: resolveJob,
   deliver: (id, item) => askApp(linkMessage(id, item)),

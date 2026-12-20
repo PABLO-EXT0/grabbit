@@ -474,6 +474,31 @@ class Manager:
             raise ValueError(f"unknown browser: {value}")
         self._db.set_setting("cookies_from_browser", value)
 
+    @property
+    def cookies_file(self) -> str:
+        """A cookies.txt (Netscape format) whose login cookies are sent to the sites they are
+        for; empty, the default, for none. Browser-sent cookies on a job win over it."""
+        return self._db.setting("cookies_file", "")
+
+    @cookies_file.setter
+    def cookies_file(self, value: str) -> None:
+        value = value.strip()
+        if value and not os.path.isfile(value):
+            raise ValueError(f"no such file: {value}")
+        self._db.set_setting("cookies_file", value)
+
+    @property
+    def pace_gap(self) -> float:
+        """Seconds kept between starts on the same site (jittered); 0, the default, for none."""
+        try:
+            return max(0.0, float(self._db.setting("pace_gap", "0")))
+        except ValueError:
+            return 0.0
+
+    @pace_gap.setter
+    def pace_gap(self, seconds: float) -> None:
+        self._db.set_setting("pace_gap", str(max(0.0, float(seconds))))
+
 
 def link_kind(url: str) -> str:
     """The `kind` for an address somebody typed, which may be a web page."""

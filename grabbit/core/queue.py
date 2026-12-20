@@ -14,6 +14,7 @@ import shutil
 import sqlite3
 from contextlib import suppress
 from dataclasses import dataclass
+from dataclasses import replace as with_fields
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -23,9 +24,11 @@ import httpx
 
 from .categories import category
 from .compress import compress_video, output_suffix
+from .cookiefile import CookieJar
 from .db import Database, Job
 from .errors import describe
 from .osutil import find_tool, replace, try_lock
+from .pacing import HostPacer, jittered
 from .probe import FetchError, parse_retry_after, safe_name
 from .ratelimit import TokenBucket
 from .schedule import is_active
@@ -134,6 +137,7 @@ class JobQueue:
         interval: float,
         timeout,
         site_gap: float,
+        pacer: HostPacer | None = None,
     ):
         self.db, self.locks = db, locks
         self.retries, self.backoff, self.interval, self.timeout = (
@@ -143,6 +147,8 @@ class JobQueue:
             timeout,
         )
         self.site_gap = site_gap
+        self.pacer = pacer or HostPacer()  # per-host gap, jitter and backoff
+        self.cookie_jar = CookieJar()
         self.held = False
         self.now = datetime.now  # replaceable in tests
         self.settings = Settings()
@@ -153,7 +159,9 @@ class JobQueue:
         self._on_schedule = True
         self._ran = False
         self.queue_subscribers: set[asyncio.Queue] = set()
-        self._site_started = float("-inf")
+        self._site_started: dict[str, float] = {}  # site -> loop time its last page download began
+        self._site_wait: dict[str, float] = {}  # site -> the jittered gap before its next one
+        self._first_reply: dict[int, tuple[str, float]] = {}  # job -> (site, start time)
         self.tasks: dict[int, asyncio.Task] = {}
         self._asked_at: dict[int, float] = {}
         self._cool_until: dict[str, float] = {}  # site -> loop time its cooldown ends
@@ -444,23 +452,62 @@ class JobQueue:
             running = self.db.list("running")
             if len(running) >= self.max_jobs:
                 return None
-            sites = sum(job.kind == "ytdlp" for job in running)
-            site_free = sites < SITE_JOBS and now - self._site_started >= self.site_gap
+            self.pacer.base_gap = self._pace_gap()
+            per_site: dict[str, int] = {}
+            page_sites: dict[str, int] = {}
+            for other in running:
+                per_site[site_of(other)] = per_site.get(site_of(other), 0) + 1
+                if other.kind == "ytdlp":
+                    page_sites[site_of(other)] = page_sites.get(site_of(other), 0) + 1
             for job in self.db.list("queued"):
                 if job.link_state in WAITING_LINK:
                     continue
-                if job.kind == "ytdlp" and not site_free:
-                    continue
                 site = site_of(job)
+                if job.kind == "ytdlp" and not self._page_site_free(site, page_sites, now):
+                    continue
+                if (cap := self.pacer.cap(site)) and per_site.get(site, 0) >= cap:
+                    continue  # a site being backed off gets one transfer at a time
                 if not self._site_ready(site, now):
                     continue
                 if job.id not in self.tasks and (lock := self._lock(job.id)):
                     self.db.update(job.id, status="running", error=None)
                     self._site_last[site] = now
+                    self.pacer.started(site, now)
+                    self._first_reply[job.id] = (site, now)
                     if job.kind == "ytdlp":
-                        self._site_started = now
+                        self._site_started[site] = now
+                        self._site_wait[site] = jittered(self.site_gap, self.pacer.rng)
                     return job, lock
         return None
+
+    def _pace_gap(self) -> float:
+        try:
+            return max(0.0, float(self.db.setting("pace_gap", "0")))
+        except ValueError:
+            return 0.0
+
+    def _page_site_free(self, site: str, running: dict[str, int], now: float) -> bool:
+        """Page downloads (yt-dlp) are limited per site, not across all sites."""
+        if running.get(site, 0) >= SITE_JOBS:
+            return False
+        gap = self._site_wait.get(site, self.site_gap)
+        return now - self._site_started.get(site, float("-inf")) >= gap
+
+    def cookie_file(self) -> str:
+        return self.db.setting("cookies_file", "")
+
+    def _with_cookies(self, job: Job) -> Job:
+        """The job with the login cookies of the cookies.txt that match its address, if the
+        browser sent none. They reach only the job's own host: probe.scoped drops them elsewhere."""
+        path = self.cookie_file()
+        if not path or any(k.lower() == "cookie" for k in job.headers):
+            return job
+        header = self.cookie_jar.header(path, job.url)
+        return with_fields(job, headers={**job.headers, "Cookie": header}) if header else job
+
+    def _replied(self, site: str, seconds: float) -> None:
+        if self.pacer.reply(site, seconds):
+            log.info("site %s answers slowly: pacing requests", site)
 
     # --- sites that ask us to slow down
 
@@ -483,6 +530,7 @@ class JobQueue:
         self._cool_until[site] = max(self._cool_until.get(site, 0.0), now + wait)
         self._cool_delay[site] = min(max(delay, wait) * 2, COOL_MAX)
         self._gentle_until[site] = self._cool_until[site] + GENTLE_FOR
+        self.pacer.limited(site, now, retry_after)
         log.warning("site %s is rate-limiting: pausing %.0f s", site, wait)
         return wait
 
@@ -492,6 +540,8 @@ class JobQueue:
 
     def _site_ready(self, site: str, now: float) -> bool:
         if now < self._cool_until.get(site, 0.0):
+            return False
+        if not self.pacer.ready(site, now):
             return False
         if now < self._gentle_until.get(site, 0.0):
             return now - self._site_last.get(site, float("-inf")) >= GENTLE_GAP
@@ -524,10 +574,22 @@ class JobQueue:
                     asked.append(job)
             ready = sum(j.link_state == "have" and j.id not in self.tasks for j in queued)
             free = self.max_jobs - running - len(asked) - ready
+            busy: dict[str, int] = {}
+            for j in [*asked, *(j for j in queued if j.link_state == "have")]:
+                busy[site_of(j)] = busy.get(site_of(j), 0) + 1
+            for j in self.db.list("running"):
+                busy[site_of(j)] = busy.get(site_of(j), 0) + 1
             need = [
                 j for j in queued if j.link_state == "need" and self._site_ready(site_of(j), now)
             ]
-            for job in need[: max(0, free)]:
+            for job in need:
+                if free <= 0:
+                    break
+                site = site_of(job)
+                if (cap := self.pacer.cap(site)) and busy.get(site, 0) >= cap:
+                    continue  # a backed-off site is asked for one link at a time
+                busy[site] = busy.get(site, 0) + 1
+                free -= 1
                 self.db.update(job.id, link_state="asked")
                 self._asked_at[job.id] = now
                 asked.append(job)
@@ -543,7 +605,8 @@ class JobQueue:
             self.db.update(
                 job_id, url=url, headers=json.dumps({**job.headers, **headers}), link_state="have"
             )
-            self._asked_at.pop(job_id, None)
+            if (asked := self._asked_at.pop(job_id, None)) is not None:
+                self._replied(site_of(job), self._time() - asked)  # how long the site made us wait
         self.emit(job_id)
         self._wake.set()
 
@@ -620,6 +683,7 @@ class JobQueue:
 
     async def _run(self, job: Job, lock) -> None:
         log.info("job %s started (%s)", job.id, job.kind)
+        job = self._with_cookies(job)
         limits = httpx.Limits(max_connections=None, max_keepalive_connections=None)
         try:
             async with httpx.AsyncClient(timeout=self.timeout, limits=limits) as client:
@@ -723,6 +787,7 @@ class JobQueue:
                 self.db.mark_finished(job.page_url)
         log.info("job %s done: %s", job_id, path)
         self.site_ok(site_of(job))
+        self._first_reply.pop(job_id, None)
         self._limited.pop(job_id, None)
         self._ran = True
         _remove_parts(job)
@@ -736,6 +801,7 @@ class JobQueue:
                 self._discard(job_id)
             self.emit(job_id)
         finally:
+            self._first_reply.pop(job_id, None)
             self._drop_compressed(job_id)
             lock.close()
             del self.tasks[job_id]
@@ -768,6 +834,8 @@ class JobQueue:
     ) -> None:
         if eta is None and kind != "stream" and size is not None and speed > 0:
             eta = (size - done) / speed
+        if done > 0 and (first := self._first_reply.pop(job_id, None)):
+            self._replied(first[0], self._time() - first[1])  # time to the first byte
         self._publish(Event(job_id, "running", done, size, speed, eta, kind=kind))
 
     def _publish_queue(self, event: QueueEvent) -> None:

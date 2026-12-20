@@ -294,6 +294,7 @@ async def test_page_downloads_run_two_at_a_time_and_apart(tmp_path, monkeypatch)
     monkeypatch.setattr(queue, "download", engine)
     async with Manager(tmp_path / "jobs.db", site_gap=0.3) as manager:
         manager.max_jobs = 5
+        manager._queue.pacer.rng = lambda: 0.5  # no jitter: the gap is exact
         for n in range(3):
             manager.add(f"http://x/watch/{n}", kind="ytdlp")
         manager.add("http://x/file.bin")
