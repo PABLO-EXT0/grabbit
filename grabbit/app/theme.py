@@ -124,7 +124,9 @@ def apply(app, mode: str = "dark") -> Palette:
     """Apply the Smoked Obsidian Gold dark stylesheet to a QApplication."""
     palette = resolve(mode)
     use(palette)
-    app.setStyleSheet(stylesheet(palette))
+    sheet = stylesheet(palette)
+    if app.styleSheet() != sheet:
+        app.setStyleSheet(sheet)
     return palette
 
 

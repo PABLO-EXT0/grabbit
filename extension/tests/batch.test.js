@@ -117,7 +117,7 @@ test("a failure of the newest job does not reduce the concurrency", async () => 
 
 test("an old app is sent videos one at a time, a gap apart", async () => {
   const w = world({ legacy: true });
-  const out = await K.runBatch(links(3), { ...w.o, gapMs: 5000 });
+  const out = await K.runBatch(links(3), { ...w.o, gapMs: 5000, rand: () => 0.5 });
   assert.deepEqual(w.log, ["resolve 0", "send 0", "resolve 1", "send 1", "resolve 2", "send 2"]);
   assert.equal(out.sent, 3);
   assert.ok(w.clock >= 15000);

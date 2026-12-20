@@ -250,7 +250,12 @@ def apply_palette(app: QApplication, palette: theme.Palette | None = None) -> No
 
     dark = theme.DARK if palette is None else palette
     theme.use(dark)
-    app.setStyle("Fusion")
+    sheet = theme.stylesheet(dark)
+    if app.property("_grabbit_palette") == dark.name and app.styleSheet() == sheet:
+        return
+    app.setProperty("_grabbit_palette", dark.name)
+    if app.style() is None or app.style().objectName().lower() != "fusion":
+        app.setStyle("Fusion")
     qt = QPalette()
     Role = QPalette.ColorRole
     for role, color in {
@@ -272,7 +277,7 @@ def apply_palette(app: QApplication, palette: theme.Palette | None = None) -> No
     for role in (Role.WindowText, Role.Text, Role.ButtonText):
         qt.setColor(QPalette.ColorGroup.Disabled, role, QColor(dark.muted))
     app.setPalette(qt)
-    app.setStyleSheet(theme.stylesheet(dark))
+    app.setStyleSheet(sheet)
 
 
 CLIP_REOFFER = 60.0  # seconds before a dismissed copied link may be offered again
