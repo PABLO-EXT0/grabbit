@@ -37,6 +37,8 @@ import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -51,6 +53,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -121,6 +124,8 @@ fun DownloadsScreen(
     compressStatus: Map<Long, String> = emptyMap(),
     compressPreset: com.grabbit.android.data.prefs.CompressMode = com.grabbit.android.data.prefs.CompressMode.OFF,
     onCompress: (List<DownloadJob>, com.grabbit.android.data.prefs.CompressMode) -> Unit = { _, _ -> },
+    keepAwake: Boolean = false,
+    onKeepAwakeChange: (Boolean) -> Unit = {},
     actions: JobActions
 ) {
     var showCompress by rememberSaveable { mutableStateOf(false) }
@@ -199,6 +204,14 @@ fun DownloadsScreen(
                     } else {
                         IconButton(onClick = { if (searching) closeSearch() else searching = true }) {
                             Icon(Icons.Default.Search, contentDescription = "Search")
+                        }
+                        IconButton(onClick = { onKeepAwakeChange(!keepAwake) }) {
+                            Icon(
+                                if (keepAwake) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                contentDescription = if (keepAwake) "Wake on: screen stays awake while downloading. Tap to turn off"
+                                else "Wake off. Tap to keep screen awake while downloading",
+                                tint = if (keepAwake) GrabbitColors.Accent else LocalContentColor.current
+                            )
                         }
                         IconButton(onClick = { onOpenPlaylistUrl("") }) {
                             Icon(Icons.Default.PlaylistPlay, contentDescription = "Add playlist")
