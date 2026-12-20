@@ -165,7 +165,7 @@ test("stop ends the batch after the current item", async () => {
 
 test("an old app (Unknown request.) gets a fixed gap instead of status polls", async () => {
   const w = world({ legacy: true });
-  const out = await K.runBatch(links(2), { ...w.o, gapMs: 5000 });
+  const out = await K.runBatch(links(2), { ...w.o, gapMs: 5000, rand: () => 0.5 });
   assert.equal(out.legacy, true);
   assert.equal(out.sent, 2);
   assert.ok(w.clock >= 10000);
@@ -259,6 +259,7 @@ test("sendAll gives an old app a gap after each video", async () => {
     send: async () => ({ ok: true }),
     sleep: async (ms) => void gaps.push(ms),
     gapMs: 7,
+    rand: () => 0.5,
   });
   assert.equal(out.legacy, true);
   assert.deepEqual(gaps, [7, 7]);
@@ -272,6 +273,7 @@ test("sendAll waits the gap before retrying a failed resolve", async () => {
     send: async () => ({ ok: true, id: 1 }),
     sleep: async (ms) => void sleeps.push(ms),
     gapMs: 1234,
+    rand: () => 0.5,
   });
   assert.equal(out.sent, 1);
   assert.deepEqual(sleeps, [1234]);
@@ -290,6 +292,7 @@ test("sendAll retries four times with a growing pause", async () => {
     send: async () => ({ ok: true, id: 1 }),
     sleep: async (ms) => void sleeps.push(ms),
     gapMs: 10,
+    rand: () => 0.5,
   });
   assert.deepEqual(sleeps, [10, 20, 30]);
   assert.equal(out.sent, 1);

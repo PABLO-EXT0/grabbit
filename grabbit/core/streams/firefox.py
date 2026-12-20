@@ -69,13 +69,26 @@ def _copy_normal_cookies(source: str, folder: str) -> None:
 
 
 @asynccontextmanager
-async def cookie_options(browser: str) -> AsyncIterator[list[str]]:
-    """yt-dlp's options to use the sign-in of `browser`; none when it is off or unknown.
-    Hold it for one yt-dlp run: the copy of the Firefox cookies is deleted on leaving."""
+async def cookie_options(browser: str, cookies_file: str = "") -> AsyncIterator[list[str]]:
+    """yt-dlp's options to use the sign-in of `browser`, else the cookies.txt `cookies_file`;
+    none when both are off. Hold it for one yt-dlp run: the copies are deleted on leaving."""
     from .ytdlp import BROWSERS  # late: ytdlp imports this module
 
     if browser not in BROWSERS:
-        yield []
+        if not cookies_file:
+            yield []
+            return
+        # yt-dlp rewrites the file it is given, so it gets a private copy, never the user's file
+        copy_folder = tempfile.mkdtemp(prefix="grabbit-cookies-")
+        try:
+            target = os.path.join(copy_folder, "cookies.txt")
+            try:
+                await asyncio.to_thread(shutil.copyfile, cookies_file, target)
+                yield ["--cookies", target]
+            except OSError:
+                yield []
+        finally:
+            shutil.rmtree(copy_folder, ignore_errors=True)
         return
     folder = None
     try:

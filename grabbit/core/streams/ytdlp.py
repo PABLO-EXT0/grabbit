@@ -187,7 +187,9 @@ async def _download_with_ytdlp(db: Database, job: Job, seen: dict, *, retries, i
         work.mkdir(exist_ok=True)  # yt-dlp resumes from what is already in it
         (work / "title.txt").unlink(missing_ok=True)
         # A new copy of the cookies for each run, so that a retry sees the newest.
-        async with cookie_options(db.setting("cookies_from_browser", "")) as cookies:
+        async with cookie_options(
+            db.setting("cookies_from_browser", ""), db.setting("cookies_file", "")
+        ) as cookies:
             command = [program, *options, *cookies, "--", page_url]
             code, errors = await _run(command, work, db, job.id, interval, report)
         if not code:

@@ -160,3 +160,25 @@ test("a rate-limited page is reported as rate_limited with retry_after, and the 
   assert.equal(failed.find((m) => m.id === 1).retry_after, 42);
   assert.equal(resolved, 2); // jobs 1 and 3; job 2 skipped, other site unaffected
 });
+
+test("links are paced per site: a limit on one site widens only its gap", async () => {
+  const { createPacers } = globalThis.GrabbitKVS;
+  const pacers = createPacers({ rand: () => 0.5 });
+  const delivered = [];
+  const sleeps = [];
+  const answers = [{ ok: true, jobs: [{ id: 1, page_url: "https://a.test/v/1" }, { id: 2, page_url: "https://b.test/v/2" }], waiting: false }];
+  const loop = createLinkLoop({
+    pacers,
+    ask: async (m) => (m.type === "links_wanted" ? answers.shift() ?? { ok: true, jobs: [], waiting: false } : { ok: true }),
+    resolve: async (job) => {
+      if (job.id === 1) throw Object.assign(new Error("429"), { rateLimited: true, retryAfter: 20 });
+      return { url: "https://cdn.test/x.mp4" };
+    },
+    deliver: async (id) => (delivered.push(id), { ok: true }),
+    sleep: async (ms) => void sleeps.push(ms),
+  });
+  await loop.run();
+  assert.deepEqual(delivered, [2]);
+  assert.ok(pacers.gap("https://a.test/") >= 2000);
+  assert.equal(pacers.gap("https://b.test/"), 0);
+});
