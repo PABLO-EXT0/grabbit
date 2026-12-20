@@ -2,6 +2,7 @@ package com.grabbit.android.engine
 
 import java.io.IOException
 import android.content.Context
+import com.grabbit.android.core.Pacing
 import com.grabbit.android.core.BrowserCompat
 import com.grabbit.android.core.Categories
 import com.grabbit.android.core.DirectDiagnostics
@@ -56,8 +57,6 @@ object InBrowserDownloader {
      * so several jobs transfer at once.
      */
     private val one = Mutex()
-    /** Job starts are spaced out: a playlist of page-resolved videos must not look like a burst. */
-    private val startGate = com.grabbit.android.service.SpacedGate(InBrowser.START_GAP_MS)
     private val random = SecureRandom()
     private val ackScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     /** How long the page may take to find the fresh /get_video/ link. */
@@ -154,7 +153,8 @@ object InBrowserDownloader {
         var backoff = 2_000L
         var storageTried = false
         var storageLimited = 0
-        startGate.pass()
+        // Starts are spaced per host (jittered, wider after a 429/403): a playlist must not look like a burst.
+        Pacing.pass(host, InBrowser.START_GAP_MS)
         DirectDiagnostics.recordInBrowser(job.id, "start")
         while (true) {
             currentCoroutineContext().ensureActive()
@@ -174,9 +174,10 @@ object InBrowserDownloader {
             if (!storageTried) {
                 // Primary path: let the browser follow /get_video/, take the storage link it lands on, download that here.
                 when (val r = viaStorage(handle, httpClient, dao, job, pageUrl, workDir, cookieFor, onProgress)) {
-                    is Storage.Done -> return r.file
+                    is Storage.Done -> { Pacing.succeeded(host, InBrowser.START_GAP_MS); return r.file }
                     is Storage.RateLimited -> {
                         val wait = InBrowser.rateWaitMs(storageLimited++, r.error)
+                        Pacing.report(host, r.error ?: "HTTP 429", InBrowser.START_GAP_MS)
                         DirectDiagnostics.recordInBrowser(job.id, "rate-limited", null, 0, 0, 0, "storage, waiting ${wait / 1000} s")
                         dao.updateStatus(job.id, JobStatus.RUNNING, InBrowser.RATE_LIMIT_TEXT)
                         delay(wait)
@@ -279,6 +280,7 @@ object InBrowserDownloader {
                 // The site is rate-limiting (403/429/bot check): wait and ask again, never solve or get around it.
                 if (answer != null && answer.url == null && InBrowser.isRateLimited(answer.error) && rateTries < InBrowser.RATE_MAX_TRIES) {
                     val wait = InBrowser.rateWaitMs(rateTries++, answer.error)
+                    Pacing.report(BrowserCompat.hostOf(pageUrl), answer.error, InBrowser.START_GAP_MS)
                     DirectDiagnostics.recordInBrowser(job.id, "rate-limited", null, 0, 0, 0, "try $rateTries, waiting ${wait / 1000} s")
                     dao.updateStatus(job.id, JobStatus.RUNNING, InBrowser.RATE_LIMIT_TEXT)
                     // The capture lock stays held: no new job starts resolving while the site is rate-limiting.
@@ -347,6 +349,7 @@ object InBrowserDownloader {
                 val msg = e.message.orEmpty()
                 if (msg == KvsResolver.LINK_EXPIRED || msg.contains("403")) {
                     DirectDiagnostics.recordInBrowser(job.id, "storage-refused", storageUrl, 403, 0, 0, msg)
+                    Pacing.shared.limited(BrowserCompat.hostOf(pageUrl) ?: "", null, InBrowser.START_GAP_MS)
                     Storage.Fallback("the storage link answered 403")
                 } else {
                     DirectDiagnostics.recordInBrowser(job.id, "storage-failed", storageUrl, 0, 0, 0, msg)

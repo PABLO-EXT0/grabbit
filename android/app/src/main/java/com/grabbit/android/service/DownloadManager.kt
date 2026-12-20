@@ -5,7 +5,9 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import com.grabbit.android.core.Categories
+import com.grabbit.android.core.HostPacer
 import com.grabbit.android.core.InBrowser
+import com.grabbit.android.core.Pacing
 import com.grabbit.android.core.Progress
 import com.grabbit.android.core.Quality
 import com.grabbit.android.core.RetryPolicy
@@ -57,7 +59,6 @@ class DownloadManager(
     private val activeTasks = ConcurrentHashMap<Long, Job>()
     private val retries = ConcurrentHashMap<Long, Int>()
     private val queueMutex = Mutex()
-    private val siteGate = SpacedGate(SITE_GAP_MS)
     private var lastNotificationMs = 0L
 
     private val connectivity by lazy { context.getSystemService(ConnectivityManager::class.java) }
@@ -340,6 +341,8 @@ class DownloadManager(
         try {
             val exportedPath = when (job.kind) {
                 JobKind.FILE -> {
+                    // No extra spacing normally; waits out a host that is being backed off (429/403, Retry-After).
+                    Pacing.pass(Pacing.hostFor(job.url, job.pageUrl), 0L)
                     SegmentedDownloader.download(
                         context = context,
                         httpClient = httpClient,
@@ -366,10 +369,12 @@ class DownloadManager(
                 JobKind.STREAM, JobKind.YTDLP -> {
                     awaitEngine()
                     var lastWriteMs = 0L
+                    val host = Pacing.hostFor(job.url, job.pageUrl)
                     val (path, size) = YtDlpEngine.retryDeadLinks(
-                        beforeRetry = { YtDlpEngine.discardPartial(context, job.id) }
+                        beforeRetry = { YtDlpEngine.discardPartial(context, job.id) },
+                        host = host
                     ) {
-                        if (job.kind == JobKind.YTDLP) siteGate.pass()
+                        Pacing.pass(host, if (job.kind == JobKind.YTDLP) Pacing.PAGE_GAP_MS else 0L)
                         YtDlpEngine.download(
                             context = context,
                             job = job,
@@ -406,6 +411,7 @@ class DownloadManager(
             retries.remove(job.id)
             dao.updateStatus(job.id, JobStatus.DONE, null)
             memory.addFinished(job.url, finalPath)
+            Pacing.succeeded(Pacing.hostFor(job.url, job.pageUrl))
             runCatching { Alerts.finished(context, job.id, finalName.ifBlank { job.title }, finalPath) }
         } catch (_: CancellationException) {
             // Pause or cancel already updated status
@@ -413,6 +419,7 @@ class DownloadManager(
             // Pause/cancel kills yt-dlp, which throws its own exception: that is not a failure.
             currentCoroutineContext().ensureActive()
             // Interrupted (screen off, network dropped): wait and queue it again instead of failing it.
+            Pacing.report(Pacing.hostFor(job.url, job.pageUrl), e.message)
             val tried = retries[job.id] ?: 0
             if (RetryPolicy.shouldRetry(e, tried)) {
                 retries[job.id] = tried + 1
@@ -446,7 +453,6 @@ class DownloadManager(
         // shortcut: fixed limits for every site; make them settings if one still refuses.
         private val BUSY = setOf("Waiting…", "Compressing…")
         private const val MAX_SITE_JOBS = 2
-        private const val SITE_GAP_MS = 5_000L
 
         /**
          * In-browser (webview) jobs queued or running keep the foreground service alive even in the gaps
@@ -455,18 +461,35 @@ class DownloadManager(
         internal fun keepServiceFor(pending: List<DownloadJob>, held: Boolean): Boolean =
             !held && pending.any { it.kind == JobKind.WEBVIEW && (it.status == JobStatus.QUEUED || it.status == JobStatus.RUNNING) }
 
-        /** The queued jobs to start now: oldest first, with page downloads held to MAX_SITE_JOBS. */
-        internal fun pickStarts(pending: List<DownloadJob>, active: Set<Long>, slots: Int): List<DownloadJob> {
-            var siteJobs = pending.count { it.kind == JobKind.YTDLP && it.id in active }
+        /**
+         * The queued jobs to start now: oldest first, with page downloads held to MAX_SITE_JOBS per host, and any
+         * job held to one per host while that host is being backed off ([pacer] widened after a 429/403).
+         */
+        internal fun pickStarts(
+            pending: List<DownloadJob>,
+            active: Set<Long>,
+            slots: Int,
+            pacer: HostPacer = Pacing.shared
+        ): List<DownloadJob> {
+            fun hostOf(j: DownloadJob) = Pacing.hostFor(j.url, j.pageUrl) ?: ""
+            val pageJobs = HashMap<String, Int>()
+            val allJobs = HashMap<String, Int>()
+            for (j in pending) if (j.id in active) {
+                allJobs.merge(hostOf(j), 1, Int::plus)
+                if (j.kind == JobKind.YTDLP) pageJobs.merge(hostOf(j), 1, Int::plus)
+            }
             val picked = mutableListOf<DownloadJob>()
             for (job in pending) {
                 if (picked.size >= slots) break
                 if (job.status != JobStatus.QUEUED || job.id in active) continue
-                // In-browser jobs run up to the user's downloads-at-once setting: only their link capture is serialized.
+                val host = hostOf(job)
+                if (host.isNotEmpty() && pacer.widened(host) && (allJobs[host] ?: 0) >= pacer.cap(host, Int.MAX_VALUE)) continue
+                // In-browser jobs run up to the user's downloads-at-once setting: only their link capture is paced.
                 if (job.kind == JobKind.YTDLP) {
-                    if (siteJobs >= MAX_SITE_JOBS) continue
-                    siteJobs++
+                    if ((pageJobs[host] ?: 0) >= MAX_SITE_JOBS) continue
+                    pageJobs.merge(host, 1, Int::plus)
                 }
+                allJobs.merge(host, 1, Int::plus)
                 picked += job
             }
             return picked
