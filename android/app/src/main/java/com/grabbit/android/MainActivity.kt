@@ -102,6 +102,7 @@ class MainActivity : ComponentActivity() {
                 val browserUrl by viewModel.browserUrl.collectAsState()
                 val browserTitle by viewModel.browserTitle.collectAsState()
                 val ytDlpUpdateStatus by viewModel.ytDlpUpdateStatus.collectAsState()
+                val cookieStatus by viewModel.cookieStatus.collectAsState()
                 val update by updates.state.collectAsState()
 
                 var currentTab by remember { mutableStateOf("downloads") }
@@ -252,7 +253,10 @@ class MainActivity : ComponentActivity() {
                                 onCheckUpdate = { updates.check() },
                                 onInstallUpdate = updates::install,
                                 onCheckUpdatesChange = { viewModel.updateCheckUpdates(it) },
-                                onThemeModeChange = viewModel::updateThemeMode
+                                onThemeModeChange = viewModel::updateThemeMode,
+                                cookieStatus = cookieStatus,
+                                onImportCookies = viewModel::importCookies,
+                                onClearCookies = viewModel::clearCookies
                             )
                         }
                     }

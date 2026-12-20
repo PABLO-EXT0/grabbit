@@ -4,6 +4,7 @@ import com.grabbit.android.core.InBrowser
 import android.content.Context
 import com.grabbit.android.core.BrowserSession
 import com.grabbit.android.core.Categories
+import com.grabbit.android.core.Cookies
 import com.grabbit.android.core.DirectDiagnostics
 import com.grabbit.android.core.KvsPage
 import com.grabbit.android.core.KvsResolver
@@ -93,7 +94,7 @@ object SegmentedDownloader {
     private suspend fun freshLink(job: DownloadJob, httpClient: OkHttpClient): DownloadJob? = withContext(Dispatchers.IO) {
         val page = job.pageUrl ?: return@withContext null
         val headers = parseHeaders(job.headersJson)
-        val cookie = if (BrowserSession.HEADER in headers) browserCookies(page) else null
+        val cookie = Cookies.forUrl(page, useWebView = BrowserSession.HEADER in headers)
         val resolved = try {
             KvsResolver.resolveWithCookies(page, cookie, headers["User-Agent"], httpClient)
         } catch (e: KvsResolver.NoVideoException) {
@@ -108,7 +109,7 @@ object SegmentedDownloader {
         dao: JobDao,
         job: DownloadJob,
         workDir: File,
-        cookieFor: (String) -> String? = ::browserCookies,
+        cookieFor: (String) -> String? = { Cookies.forUrl(it) },
         forceSingle: Boolean = false,
         onProgress: suspend (downloaded: Long, total: Long, percent: Float, speedBps: Long) -> Unit
     ): File {
@@ -122,7 +123,7 @@ object SegmentedDownloader {
         val probe = probeUrl(net, job.url, headers)
         val expectsFile = urlName.substringAfterLast('.', "").lowercase() !in setOf("html", "htm", "php")
         check(!(expectsFile && probe.contentType == "text/html" && probe.fileName == null)) {
-            "The server sent a web page instead of the file (expired link, or the site needs a sign-in)."
+            Cookies.withSignInHint("The server sent a web page instead of the file (expired link, or the site needs a sign-in).", job.url)
         }
 
         workDir.mkdirs()
@@ -301,9 +302,6 @@ object SegmentedDownloader {
     internal fun refusal(code: Int): String =
         if (code == 410) KvsResolver.LINK_EXPIRED else "Server refused the download (HTTP $code)"
 
-    private fun browserCookies(url: String): String? =
-        runCatching { android.webkit.CookieManager.getInstance().getCookie(url) }.getOrNull()
-
     /** An open answer plus what was sent; [close] releases the connection. */
     internal class Opened(
         val response: Response, val method: String, val finalUrl: String,
@@ -319,7 +317,12 @@ object SegmentedDownloader {
      * Requests with redirects followed by hand, so every hop keeps the Referer and User-Agent, the job's
      * cookies go only to the link's own site, and another site gets only its own browser cookies.
      */
-    internal class Net(client: OkHttpClient, private val origin: String, private val cookieFor: (String) -> String?) {
+    internal class Net(
+        client: OkHttpClient,
+        private val origin: String,
+        private val cookieFor: (String) -> String?,
+        private val savedFor: (String) -> String? = { Cookies.saved(it) },
+    ) {
         private val plain = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
 
         fun open(method: String, url: String, headers: Map<String, String>, range: String?): Opened {
@@ -341,8 +344,10 @@ object SegmentedDownloader {
                         }
                     }
                 }
-                if (!cookie && hop > 0 && referer) {
-                    cookieFor(current)?.takeIf { it.isNotBlank() }?.let { b.header("Cookie", it); cookie = true }
+                if (!cookie) {
+                    // Saved sign-in cookies go to their own host on any hop; the browser's only after a redirect.
+                    val extra = if (hop > 0 && referer) cookieFor(current) else savedFor(current)
+                    extra?.takeIf { it.isNotBlank() }?.let { b.header("Cookie", it); cookie = true }
                 }
                 if (headers.keys.none { it.equals("Accept", true) }) b.header("Accept", "*/*")
                 if (range != null) b.header("Range", range)
@@ -397,7 +402,7 @@ object SegmentedDownloader {
                     val type = mediaType(resp)
                     if (type == "text/html") {
                         opened.recordFailure()
-                        error("The server sent a web page instead of the file (expired link, or the site needs a sign-in).")
+                        error(Cookies.withSignInHint("The server sent a web page instead of the file (expired link, or the site needs a sign-in).", job.url))
                     }
                     if (resp.code == 206) {
                         val cr = resp.header("Content-Range").orEmpty()

@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
@@ -83,7 +85,10 @@ fun SettingsScreen(
     onCheckUpdate: () -> Unit,
     onInstallUpdate: () -> Unit,
     onCheckUpdatesChange: (Boolean) -> Unit,
-    onThemeModeChange: (ThemeMode) -> Unit = {}
+    onThemeModeChange: (ThemeMode) -> Unit = {},
+    cookieStatus: String = "",
+    onImportCookies: (Uri) -> Unit = {},
+    onClearCookies: () -> Unit = {}
 ) {
     var query by remember { mutableStateOf("") }
     val q = query.trim()
@@ -130,7 +135,7 @@ fun SettingsScreen(
                 "quality", "resolution", "playlist", "wifi", "wi-fi", "network", "metered",
                 "categorize", "subfolders", "clipboard", "link", "organization", "downloads", "list", "size", "audio")
             val systemShown = show("background", "battery", "updates", "release", "version",
-                "yt-dlp", "engine", "grabbit")
+                "yt-dlp", "engine", "grabbit", "cookies", "sign-in", "sign in", "login", "account")
 
             if (appearanceShown) GroupHeader("Appearance")
             SettingCard(title = "Theme", visible = appearanceShown) {
@@ -269,6 +274,30 @@ fun SettingsScreen(
             }
 
             if (systemShown) GroupHeader("System")
+            SettingCard(title = "Sign-in cookies", visible = show("cookies", "sign-in", "sign in", "login", "account")) {
+                val pickCookies = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                    if (uri != null) onImportCookies(uri)
+                }
+                Text(
+                    "Import a cookies.txt (Netscape format) to download from sites that need a sign-in. " +
+                        "Each cookie is sent only to its own site, and signing in on the Browser tab works too.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = GrabbitColors.Muted
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(cookieStatus, style = MaterialTheme.typography.bodyMedium, color = GrabbitColors.Text)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { pickCookies.launch(arrayOf("*/*")) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = GrabbitColors.Accent,
+                            contentColor = GrabbitColors.AccentText
+                        )
+                    ) { Text("Import cookies.txt") }
+                    OutlinedButton(onClick = onClearCookies) { Text("Clear") }
+                }
+            }
             SettingCard(title = "Background & Battery", visible = show("background", "battery")) {
                 val context = LocalContext.current
                 val lifecycleOwner = LocalLifecycleOwner.current

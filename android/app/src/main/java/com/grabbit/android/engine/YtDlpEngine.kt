@@ -2,10 +2,10 @@ package com.grabbit.android.engine
 
 import kotlinx.coroutines.CancellationException
 import android.content.Context
-import android.webkit.CookieManager
 import android.webkit.WebSettings
 import com.grabbit.android.core.BrowserSession
 import com.grabbit.android.core.Categories
+import com.grabbit.android.core.Cookies
 import com.grabbit.android.core.FacebookResolver
 import com.grabbit.android.core.KvsResolver
 import com.grabbit.android.core.Quality
@@ -30,7 +30,8 @@ object YtDlpEngine {
 
     const val SIGN_IN = "The site wants proof that you are not a robot. Open the video in Grabbit's " +
         "Browser tab, sign in there, and start the download from that page: Grabbit then uses " +
-        "that sign-in for this site only. YouTube can restrict an account that is used for downloading."
+        "that sign-in for this site only (or import a cookies.txt in Settings > Sign-in cookies). " +
+        "YouTube can restrict an account that is used for downloading."
 
     fun processId(jobId: Long): String = "grabbit_job_$jobId"
 
@@ -82,7 +83,7 @@ object YtDlpEngine {
         val headers = parseHeaders(job.headersJson)
         val fromBrowser = BrowserSession.HEADER in headers
         val ua = headers["User-Agent"] ?: runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull()
-        val pageCookie = if (fromBrowser) runCatching { CookieManager.getInstance().getCookie(job.url) }.getOrNull() else null
+        val pageCookie = Cookies.forUrl(job.url, useWebView = fromBrowser)
         val client = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
         val resolved = try {
             KvsResolver.resolveWithCookies(job.url, pageCookie, ua, client)
@@ -104,7 +105,7 @@ object YtDlpEngine {
             .build()
         // Cookies of the page host and of the storage host (re-read per redirect hop), plus the page's Set-Cookie.
         val session = KvsResolver.withSession(client, resolved.pageUrl, resolved.setCookies) { u ->
-            if (fromBrowser) CookieManager.getInstance().getCookie(u) else null
+            Cookies.forUrl(u, useWebView = fromBrowser)
         }
         val call = session.newCall(request)
         directCalls[job.id] = call
@@ -114,7 +115,7 @@ object YtDlpEngine {
                 if (!resp.isSuccessful) throw IllegalStateException("HTTP Error ${resp.code}")
                 val body = resp.body ?: throw IllegalStateException("The server sent an empty file.")
                 check(!(body.contentType()?.subtype == "html")) {
-                    "The server sent a web page instead of the video (expired link, or the site needs a sign-in)."
+                    Cookies.withSignInHint("The server sent a web page instead of the video (expired link, or the site needs a sign-in).", job.url)
                 }
                 val total = body.contentLength()
                 var done = 0L
@@ -255,9 +256,7 @@ object YtDlpEngine {
     /** A Facebook share link becomes the page it leads to; a sign-in wall says so. Other links are untouched. */
     private fun resolveShareLink(job: DownloadJob): DownloadJob {
         if (!FacebookResolver.isShareLink(job.url)) return job
-        val cookie = if (BrowserSession.HEADER in parseHeaders(job.headersJson)) {
-            runCatching { CookieManager.getInstance().getCookie(job.url) }.getOrNull()
-        } else null
+        val cookie = Cookies.forUrl(job.url, useWebView = BrowserSession.HEADER in parseHeaders(job.headersJson))
         val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build()
         val target = try {
             FacebookResolver.resolve(job.url, cookie, client)
@@ -267,10 +266,9 @@ object YtDlpEngine {
         return if (target == job.url) job else job.copy(url = target)
     }
 
-    /** The cookies the in-app browser holds for this link now, if the download was started there. */
+    /** The saved sign-in cookies for this link, plus the in-app browser's if the download was started there. */
     private fun browserCookies(job: DownloadJob): String? {
-        if (BrowserSession.HEADER !in parseHeaders(job.headersJson)) return null
-        val header = runCatching { CookieManager.getInstance().getCookie(job.url) }.getOrNull()
+        val header = Cookies.forUrl(job.url, useWebView = BrowserSession.HEADER in parseHeaders(job.headersJson))
         return BrowserSession.cookieFile(job.url, header)
     }
 
