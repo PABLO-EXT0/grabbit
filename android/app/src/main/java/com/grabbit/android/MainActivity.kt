@@ -111,6 +111,13 @@ class MainActivity : ComponentActivity() {
                 var playlistFromBrowser by remember { mutableStateOf(false) }
                 val browser by viewModel.browser.collectAsState()
 
+                val activeCount = jobs.count { it.status == com.grabbit.android.data.model.JobStatus.RUNNING }
+                val keepOn = com.grabbit.android.core.shouldKeepScreenOn(settings.keepAwake, activeCount)
+                androidx.compose.runtime.DisposableEffect(keepOn) {
+                    if (keepOn) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    onDispose { window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+                }
+
                 Scaffold(
                     modifier = Modifier.background(glowBackground()),
                     containerColor = Color.Transparent,
@@ -212,6 +219,8 @@ class MainActivity : ComponentActivity() {
                                     playlistFromBrowser = false
                                     playlistDialogUrl = url
                                 },
+                                keepAwake = settings.keepAwake,
+                                onKeepAwakeChange = viewModel::setKeepAwake,
                                 onPauseAll = viewModel::pauseAll,
                                 onResumeAll = viewModel::resumeAll,
                                 onShare = viewModel::shareFiles,

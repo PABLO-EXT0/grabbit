@@ -94,6 +94,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun compressLater(jobs: List<DownloadJob>, mode: com.grabbit.android.data.prefs.CompressMode) =
         downloadManager.compressLater(jobs, mode)
 
+    fun setKeepAwake(enabled: Boolean) = viewModelScope.launch { settingsRepo.setKeepAwake(enabled) }
+
     fun updateWifiOnly(enabled: Boolean) = viewModelScope.launch {
         settingsRepo.setWifiOnly(enabled)
         downloadManager.pumpQueue()
