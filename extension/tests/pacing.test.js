@@ -125,3 +125,15 @@ test("runBatch spaces the next video by the host's gap and widens it after a lim
   assert.equal(out.sent, 2);
   assert.ok(sleeps.some((ms) => ms >= 5000), "the retry waited for Retry-After");
 });
+
+test("take subtracts the time already passed since the host's last request", () => {
+  let t = 1000000;
+  const p = K.createPacers({ base: 2000, rand: mid, now: () => t });
+  const url = "https://s.test/a";
+  assert.equal(p.take(url), 2000); // first request: the full gap
+  t += 2000 + 700; // it started, and 700 ms more went by
+  assert.equal(p.take(url), 1300);
+  t += 5000; // longer than the gap since the last one
+  assert.equal(p.take(url), 0);
+  assert.equal(p.take("https://other.test/a"), 2000); // another host has its own clock
+});
