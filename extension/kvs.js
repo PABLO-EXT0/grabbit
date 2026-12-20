@@ -587,7 +587,7 @@
    * good replies. Each host has its own state, so one site's block never slows another.
    *   base (ms, default 0: no extra spacing), rand() -> [0, 1) (seedable in tests), jitter (0.3).
    */
-  function createPacers({ base = 0, rand = Math.random, jitter = 0.3, decayAfter = 5, maxMs = 60000, slowRatio = 4, slowMinMs = 1000 } = {}) {
+  function createPacers({ base = 0, rand = Math.random, jitter = 0.3, decayAfter = 5, maxMs = 60000, slowRatio = 4, slowMinMs = 1000, now = Date.now } = {}) {
     const hosts = new Map();
     const hostOf = (url) => {
       try {
@@ -598,7 +598,7 @@
     };
     const state = (url) => {
       const h = hostOf(url);
-      if (!hosts.has(h)) hosts.set(h, { gap: base, streak: 0, avg: null, n: 0, hold: 0 });
+      if (!hosts.has(h)) hosts.set(h, { gap: base, streak: 0, avg: null, n: 0, hold: 0, last: null });
       return hosts.get(h);
     };
     const jittered = (ms) => Math.max(0, Math.round(ms * (1 + jitter * (2 * rand() - 1))));
@@ -630,11 +630,17 @@
         }
         return slow;
       },
-      /** Milliseconds to wait before the next request to this host: the jittered gap, and any Retry-After. */
+      /**
+       * Milliseconds to wait before the next request to this host: the jittered gap minus the time
+       * already passed since this host's last request started, and any Retry-After.
+       */
       take(url) {
         const s = state(url);
-        const wait = Math.max(jittered(s.gap), s.hold);
+        const t = now();
+        const elapsed = s.last === null ? 0 : Math.max(0, t - s.last);
+        const wait = Math.max(0, jittered(s.gap) - elapsed, s.hold);
         s.hold = 0;
+        s.last = t + wait;
         return wait;
       },
     };
@@ -660,7 +666,7 @@
     const idleMs = o.idleMs ?? 30 * 60 * 1000;
     const gapMs = o.gapMs ?? 5000;
     const now = o.now ?? Date.now;
-    const pacers = o.pacers ?? createPacers({ base: o.paceMs ?? 0, rand: o.rand });
+    const pacers = o.pacers ?? createPacers({ base: o.paceMs ?? 0, rand: o.rand, now: o.now });
     const gap = () => o.sleep(pacers.jittered(gapMs));
     const out = { sent: 0, failed: 0, skipped: 0, stopped: false, legacy: false, error: "" };
     let cap = Math.max(1, Math.floor(o.concurrency ?? 3));
@@ -765,7 +771,7 @@
   async function sendAll(links, o) {
     const gapMs = o.gapMs ?? 5000;
     const now = o.now ?? Date.now;
-    const pacers = o.pacers ?? createPacers({ base: o.paceMs ?? 0, rand: o.rand });
+    const pacers = o.pacers ?? createPacers({ base: o.paceMs ?? 0, rand: o.rand, now: o.now });
     const out = { sent: 0, skipped: 0, failed: 0, stopped: false, legacy: false, error: "" };
     for (const [i, link] of links.entries()) {
       if (o.stopped?.()) {
@@ -815,7 +821,7 @@
   async function queueAll(links, o) {
     const size = o.chunk ?? 100;
     const gapMs = o.gapMs ?? 1000;
-    const pacers = o.pacers ?? createPacers({ rand: o.rand });
+    const pacers = o.pacers ?? createPacers({ rand: o.rand, now: o.now });
     const out = { sent: 0, skipped: 0, failed: 0, stopped: false, legacy: false, error: "" };
     for (let from = 0; from < links.length; from += size) {
       if (o.stopped?.()) {
