@@ -300,8 +300,11 @@ async def test_page_downloads_run_two_at_a_time_and_apart(tmp_path, monkeypatch)
         manager.add("http://x/file.bin")
         await drain(manager)
     pages = [at for kind, at in starts if kind == "ytdlp"]
-    assert pages[1] - pages[0] >= 0.3
-    assert pages[2] - pages[0] >= 0.8  # waited for a place
+    # The gap is enforced between claims; these times are taken when each engine task starts, and
+    # coarse clocks (~16 ms on Windows) blur them, so allow a little slack.
+    slack = 0.05
+    assert pages[1] - pages[0] >= 0.3 - slack
+    assert pages[2] - pages[0] >= 0.8 - slack  # waited for a place
     assert [kind for kind, _ in starts][1] == "file"  # which files don't need
 
 
