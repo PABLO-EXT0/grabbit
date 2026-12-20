@@ -37,7 +37,8 @@ data class GrabbitSettings(
     val wifiOnly: Boolean = false,
     val checkUpdates: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.AUTO,
-    val compress: CompressMode = CompressMode.OFF
+    val compress: CompressMode = CompressMode.OFF,
+    val keepAwake: Boolean = false
 )
 
 class SettingsRepository(private val context: Context) {
@@ -51,6 +52,7 @@ class SettingsRepository(private val context: Context) {
         val WIFI_ONLY = booleanPreferencesKey("wifi_only")
         val CHECK_UPDATES = booleanPreferencesKey("check_updates")
         val COMPRESS = stringPreferencesKey("compress")
+        val KEEP_AWAKE = booleanPreferencesKey("keep_awake")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val LIST_STATUS = stringPreferencesKey("list_status")
         val LIST_TYPE = stringPreferencesKey("list_type")
@@ -76,7 +78,8 @@ class SettingsRepository(private val context: Context) {
             wifiOnly = prefs[Keys.WIFI_ONLY] ?: false,
             checkUpdates = prefs[Keys.CHECK_UPDATES] ?: true,
             themeMode = ThemeMode.entries.firstOrNull { it.name == prefs[Keys.THEME_MODE] } ?: ThemeMode.AUTO,
-            compress = CompressMode.entries.firstOrNull { it.name == prefs[Keys.COMPRESS] } ?: CompressMode.OFF
+            compress = CompressMode.entries.firstOrNull { it.name == prefs[Keys.COMPRESS] } ?: CompressMode.OFF,
+            keepAwake = prefs[Keys.KEEP_AWAKE] ?: false
         )
     }
 
@@ -108,6 +111,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setCompress(mode: CompressMode) {
         context.dataStore.edit { it[Keys.COMPRESS] = mode.name }
+    }
+
+    suspend fun setKeepAwake(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.KEEP_AWAKE] = enabled }
     }
 
     suspend fun setWifiOnly(enabled: Boolean) {
