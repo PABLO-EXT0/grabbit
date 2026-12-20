@@ -7,9 +7,9 @@ import android.widget.Toast
 import android.os.Environment
 import android.os.StatFs
 import com.grabbit.android.GrabbitApp
-import android.webkit.CookieManager
 import com.grabbit.android.core.BrowserCompat
 import com.grabbit.android.core.BrowserSession
+import com.grabbit.android.core.Cookies
 import com.grabbit.android.core.Files
 import com.grabbit.android.core.PlaylistEstimateCalculator
 import com.grabbit.android.core.Page
@@ -58,6 +58,9 @@ data class PlaylistUiState(
     val fromBrowser: Boolean = false,
     val availableSharedBytes: Long? = null
 )
+
+/** A cookies.txt larger than this is not one. */
+private const val MAX_COOKIE_FILE = 5 * 1024 * 1024
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as GrabbitApp
@@ -143,14 +146,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Marks a download started in the Browser, when the in-app browser holds cookies for it. */
+    /** Marks a download started in the Browser, when the in-app browser or the saved cookies hold cookies for it. */
     private fun sessionHeaders(url: String): String {
         val cookies = browserCookies(url)
         return if (cookies.isNullOrBlank()) "{}" else JSONObject().put(BrowserSession.HEADER, "1").toString()
     }
 
     private fun browserCookies(url: String): String? =
-        runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+        Cookies.forUrl(url)
 
     fun downloadBrowserPage(url: String, title: String) =
         enqueueSingle(url = url, title = title, headersJson = sessionHeaders(url))
@@ -278,6 +281,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun DownloadJob.savedPath(): String? = filePath?.takeIf { status == JobStatus.DONE && it.isNotBlank() }
 
+    private val _cookieStatus = MutableStateFlow(cookieSummary())
+    /** "12 cookies for 3 sites", or that none are saved. */
+    val cookieStatus: StateFlow<String> = _cookieStatus.asStateFlow()
+
+    private fun cookieSummary(): String {
+        val n = Cookies.count()
+        if (n == 0) return "No sign-in cookies saved."
+        val sites = Cookies.siteCount()
+        return "$n ${if (n == 1) "cookie" else "cookies"} for $sites ${if (sites == 1) "site" else "sites"} saved."
+    }
+
+    /** Reads a cookies.txt the user picked; the file's cookies replace the saved ones. Values are never logged. */
+    fun importCookies(uri: android.net.Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val text = runCatching {
+                app.contentResolver.openInputStream(uri)?.use { it.readBytes().takeIf { b -> b.size <= MAX_COOKIE_FILE }?.toString(Charsets.UTF_8) }
+            }.getOrNull()
+            val count = if (text == null) -1 else Cookies.importText(text)
+            _cookieStatus.value = cookieSummary()
+            withContext(Dispatchers.Main) {
+                toast(
+                    when {
+                        text == null -> "Could not read that file."
+                        count == 0 -> "No cookies found. Pick a cookies.txt in the Netscape format."
+                        else -> "Imported $count cookies."
+                    }
+                )
+            }
+        }
+    }
+
+    fun clearCookies() {
+        Cookies.clear()
+        _cookieStatus.value = cookieSummary()
+        toast("Sign-in cookies removed.")
+    }
+
     private fun toast(message: String) {
         Toast.makeText(app, message, Toast.LENGTH_LONG).show()
     }
@@ -292,7 +332,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     limit = limit,
                     existingUrls = existing,
                     httpClient = app.httpClient,
-                    cookies = if (fromBrowser) browserCookies(url.trim()) else null
+                    cookies = Cookies.forUrl(url.trim(), useWebView = fromBrowser)
                 )
                 val defaultSelected = res.entries
                     .filter { !it.alreadyDownloaded }
