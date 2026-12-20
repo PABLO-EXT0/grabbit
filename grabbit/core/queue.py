@@ -33,7 +33,7 @@ from .probe import FetchError, parse_retry_after, safe_name
 from .ratelimit import TokenBucket
 from .schedule import is_active
 from .segmenter import download, part_path, parts_dir, unique_path
-from .settings import KEY, Settings
+from .settings import KEY, SPEED_PRESET_LIMITS, Settings, normalize_host
 from .streams.base import StreamError
 from .streams.download import download_stream
 from .streams.ytdlp import download_link, download_ytdlp, usable
@@ -58,6 +58,16 @@ LIMIT_CAP = 200  # a job given up on only after this many limits in a row
 def site_of(job: Job) -> str:
     """The site a job belongs to: its page's host, else its file's."""
     return (urlsplit(job.page_url or job.url).hostname or "").lower()
+
+
+def site_rank(site: str, order: list[str]) -> int:
+    """Priority rank of a site given an ordered list of preferred hosts."""
+    target = normalize_host(site)
+    if target:
+        for idx, entry in enumerate(order):
+            if normalize_host(entry) == target:
+                return idx
+    return len(order) + 1000
 
 
 def _has_page(job: Job) -> bool:
@@ -186,7 +196,11 @@ class JobQueue:
             return
         self._raw = raw
         self.settings = Settings.from_json(raw) if raw else Settings()
-        self.bucket.set_rate(self.settings.profile().limit)
+        limit = self.settings.profile().limit
+        preset_limit = SPEED_PRESET_LIMITS.get(self.settings.speed_preset, 0)
+        if preset_limit > 0:
+            limit = min(limit, preset_limit) if limit > 0 else preset_limit
+        self.bucket.set_rate(limit)
         for profile in self.settings.profiles:
             bucket = self.profile_buckets.setdefault(profile.name, TokenBucket())
             bucket.set_rate(profile.limit)
@@ -249,11 +263,140 @@ class JobQueue:
         if not await self._stop(job_id):
             self.emit(job_id)
 
+    async def pause_many(self, job_ids: list[int]) -> int:
+        paused = 0
+        for job_id in dict.fromkeys(job_ids):
+            try:
+                job = self.db.get(job_id)
+            except KeyError:
+                continue
+            if job.status not in {"queued", "running"}:
+                continue
+            try:
+                await self.pause(job_id)
+                paused += 1
+            except (ValueError, KeyError):
+                continue
+        return paused
+
     def resume(self, job_id: int) -> None:
         self.recover()
         self._transition(job_id, "queued", {"queued", "paused", "failed"}, error=None)
         self.emit(job_id)
         self._wake.set()
+
+    def resume_many(self, job_ids: list[int]) -> int:
+        self.recover()
+        resumed = 0
+        for job_id in dict.fromkeys(job_ids):
+            try:
+                job = self.db.get(job_id)
+            except KeyError:
+                continue
+            if job.status not in {"paused", "failed"}:
+                continue
+            try:
+                self.resume(job_id)
+                resumed += 1
+            except (ValueError, KeyError):
+                continue
+        return resumed
+
+    async def resume_only_site(self, site: str) -> tuple[int, int]:
+        target = normalize_host(site)
+        resumed = 0
+        paused = 0
+        for job in self.db.list():
+            job_host = normalize_host(site_of(job))
+            if job_host == target and job.status == "paused":
+                try:
+                    self.resume(job.id)
+                    resumed += 1
+                except (ValueError, KeyError):
+                    continue
+            elif job_host != target and job.status in {"queued", "running"}:
+                try:
+                    await self.pause(job.id)
+                    paused += 1
+                except (ValueError, KeyError):
+                    continue
+        return resumed, paused
+
+    async def pause_except_site(self, site: str) -> int:
+        target = normalize_host(site)
+        paused = 0
+        for job in self.db.list():
+            if normalize_host(site_of(job)) != target and job.status in {"queued", "running"}:
+                try:
+                    await self.pause(job.id)
+                    paused += 1
+                except (ValueError, KeyError):
+                    continue
+        return paused
+
+    def retry_failed(self) -> int:
+        self.recover()
+        retried = 0
+        for job in self.db.list("failed"):
+            try:
+                self.resume(job.id)
+                retried += 1
+            except (ValueError, KeyError):
+                continue
+        return retried
+
+    def host_pacing_snapshot(self) -> list[dict]:
+        order = [normalize_host(h) for h in self.settings.site_order if normalize_host(h)]
+        priority_map = {host: idx for idx, host in enumerate(order)}
+        buckets: dict[str, dict] = {}
+        raw_sites: dict[str, set[str]] = {}
+
+        def ensure(host: str) -> dict:
+            if host not in buckets:
+                buckets[host] = {
+                    "host": host,
+                    "cooldown_left": 0.0,
+                    "active": 0,
+                    "queued": 0,
+                    "paused": 0,
+                    "failed": 0,
+                    "priority": priority_map.get(host),
+                }
+                raw_sites[host] = set()
+            return buckets[host]
+
+        status_key = {
+            "running": "active",
+            "queued": "queued",
+            "paused": "paused",
+            "failed": "failed",
+        }
+        for job in self.db.list():
+            key = status_key.get(job.status)
+            if key is None:
+                continue
+            raw = site_of(job)
+            host = normalize_host(raw)
+            if not host:
+                continue
+            ensure(host)[key] += 1
+            if raw:
+                raw_sites[host].add(raw)
+
+        for raw in list(self._cool_until):
+            cd = self.cooldown_left(raw)
+            if cd > 0:
+                host = normalize_host(raw)
+                if not host:
+                    continue
+                ensure(host)
+                raw_sites[host].add(raw)
+
+        for host, entry in buckets.items():
+            candidates = raw_sites[host] | {host}
+            entry["cooldown_left"] = max((self.cooldown_left(s) for s in candidates), default=0.0)
+
+        return sorted(buckets.values(), key=lambda e: (site_rank(e["host"], order), e["host"]))
 
     def use_ytdlp(self, job_id: int) -> None:
         """Queue a failed stream again, this time for yt-dlp to fetch from its web page."""
@@ -459,7 +602,11 @@ class JobQueue:
                 per_site[site_of(other)] = per_site.get(site_of(other), 0) + 1
                 if other.kind == "ytdlp":
                     page_sites[site_of(other)] = page_sites.get(site_of(other), 0) + 1
-            for job in self.db.list("queued"):
+            queued = sorted(
+                self.db.list("queued"),
+                key=lambda j: (site_rank(site_of(j), self.settings.site_order), j.id),
+            )
+            for job in queued:
                 if job.link_state in WAITING_LINK:
                     continue
                 site = site_of(job)

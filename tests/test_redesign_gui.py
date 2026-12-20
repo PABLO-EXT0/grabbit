@@ -22,20 +22,55 @@ DEAD = "http://127.0.0.1:1/"
 
 
 def test_theme_resolves_and_styles():
-    assert theme.resolve("dark") is theme.DARK and theme.resolve("light") is theme.LIGHT
-    assert theme.resolve("auto") in (theme.DARK, theme.LIGHT)
+    assert theme.resolve("dark") is theme.DARK
+    assert theme.resolve("light") is theme.DARK
+    assert theme.resolve("auto") is theme.DARK
     assert theme.DARK.accent in theme.stylesheet(theme.DARK)
-    assert theme.status_color("running", theme.LIGHT) == theme.LIGHT.accent_ink
+    assert theme.status_color("running", theme.DARK) == theme.DARK.accent_ink
 
 
 def test_theme_setting_is_applied(qapp, service):
     manager = service.manager
     manager.save_settings(replace(manager.settings, theme="light"))
     w = MainWindow(service)
-    assert theme.current() is theme.LIGHT
+    assert theme.current() is theme.DARK
     manager.save_settings(replace(manager.settings, theme="dark"))
     w.refresh()
     assert theme.current() is theme.DARK
+    w.close()
+
+
+def test_sidebar_has_eight_tabs_and_compact_responsive_mode(qapp, service):
+    expected_tabs = (
+        "overview",
+        "downloads",
+        "history",
+        "playlists",
+        "compress",
+        "sites",
+        "scheduler",
+        "settings",
+    )
+    w = MainWindow(service)
+    assert tuple(w.nav_button.keys()) == expected_tabs
+    assert len(w.nav_button) == 8
+    for tab in expected_tabs:
+        assert tab in w.PAGES
+
+    w.show()
+    w.resize(560, 600)
+    qapp.processEvents()
+    assert w.sidebar_widget.width() <= 64
+    assert w.sidebar_widget.property("compact") is True
+    assert w.table.isColumnHidden(win.SIZE)
+    assert w.table.isColumnHidden(win.ETA)
+    w.close()
+
+
+def test_hud_overlay_is_in_app_child_widget(qapp, service):
+    w = MainWindow(service)
+    assert w.hud_overlay.parent() is not None
+    assert not w.hud_overlay.isWindow()
     w.close()
 
 

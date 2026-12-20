@@ -11,8 +11,8 @@ import org.junit.Test
 
 class ThemeTest {
     @Test
-    fun themeDefaultsToAuto() {
-        assertEquals(ThemeMode.AUTO, GrabbitSettings().themeMode)
+    fun themeDefaultsToDark() {
+        assertEquals(ThemeMode.DARK, GrabbitSettings().themeMode)
     }
 
     @Test
@@ -22,17 +22,18 @@ class ThemeTest {
 
     @Test
     fun palettesMatchTokens() {
-        assertEquals(Color(0xFF111214), DarkPalette.bg)
+        assertEquals(Color(0xFF0F1013), DarkPalette.bg)
         assertEquals(Color(0xFFFFC847), DarkPalette.accent)
-        assertEquals(Color(0xFFFAF8F3), LightPalette.bg)
-        assertEquals(Color(0xFF8A5F00), LightPalette.accentInk)
-        assertTrue(DarkPalette.dark && !LightPalette.dark)
+        assertEquals(Color(0xFFFFC847), DarkPalette.accentInk)
+        assertEquals(DarkPalette, LightPalette)
+        assertTrue(DarkPalette.dark && LightPalette.dark)
     }
 
     @Test
     fun glassAndGlowFollowTheDesktopLook() {
-        assertEquals(Color(0xB81B1D21), DarkPalette.glass)
-        assertEquals(Color(0x2EFFC847), DarkPalette.glow)
-        assertEquals(Color(0xC8FFFFFF), LightPalette.glass)
+        assertEquals(Color(0xC21F2024), DarkPalette.glass)
+        assertEquals(Color(0xF018191D), DarkPalette.glassStrong)
+        assertEquals(Color(0x33FFC847), DarkPalette.glow)
+        assertEquals(DarkPalette.glass, LightPalette.glass)
     }
 }

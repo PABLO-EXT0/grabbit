@@ -36,9 +36,11 @@ data class GrabbitSettings(
     val playlistLimit: Int = 200,
     val wifiOnly: Boolean = false,
     val checkUpdates: Boolean = true,
-    val themeMode: ThemeMode = ThemeMode.AUTO,
+    val themeMode: ThemeMode = ThemeMode.DARK,
     val compress: CompressMode = CompressMode.OFF,
-    val keepAwake: Boolean = false
+    val keepAwake: Boolean = false,
+    val siteOrder: List<String> = emptyList(),
+    val speedPreset: String = "full"
 )
 
 class SettingsRepository(private val context: Context) {
@@ -54,6 +56,8 @@ class SettingsRepository(private val context: Context) {
         val COMPRESS = stringPreferencesKey("compress")
         val KEEP_AWAKE = booleanPreferencesKey("keep_awake")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val SITE_ORDER = stringPreferencesKey("site_order")
+        val SPEED_PRESET = stringPreferencesKey("speed_preset")
         val LIST_STATUS = stringPreferencesKey("list_status")
         val LIST_TYPE = stringPreferencesKey("list_type")
         val LIST_SITE = stringPreferencesKey("list_site")
@@ -77,9 +81,16 @@ class SettingsRepository(private val context: Context) {
             playlistLimit = prefs[Keys.PLAYLIST_LIMIT] ?: 200,
             wifiOnly = prefs[Keys.WIFI_ONLY] ?: false,
             checkUpdates = prefs[Keys.CHECK_UPDATES] ?: true,
-            themeMode = ThemeMode.entries.firstOrNull { it.name == prefs[Keys.THEME_MODE] } ?: ThemeMode.AUTO,
+            themeMode = ThemeMode.entries.firstOrNull { it.name == prefs[Keys.THEME_MODE] } ?: ThemeMode.DARK,
             compress = CompressMode.entries.firstOrNull { it.name == prefs[Keys.COMPRESS] } ?: CompressMode.OFF,
-            keepAwake = prefs[Keys.KEEP_AWAKE] ?: false
+            keepAwake = prefs[Keys.KEEP_AWAKE] ?: false,
+            siteOrder = prefs[Keys.SITE_ORDER]
+                ?.split(',')
+                ?.map { it.trim().lowercase().removePrefix("www.") }
+                ?.filter { it.isNotEmpty() }
+                ?.distinct()
+                ?: emptyList(),
+            speedPreset = prefs[Keys.SPEED_PRESET]?.takeIf { it in SPEED_PRESETS } ?: "full"
         )
     }
 
@@ -107,6 +118,22 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setThemeMode(mode: ThemeMode) {
         context.dataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setSiteOrder(hosts: List<String>) {
+        val normalized = hosts
+            .map { it.trim().lowercase().removePrefix("www.") }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        context.dataStore.edit {
+            if (normalized.isEmpty()) it.remove(Keys.SITE_ORDER)
+            else it[Keys.SITE_ORDER] = normalized.joinToString(",")
+        }
+    }
+
+    suspend fun setSpeedPreset(preset: String) {
+        val normalized = preset.trim().lowercase().takeIf { it in SPEED_PRESETS } ?: "full"
+        context.dataStore.edit { it[Keys.SPEED_PRESET] = normalized }
     }
 
     suspend fun setCompress(mode: CompressMode) {
@@ -154,5 +181,6 @@ class SettingsRepository(private val context: Context) {
     private companion object {
         // 0 was already taken: it is how "best available" is stored.
         const val AUDIO_STORED = -2
+        val SPEED_PRESETS = setOf("full", "half", "quiet")
     }
 }

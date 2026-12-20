@@ -107,11 +107,11 @@ def test_schedule_rejects_bad_times(bad):
 def test_settings_roundtrip_and_defaults():
     settings = Settings()
     assert settings.takeover_min_bytes == 10 * MIB
-    assert settings.theme == "auto"
+    assert settings.theme == "dark"
     assert [p.name for p in settings.profiles] == ["Unlimited", "Work", "Night"]
     settings.schedule = [ScheduleRule("22:00", "06:00", (4, 5))]
     settings.site_rules = [SiteRule("*.example.com", "Video", "/tmp/v", "Work", 4)]
-    settings.theme = "dark"
+    settings.theme = "light"
     again = Settings.from_json(settings.to_json())
     assert again == settings
 

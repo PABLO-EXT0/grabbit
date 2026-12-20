@@ -1,4 +1,4 @@
-"""The Smoked Glass look (Look A): glass panels, the gold glow, the sheen on running bars."""
+"""The Smoked Obsidian Gold look (Direction A, dark-only): glass panels, gold glow, bar sheen."""
 
 # ruff: noqa: F401, F811  (pytest fixtures are imported by name)
 
@@ -11,12 +11,17 @@ from tests.test_gui import qapp, service, settings, window  # the fixtures
 
 
 def test_stylesheet_has_glass_panels_and_glow():
-    for palette in (theme.DARK, theme.LIGHT):
-        sheet = theme.stylesheet(palette)
-        assert "QWidget#root" in sheet and palette.glow in sheet
-        assert f"QWidget#sidebar {{ background: {palette.glass}" in sheet
-        assert f"QWidget#header {{ background: {palette.glass}" in sheet
-        assert palette.glass.startswith("rgba(") and palette.edge.startswith("rgba(")
+    assert theme.LIGHT is theme.DARK
+    assert theme.THEMES == ("dark",)
+    palette = theme.DARK
+    sheet = theme.stylesheet(palette)
+    compact_sheet = " ".join(sheet.split())
+    assert "QWidget#root" in sheet and palette.glow in sheet
+    assert f"QWidget#sidebar {{ background: {palette.glass};" in compact_sheet
+    assert f"QWidget#header {{ background: {palette.glass};" in compact_sheet
+    assert f"QFrame#glassCard {{ background: {palette.glass};" in compact_sheet
+    assert f"QFrame#hudOverlay {{ background: {palette.glass_strong};" in compact_sheet
+    assert palette.glass.startswith("rgba(") and palette.edge.startswith("rgba(")
 
 
 def test_running_bar_animates_and_others_stop(qapp):

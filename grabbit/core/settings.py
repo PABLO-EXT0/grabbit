@@ -12,8 +12,38 @@ from .schedule import ON_FINISH, ScheduleRule
 KEY = "settings"
 THEMES = ("auto", "dark", "light")
 COMPRESS = ("off", "light", "balanced", "small")
+SPEED_PRESETS = ("full", "half", "quiet")
 UNLIMITED = "Unlimited"
 MIB = 1024 * 1024
+SPEED_PRESET_LIMITS: dict[str, int] = {
+    "full": 0,
+    "half": 5 * MIB,
+    "quiet": 1536 * 1024,
+}
+
+
+def normalize_host(host: str) -> str:
+    """Normalize a hostname for comparison/priority ordering."""
+    cleaned = str(host or "").strip().lower()
+    if cleaned.startswith("www."):
+        cleaned = cleaned[4:]
+    return cleaned
+
+
+def normalize_site_order(order: list[str] | tuple[str, ...]) -> list[str]:
+    """Normalize, drop blanks, and deduplicate a site priority list preserving order."""
+    if not isinstance(order, (list, tuple)):
+        raise ValueError("site_order must be a list of hostnames")
+    seen: set[str] = set()
+    result: list[str] = []
+    for item in order:
+        if not isinstance(item, str):
+            raise ValueError("site_order entries must be strings")
+        host = normalize_host(item)
+        if host and host not in seen:
+            seen.add(host)
+            result.append(host)
+    return result
 
 
 def default_profiles() -> list[SpeedProfile]:
@@ -34,9 +64,11 @@ class Settings:
     on_queue_finish: str = "none"  # one of schedule.ON_FINISH
     site_rules: list[SiteRule] = field(default_factory=list)  # the first match wins
     takeover_min_bytes: int = 10 * MIB  # browser downloads smaller than this are left alone
-    theme: str = "auto"
+    theme: str = "dark"
     compress: str = "off"  # re-encode finished videos to H.265; one of COMPRESS: the default preset
     compress_after_download: bool = False  # re-encode right after each download (else on demand)
+    site_order: list[str] = field(default_factory=list)
+    speed_preset: str = "full"
 
     def validate(self) -> None:
         names = [p.name for p in self.profiles]
@@ -60,9 +92,11 @@ class Settings:
             raise ValueError(f"theme must be one of {', '.join(THEMES)}")
         if self.compress not in COMPRESS:
             raise ValueError(f"compress must be one of {', '.join(COMPRESS)}")
-
         if not isinstance(self.compress_after_download, bool):
             raise ValueError("compress_after_download must be true or false")
+        self.site_order = normalize_site_order(self.site_order)
+        if self.speed_preset not in SPEED_PRESETS:
+            raise ValueError(f"speed_preset must be one of {', '.join(SPEED_PRESETS)}")
 
     def profile(self, name: str | None = None) -> SpeedProfile:
         """The named profile (default: the active one); unknown names mean unlimited."""
@@ -87,6 +121,8 @@ class Settings:
                     ScheduleRule(**{**r, "days": tuple(r.get("days", range(7)))}) for r in v
                 ],
                 "site_rules": lambda v: [SiteRule(**r) for r in v],
+                "site_order": normalize_site_order,
+                "theme": lambda v: v if v in THEMES else default.theme,
             }
             values = {}
             for key in default.__dataclass_fields__:

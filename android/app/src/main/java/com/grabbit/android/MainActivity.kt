@@ -11,17 +11,24 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,13 +45,17 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.grabbit.android.core.Links
 import com.grabbit.android.core.StorageHelper
 import com.grabbit.android.ui.MainViewModel
 import com.grabbit.android.ui.UpdateViewModel
+import com.grabbit.android.ui.screens.ActivityScreen
 import com.grabbit.android.ui.screens.AddLinksDialog
 import com.grabbit.android.ui.screens.BrowserSnifferScreen
+import com.grabbit.android.ui.screens.CompressScreen
 import com.grabbit.android.ui.screens.DownloadsScreen
 import com.grabbit.android.ui.screens.JobActions
 import com.grabbit.android.ui.screens.PlaylistDialog
@@ -122,25 +133,60 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.background(glowBackground()),
                     containerColor = Color.Transparent,
                     bottomBar = {
-                        NavigationBar(containerColor = GrabbitColors.Surface) {
-                            NavigationBarItem(
-                                selected = currentTab == "downloads",
-                                onClick = { currentTab = "downloads" },
-                                icon = { Icon(Icons.Default.Download, contentDescription = null) },
-                                label = { Text("Downloads") }
+                        val navItemColors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = GrabbitColors.Accent,
+                            selectedTextColor = GrabbitColors.AccentInk,
+                            indicatorColor = GrabbitColors.AccentSoft,
+                            unselectedIconColor = GrabbitColors.Muted,
+                            unselectedTextColor = GrabbitColors.Muted
+                        )
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(GrabbitColors.Edge)
                             )
-                            NavigationBarItem(
-                                selected = currentTab == "browser",
-                                onClick = { currentTab = "browser" },
-                                icon = { Icon(Icons.Default.Language, contentDescription = null) },
-                                label = { Text("Browser") }
-                            )
-                            NavigationBarItem(
-                                selected = currentTab == "settings",
-                                onClick = { currentTab = "settings" },
-                                icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                                label = { Text("Settings") }
-                            )
+                            NavigationBar(
+                                containerColor = GrabbitColors.Glass,
+                                tonalElevation = 0.dp
+                            ) {
+                                NavigationBarItem(
+                                    selected = currentTab == "downloads",
+                                    onClick = { currentTab = "downloads" },
+                                    icon = { Icon(Icons.Default.Download, contentDescription = null) },
+                                    label = { Text("Downloads", maxLines = 1, softWrap = false, fontSize = 11.sp) },
+                                    colors = navItemColors
+                                )
+                                NavigationBarItem(
+                                    selected = currentTab == "browser",
+                                    onClick = { currentTab = "browser" },
+                                    icon = { Icon(Icons.Default.Language, contentDescription = null) },
+                                    label = { Text("Browser", maxLines = 1, softWrap = false, fontSize = 11.sp) },
+                                    colors = navItemColors
+                                )
+                                NavigationBarItem(
+                                    selected = currentTab == "compress",
+                                    onClick = { currentTab = "compress" },
+                                    icon = { Icon(Icons.Default.Compress, contentDescription = null) },
+                                    label = { Text("Compress", maxLines = 1, softWrap = false, fontSize = 11.sp) },
+                                    colors = navItemColors
+                                )
+                                NavigationBarItem(
+                                    selected = currentTab == "activity",
+                                    onClick = { currentTab = "activity" },
+                                    icon = { Icon(Icons.Default.Insights, contentDescription = null) },
+                                    label = { Text("Activity", maxLines = 1, softWrap = false, fontSize = 11.sp) },
+                                    colors = navItemColors
+                                )
+                                NavigationBarItem(
+                                    selected = currentTab == "settings",
+                                    onClick = { currentTab = "settings" },
+                                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                                    label = { Text("Settings", maxLines = 1, softWrap = false, fontSize = 11.sp) },
+                                    colors = navItemColors
+                                )
+                            }
                         }
                     }
                 ) { innerPadding ->
@@ -229,6 +275,13 @@ class MainActivity : ComponentActivity() {
                                 compressStatus = compressStatus,
                                 compressPreset = settings.compress,
                                 onCompress = viewModel::compressLater,
+                                siteOrder = settings.siteOrder,
+                                onMoveSitePriority = viewModel::moveSitePriority,
+                                onResumeOnlySite = viewModel::resumeOnlySite,
+                                onPauseExceptSite = viewModel::pauseExceptSite,
+                                onPauseSelected = viewModel::pauseSelected,
+                                onResumeSelected = viewModel::resumeSelected,
+                                onRetryAllFailed = viewModel::retryAllFailed,
                                 actions = JobActions(
                                     pause = { viewModel.pauseJob(it.id) },
                                     resume = { viewModel.resumeJob(it.id) },
@@ -245,6 +298,23 @@ class MainActivity : ComponentActivity() {
                                     },
                                     rename = viewModel::renameFile
                                 )
+                            )
+                            "compress" -> CompressScreen(
+                                jobs = jobs,
+                                compressed = compressedPaths,
+                                status = compressStatus,
+                                defaultPreset = settings.compress,
+                                onCompress = viewModel::compressLater,
+                                onBack = { currentTab = "downloads" }
+                            )
+                            "activity" -> ActivityScreen(
+                                jobs = jobs,
+                                siteOrder = settings.siteOrder,
+                                cookieStatus = cookieStatus,
+                                heldForWifi = heldForWifi,
+                                onResumeOnlySite = viewModel::resumeOnlySite,
+                                onPauseExceptSite = viewModel::pauseExceptSite,
+                                onRetryAllFailed = viewModel::retryAllFailed
                             )
                             "settings" -> SettingsScreen(
                                 settings = settings,
@@ -265,7 +335,9 @@ class MainActivity : ComponentActivity() {
                                 onThemeModeChange = viewModel::updateThemeMode,
                                 cookieStatus = cookieStatus,
                                 onImportCookies = viewModel::importCookies,
-                                onClearCookies = viewModel::clearCookies
+                                onClearCookies = viewModel::clearCookies,
+                                speedPreset = settings.speedPreset,
+                                onSpeedPresetChange = viewModel::setSpeedPreset
                             )
                         }
                     }
