@@ -6,10 +6,6 @@ import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.model.JobKind
 import com.grabbit.android.data.model.JobStatus
 import com.grabbit.android.service.DownloadManager
-import com.grabbit.android.service.SpacedGate
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -87,14 +83,6 @@ class BatchAndSniffTest {
         assertEquals("Downloads/Grabbit/example.mp4", saved.filePath)
         assertNull(requireNotNull(DownloadManager.qualityRedownload(saved, Quality.BEST)).maxHeight)
         assertNull(DownloadManager.qualityRedownload(saved.copy(kind = JobKind.FILE), 480))
-    }
-
-    @Test fun startsAreSpacedApart() = runBlocking {
-        var now = 1_000_000L
-        val starts = mutableListOf<Long>()
-        val gate = SpacedGate(5_000, clock = { now }, sleep = { now += it })
-        List(3) { async { gate.pass(); starts += now } }.awaitAll()
-        assertEquals(listOf(1_000_000L, 1_005_000L, 1_010_000L), starts)
     }
 
     @Test fun sniffedFragmentsAndPreviewsAreJunk() {

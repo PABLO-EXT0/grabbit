@@ -8,7 +8,8 @@ import java.net.URI
 object FacebookResolver {
     const val HOPS = 8
     const val LOGIN_REQUIRED = "Facebook needs you to be logged in: open the Browser tab, sign in to " +
-        "Facebook there, open the video, and start the download from that page."
+        "Facebook there, open the video, and start the download from that page. " +
+        "Or import a cookies.txt in Settings > Sign-in cookies."
     const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) " +
         "Chrome/131.0.0.0 Mobile Safari/537.36"
 

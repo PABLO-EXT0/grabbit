@@ -55,6 +55,7 @@ class GrabbitApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        com.grabbit.android.core.Cookies.init(noBackupFilesDir)
 
         database = Room.databaseBuilder(
             applicationContext,

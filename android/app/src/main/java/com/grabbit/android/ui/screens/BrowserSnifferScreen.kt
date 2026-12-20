@@ -28,6 +28,7 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.grabbit.android.core.BrowserCompat
+import com.grabbit.android.core.Cookies
 import com.grabbit.android.core.BrowserDiagnostics
 import com.grabbit.android.core.BrowserOptions
 import com.grabbit.android.core.UserAgentMode
@@ -889,9 +890,7 @@ fun BrowserSnifferScreen(
                                             InBrowserDownloader.onRequestSeen(reqUrl) // observe only; never proxied or blocked
                                             if (!BrowserOptions.requestSniffer) return super.shouldInterceptRequest(v, req)
                                             if (SniffFilter.isMediaUrl(reqUrl)) {
-                                                val cookies = runCatching {
-                                                    CookieManager.getInstance().getCookie(reqUrl)
-                                                }.getOrNull()
+                                                val cookies = Cookies.forUrl(reqUrl)
                                                 onMediaSniffed(reqUrl, pageUrl, pageTitle, cookies, currentUa, req.requestHeaders.orEmpty(), false)
                                             }
                                             return super.shouldInterceptRequest(v, req)
@@ -1030,9 +1029,7 @@ fun BrowserSnifferScreen(
                                 InBrowserDownloader.onRequestSeen(reqUrl) // observe only; storage hosts and media are never proxied
                                 if (!BrowserOptions.requestSniffer) return super.shouldInterceptRequest(view, request)
                                 if (SniffFilter.isMediaUrl(reqUrl)) {
-                                    val cookies = runCatching {
-                                        CookieManager.getInstance().getCookie(reqUrl)
-                                    }.getOrNull()
+                                    val cookies = Cookies.forUrl(reqUrl)
                                     onMediaSniffed(reqUrl, pageUrl, pageTitle, cookies, currentUa, request.requestHeaders.orEmpty(), true)
                                 }
                                 return super.shouldInterceptRequest(view, request)
