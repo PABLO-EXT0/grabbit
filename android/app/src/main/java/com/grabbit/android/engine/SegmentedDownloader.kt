@@ -1,5 +1,6 @@
 package com.grabbit.android.engine
 
+import com.grabbit.android.core.Pacing
 import com.grabbit.android.core.InBrowser
 import android.content.Context
 import com.grabbit.android.core.BrowserSession
@@ -46,8 +47,17 @@ object SegmentedDownloader {
     ): String {
         StorageHelper.requireDownloadsAccess(context)
         val workDir = File(StorageHelper.stagingDir(context), "job_${job.id}")
+        val host = Pacing.hostFor(job.url, job.pageUrl)
+        val start = if (needsFreshLinkAtStart(job, System.currentTimeMillis())) {
+            // Lazy link: paced on the page's host like any other page read; on any trouble the queued link is tried as it is.
+            Pacing.pass(Pacing.hostFor(job.pageUrl), Pacing.PAGE_GAP_MS)
+            val began = System.currentTimeMillis()
+            val fresh = try { freshLink(job, httpClient) } catch (e: Exception) { currentCoroutineContext().ensureActive(); null }
+            fresh?.let { Pacing.shared.reply(Pacing.hostFor(job.pageUrl) ?: "", System.currentTimeMillis() - began, Pacing.PAGE_GAP_MS) }
+            fresh ?: job
+        } else job
         val finished = withFreshLink(
-            job,
+            start,
             resolve = { old -> freshLink(old, httpClient) },
             discard = { dao.deleteSegments(job.id); workDir.deleteRecursively() }
         ) { current -> fetch(httpClient, dao, current, workDir, onProgress = onProgress) }
@@ -59,10 +69,29 @@ object SegmentedDownloader {
             categorize = job.categorize
         )
         workDir.deleteRecursively()
+        Pacing.succeeded(host)
         return exported
     }
 
     const val RELINK_TRIES = 2
+
+    /** A queued link older than this is read again from its page before the job starts (signed links expire). */
+    const val STALE_LINK_MS = 60_000L
+
+    /**
+     * Lazy link: true when the job should read its page for a fresh link before the first byte. Only jobs that
+     * remember their page, haven't started yet and have waited in the queue long enough for the link to go stale.
+     */
+    internal fun needsFreshLinkAtStart(job: DownloadJob, now: Long): Boolean =
+        !job.pageUrl.isNullOrBlank() && job.downloadedBytes == 0L && now - job.createdAt >= STALE_LINK_MS &&
+            KvsResolver.isVideoUrl(job.pageUrl)
+
+    /** A 429/403/503 answer widens the host's gap (Retry-After honoured); the pacer decides how it is paced. */
+    private fun reportPushback(url: String, code: Int, retryAfter: String?) {
+        if (code != 429 && code != 403 && code != 503) return
+        val host = Pacing.hostFor(url) ?: return
+        Pacing.shared.limited(host, retryAfter?.trim()?.toLongOrNull()?.times(1000))
+    }
 
     /**
      * A link that stopped working ("Link expired") is read again from the video page, at most [RELINK_TRIES]
@@ -243,6 +272,7 @@ object SegmentedDownloader {
             val response = opened.response
             if (!response.isSuccessful) {
                 // Overload answers are worth another try.
+                reportPushback(url, response.code, response.header("Retry-After"))
                 if (response.code == 429 || response.code >= 500) throw IOException("HTTP ${response.code} ${response.message}${InBrowser.retryAfterSuffix(response.header("Retry-After"))}".trim())
                 opened.recordFailure()
                 // Several connections at once can be what the server refuses; one connection is tried next.
@@ -389,6 +419,7 @@ object SegmentedDownloader {
                 net.open("GET", job.url, headers, "bytes=$offset-").use { opened ->
                     val resp = opened.response
                     if (!resp.isSuccessful) {
+                        reportPushback(job.url, resp.code, resp.header("Retry-After"))
                         if (resp.code == 429 || resp.code >= 500) throw IOException("HTTP ${resp.code}${InBrowser.retryAfterSuffix(resp.header("Retry-After"))}")
                         opened.recordFailure()
                         // 403 after a ranged GET with Referer, cookies and user agent: the signed link is spent.

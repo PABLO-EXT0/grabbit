@@ -1,5 +1,7 @@
 package com.grabbit.android.engine
 
+import com.grabbit.android.core.Pacing
+import com.grabbit.android.core.HostPacer
 import kotlinx.coroutines.CancellationException
 import android.content.Context
 import android.webkit.CookieManager
@@ -223,10 +225,26 @@ object YtDlpEngine {
      * Some sites now and then hand out media links that already answer "410 Gone" or "403 Forbidden".
      * Running yt-dlp again reads the page again and gets new ones.
      */
-    internal suspend fun <T> retryDeadLinks(pauseMs: Long = 5_000, beforeRetry: () -> Unit, attempt: suspend () -> T): T {
+    internal suspend fun <T> retryDeadLinks(
+        pauseMs: Long = 5_000,
+        beforeRetry: () -> Unit,
+        host: String? = null,
+        pacer: HostPacer = Pacing.shared,
+        attempt: suspend () -> T
+    ): T {
+        // Each try reports to the host's pacer: a 403/429 widens its gap, a clean run counts toward shrinking it.
+        suspend fun tracked(): T {
+            try {
+                return attempt().also { Pacing.succeeded(host, Pacing.PAGE_GAP_MS, pacer) }
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                Pacing.report(host, errorMessage(e.message), Pacing.PAGE_GAP_MS, pacer)
+                throw e
+            }
+        }
         repeat(2) {
             try {
-                return attempt()
+                return tracked()
             } catch (e: Exception) {
                 // Pausing kills yt-dlp, which throws: that must not start another try.
                 currentCoroutineContext().ensureActive()
@@ -235,7 +253,7 @@ object YtDlpEngine {
             delay(pauseMs)
             beforeRetry()
         }
-        return attempt()
+        return tracked()
     }
 
     /** Drops what a failed try left behind: the next one may pick another format under the same name. */
