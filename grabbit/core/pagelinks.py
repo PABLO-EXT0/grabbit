@@ -14,6 +14,8 @@ from urllib.parse import urldefrag, urljoin, urlsplit
 import httpx
 
 from .. import __version__
+from .pacing import jittered
+from .probe import parse_retry_after
 
 MEDIA_SUFFIXES = frozenset(
     ".mp4 .m4v .webm .mkv .mov .ogv .mp3 .m4a .aac .ogg .opus .flac .wav".split()
@@ -21,6 +23,10 @@ MEDIA_SUFFIXES = frozenset(
 MANIFEST_SUFFIXES = frozenset({".m3u8", ".mpd"})
 DIRECT_SUFFIXES = MEDIA_SUFFIXES | MANIFEST_SUFFIXES
 PAGES = 200  # never follow more "next" links than this
+LIMIT_TRIES = 4  # a page answered 429 this many times in a row: give up
+LIMIT_PAUSE = 2.0  # seconds before the first retry, doubling
+LIMIT_PAUSE_MAX = 60.0
+LIMITED_MESSAGE = "The site is limiting requests. Wait a while and try again."
 PAUSE = 0.5  # seconds between pages, so a long list does not hammer the site
 MAX_BYTES = 5_000_000
 AGENT = f"Mozilla/5.0 (compatible; Grabbit/{__version__})"
@@ -152,7 +158,7 @@ async def read(url: str, limit: int, *, client: httpx.AsyncClient | None = None)
             result.note = f"The list may be incomplete: stopped after {PAGES} pages."
             break
         if pages:
-            await asyncio.sleep(PAUSE)
+            await asyncio.sleep(jittered(PAUSE))
         pages += 1
         seen.add(url)
         try:
@@ -175,12 +181,33 @@ async def read(url: str, limit: int, *, client: httpx.AsyncClient | None = None)
 
 
 async def _fetch(client: httpx.AsyncClient, url: str) -> tuple[str, str]:
-    """A page's text and its address after redirects."""
+    """A page's text and its address after redirects. A 429 is waited out (Retry-After, else a
+    growing pause with jitter) a few times before the site is reported as limiting us."""
+    for attempt in range(LIMIT_TRIES):
+        try:
+            return await _fetch_once(client, url)
+        except _Limited as limited:
+            if attempt == LIMIT_TRIES - 1:
+                raise PageError(LIMITED_MESSAGE) from None
+            if limited.retry_after:  # the site's own word, as given
+                wait = min(limited.retry_after, LIMIT_PAUSE_MAX)
+            else:
+                wait = jittered(min(LIMIT_PAUSE * 2**attempt, LIMIT_PAUSE_MAX))
+            await asyncio.sleep(wait)
+    raise PageError(LIMITED_MESSAGE)  # unreachable
+
+
+class _Limited(Exception):
+    def __init__(self, retry_after: float | None):
+        self.retry_after = retry_after
+
+
+async def _fetch_once(client: httpx.AsyncClient, url: str) -> tuple[str, str]:
     try:
         async with client.stream("GET", url) as response:
             final = str(response.url)
             if response.status_code == 429:
-                raise PageError("The site is limiting requests. Wait a while and try again.")
+                raise _Limited(parse_retry_after(response.headers.get("retry-after")))
             if response.status_code in (401, 403) or re.search(
                 r"/(log|sign)[-_]?in\b", response.url.path, re.IGNORECASE
             ):
