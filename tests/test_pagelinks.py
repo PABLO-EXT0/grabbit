@@ -69,6 +69,7 @@ def listing(number, following):
 @pytest.fixture(autouse=True)
 def no_pause(monkeypatch):
     monkeypatch.setattr(pagelinks, "PAUSE", 0)
+    monkeypatch.setattr(pagelinks, "LIMIT_PAUSE", 0)
 
 
 async def test_pages_are_followed_until_they_repeat():
@@ -119,3 +120,41 @@ async def test_a_huge_page_is_cut_off(monkeypatch):
     monkeypatch.setattr(pagelinks, "MAX_BYTES", 10)
     async with site({"/a": (200, card("/video-1/a/"))}) as client:
         assert len((await read("https://site.test/a", 10, client=client)).videos) <= 1
+
+
+async def test_a_429_is_waited_out_and_retried(monkeypatch):
+    waits, seen = [], []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(pagelinks.asyncio, "sleep", sleep)
+
+    def answer(request):
+        seen.append(1)
+        if len(seen) <= 2:
+            return httpx.Response(429, headers={"Retry-After": "3"})
+        return httpx.Response(
+            200, headers={"Content-Type": "text/html"}, content=card("/video-1/a/")
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+        found = await read("https://site.test/a", 10, client=client)
+    assert len(found.videos) == 1 and len(seen) == 3
+    assert waits == [3, 3]  # the site's Retry-After, as given
+
+
+async def test_a_429_without_retry_after_backs_off_with_jitter(monkeypatch):
+    waits = []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(pagelinks.asyncio, "sleep", sleep)
+    monkeypatch.setattr(pagelinks, "LIMIT_PAUSE", 2.0)
+    async with site({"/a": (429, "")}) as client:
+        with pytest.raises(PageError, match="limiting"):
+            await read("https://site.test/a", 10, client=client)
+    assert len(waits) == pagelinks.LIMIT_TRIES - 1
+    for n, wait in enumerate(waits):
+        assert 2.0 * 2**n * 0.7 <= wait <= 2.0 * 2**n * 1.3

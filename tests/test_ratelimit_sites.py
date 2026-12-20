@@ -147,3 +147,150 @@ async def test_starts_are_spaced_after_a_cooldown(manager, tmp_path):
     q._site_last["x.test"] = after
     assert not q._site_ready("x.test", after + 1)
     assert q._site_ready("x.test", after + queue.GENTLE_GAP)
+
+
+# --- pacing: jitter, adaptive gap, per-host state
+
+
+def test_jitter_stays_within_bounds_and_is_seedable():
+    import random
+
+    from grabbit.core.pacing import JITTER, jittered
+
+    rng = random.Random(7)
+    gaps = [jittered(10, rng.random) for _ in range(500)]
+    assert all(10 * (1 - JITTER) <= g <= 10 * (1 + JITTER) for g in gaps)
+    assert min(gaps) < 8 and max(gaps) > 12  # it does spread
+    again = random.Random(7)
+    assert gaps[:5] == [jittered(10, again.random) for _ in range(5)]
+    assert jittered(0, rng.random) == 0  # no gap, nothing to jitter
+
+
+def test_default_pacer_adds_no_spacing():
+    from grabbit.core.pacing import HostPacer
+
+    pacer = HostPacer()
+    pacer.started("a.test", 100)
+    assert pacer.ready("a.test", 100) and pacer.cap("a.test") is None
+
+
+def test_a_limit_widens_the_gap_and_good_replies_decay_it():
+    from grabbit.core.pacing import DECAY_AFTER, HostPacer
+
+    pacer = HostPacer(base_gap=2.0, rng=lambda: 0.5)  # 0.5: no jitter
+    assert pacer.gap("a.test") == 2.0 and pacer.cap("a.test") is None
+    pacer.limited("a.test", 0)
+    assert pacer.gap("a.test") == 4.0 and pacer.cap("a.test") == 1
+    pacer.limited("a.test", 0)
+    assert pacer.gap("a.test") == 8.0
+    for _ in range(DECAY_AFTER - 1):
+        pacer.success("a.test")
+    assert pacer.gap("a.test") == 8.0  # not yet
+    pacer.success("a.test")
+    assert pacer.gap("a.test") == 5.0  # half of the excess is gone
+    for _ in range(DECAY_AFTER * 8):
+        pacer.success("a.test")
+    assert pacer.gap("a.test") == 2.0 and pacer.cap("a.test") is None  # back at the base
+
+
+def test_a_limit_resets_the_streak_of_good_replies():
+    from grabbit.core.pacing import DECAY_AFTER, HostPacer
+
+    pacer = HostPacer(rng=lambda: 0.5)
+    pacer.limited("a.test", 0)
+    for _ in range(DECAY_AFTER - 1):
+        pacer.success("a.test")
+    pacer.limited("a.test", 0)
+    pacer.success("a.test")
+    assert pacer.gap("a.test") > 2.0  # the earlier good replies did not count
+
+
+def test_retry_after_is_honoured_by_the_pacer():
+    from grabbit.core.pacing import HostPacer
+
+    pacer = HostPacer(rng=lambda: 0.5)
+    pacer.limited("a.test", 100, retry_after=40)
+    assert not pacer.ready("a.test", 139) and pacer.ready("a.test", 140)
+    assert pacer.wait("a.test", 110) == 30
+    assert pacer.gap("a.test") == 40  # paces at the server's word afterwards, too
+
+
+def test_a_slow_reply_widens_the_gap_but_a_normal_one_does_not():
+    from grabbit.core.pacing import HostPacer
+
+    pacer = HostPacer(rng=lambda: 0.5)
+    for _ in range(4):
+        assert pacer.reply("a.test", 0.3) is False
+    assert pacer.gap("a.test") == 0
+    assert pacer.reply("a.test", 0.9) is False  # slower, but under the ratio and the floor
+    assert pacer.reply("a.test", 6.0) is True
+    assert pacer.gap("a.test") > 0 and pacer.cap("a.test") == 1
+    assert pacer.gap("b.test") == 0  # other hosts are untouched
+
+
+def test_hosts_are_paced_independently():
+    from grabbit.core.pacing import HostPacer
+
+    pacer = HostPacer(base_gap=5.0, rng=lambda: 0.5)
+    pacer.started("a.test", 0)
+    assert not pacer.ready("a.test", 4) and pacer.ready("a.test", 5)
+    assert pacer.ready("b.test", 0)  # a start on a.test does not delay b.test
+    pacer.limited("a.test", 0, retry_after=30)
+    assert pacer.ready("b.test", 1) and pacer.gap("b.test") == 5.0
+    assert pacer.cap("b.test") is None
+
+
+async def test_a_limit_on_one_site_slows_only_that_site(manager):
+    q = manager._queue
+    q.site_limited("a.test", 20)
+    assert q.pacer.cap("a.test") == 1 and q.pacer.cap("b.test") is None
+    now = asyncio.get_running_loop().time()
+    assert not q._site_ready("a.test", now) and q._site_ready("b.test", now)
+
+
+async def test_a_backed_off_site_gets_one_download_at_a_time(manager, file_server, tmp_path):
+    q = manager._queue
+    q.pacer.limited("localhost", 0)  # 2 s gap, one at a time
+    q.pacer.rng = lambda: 0.5
+    jobs = [
+        manager.add(
+            file_server.url(f"{n}.bin").replace("127.0.0.1", "localhost"),
+            None,
+            tmp_path,
+            segments=1,
+        )
+        for n in range(3)
+    ]
+    await until(lambda: sum(manager.get(j).status == "running" for j in jobs) >= 1)
+    assert sum(manager.get(j).status == "running" for j in jobs) <= 1
+
+
+async def test_slow_replies_are_noticed_for_links_and_downloads(manager):
+    q = manager._queue
+    for _ in range(4):
+        q._replied("a.test", 0.2)
+    q._replied("a.test", 5)
+    assert q.pacer.cap("a.test") == 1 and q.pacer.cap("b.test") is None
+
+
+async def test_cookies_txt_cookies_go_to_the_matching_host_only(manager, tmp_path):
+    jar = tmp_path / "cookies.txt"
+    jar.write_text(
+        "# Netscape HTTP Cookie File\n"
+        ".site.test\tTRUE\t/\tFALSE\t0\tsid\tSECRETVALUE\n"
+        ".other.test\tTRUE\t/\tFALSE\t0\tsid\tNOPE\n"
+    )
+    manager.cookies_file = str(jar)
+    q = manager._queue
+    job = manager.add("http://localhost/x.bin", None, tmp_path, segments=1)
+    await manager.pause(job)
+    base = manager.get(job)
+    from dataclasses import replace
+
+    mine = q._with_cookies(replace(base, url="https://cdn.site.test/x.bin"))
+    assert mine.headers["Cookie"] == "sid=SECRETVALUE"
+    assert "Cookie" not in q._with_cookies(base).headers  # no cookie for this host
+    own = replace(base, url="https://site.test/", headers={"Cookie": "b=1"})
+    assert q._with_cookies(own).headers["Cookie"] == "b=1"  # the browser's own wins
+    with pytest.raises(ValueError):
+        manager.cookies_file = str(tmp_path / "missing.txt")
