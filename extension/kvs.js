@@ -582,6 +582,67 @@
   }
 
   /**
+   * Pacing per host: a steady gap with jitter that widens when a site pushes back (429/403, a
+   * Retry-After, or a reply much slower than usual) and decays back to the base after a run of
+   * good replies. Each host has its own state, so one site's block never slows another.
+   *   base (ms, default 0: no extra spacing), rand() -> [0, 1) (seedable in tests), jitter (0.3).
+   */
+  function createPacers({ base = 0, rand = Math.random, jitter = 0.3, decayAfter = 5, maxMs = 60000, slowRatio = 4, slowMinMs = 1000 } = {}) {
+    const hosts = new Map();
+    const hostOf = (url) => {
+      try {
+        return new URL(url).hostname;
+      } catch {
+        return "";
+      }
+    };
+    const state = (url) => {
+      const h = hostOf(url);
+      if (!hosts.has(h)) hosts.set(h, { gap: base, streak: 0, avg: null, n: 0, hold: 0 });
+      return hosts.get(h);
+    };
+    const jittered = (ms) => Math.max(0, Math.round(ms * (1 + jitter * (2 * rand() - 1))));
+    return {
+      jittered,
+      gap: (url) => state(url).gap,
+      /** A limit: widen the gap (at least 2 s), and keep away for Retry-After (seconds). */
+      limited(url, retryAfter) {
+        const s = state(url);
+        s.streak = 0;
+        const asked = retryAfter > 0 ? Math.min(retryAfter * 1000, maxMs) : 0;
+        s.gap = Math.min(maxMs, Math.max(s.gap * 2, 2000, base, asked));
+        if (retryAfter > 0) s.hold = Math.max(s.hold, Math.min(retryAfter * 1000, 300000));
+      },
+      /** A reply took `ms`: true if that was slow (the gap widened). Normal replies decay the gap. */
+      reply(url, ms) {
+        const s = state(url);
+        const slow = s.avg !== null && s.n >= 3 && ms >= slowMinMs && ms > slowRatio * s.avg;
+        const w = slow ? 0.1 : 0.3;
+        s.avg = s.avg === null ? ms : (1 - w) * s.avg + w * ms;
+        s.n++;
+        if (slow) {
+          s.streak = 0;
+          s.gap = Math.min(maxMs, Math.max(s.gap * 1.5, 2000, base));
+        } else if (s.gap > base && ++s.streak >= decayAfter) {
+          s.streak = 0;
+          const excess = (s.gap - base) / 2;
+          s.gap = excess < 250 ? base : base + excess;
+        }
+        return slow;
+      },
+      /** Milliseconds to wait before the next request to this host: the jittered gap, and any Retry-After. */
+      take(url) {
+        const s = state(url);
+        const wait = Math.max(jittered(s.gap), s.hold);
+        s.hold = 0;
+        return wait;
+      },
+    };
+  }
+
+  const isLimit = (error) => Boolean(error?.rateLimited) || /\b(429|too many requests|rate.?limit)/i.test(String(error?.message ?? error ?? ""));
+
+  /**
    * Send a list of videos to the app through a bounded pipeline. Each link is resolved just before
    * it is sent (signed links expire, and a newer one can cancel older ones), one resolve at a time
    * (the redirect capture uses the tab). The next one is resolved and sent as soon as fewer than
@@ -599,6 +660,8 @@
     const idleMs = o.idleMs ?? 30 * 60 * 1000;
     const gapMs = o.gapMs ?? 5000;
     const now = o.now ?? Date.now;
+    const pacers = o.pacers ?? createPacers({ base: o.paceMs ?? 0, rand: o.rand });
+    const gap = () => o.sleep(pacers.jittered(gapMs));
     const out = { sent: 0, failed: 0, skipped: 0, stopped: false, legacy: false, error: "" };
     let cap = Math.max(1, Math.floor(o.concurrency ?? 3));
     const pending = links.map((link, i) => ({ i, link, attempt: 0, resolved: false }));
@@ -616,10 +679,15 @@
       for (; t.attempt < 2; t.attempt++) {
         tell(t, t.attempt ? "retrying" : "resolving");
         let item = null;
+        const wait = pacers.take(t.link.url);
+        if (wait) await o.sleep(wait);
+        const began = now();
         try {
           item = await o.resolve(t.link); // a fresh link every time
+          pacers.reply(t.link.url, now() - began);
         } catch (error) {
           out.error ||= error?.message ?? "";
+          if (isLimit(error)) pacers.limited(t.link.url, error.retryAfter);
         }
         if (!item) continue;
         t.resolved = true;
@@ -630,7 +698,7 @@
           continue;
         }
         if (!out.legacy && reply.id == null) out.legacy = true;
-        if (out.legacy) return (await o.sleep(gapMs), finish(t, "done"));
+        if (out.legacy) return (await gap(), finish(t, "done"));
         t.id = reply.id;
         t.seq = ++seq;
         t.started = false;
@@ -647,8 +715,8 @@
     async function poll(t) {
       const r = await o.status(t.id);
       if (!r?.ok) {
-        if (r?.error === "Unknown request.") return ((out.legacy = true), await o.sleep(gapMs), "done");
-        if (++t.misses >= 5) return (await o.sleep(gapMs), "done"); // cannot tell: do not stall the rest
+        if (r?.error === "Unknown request.") return ((out.legacy = true), await gap(), "done");
+        if (++t.misses >= 5) return (await gap(), "done"); // cannot tell: do not stall the rest
         return "running";
       }
       t.misses = 0;
@@ -696,6 +764,8 @@
    */
   async function sendAll(links, o) {
     const gapMs = o.gapMs ?? 5000;
+    const now = o.now ?? Date.now;
+    const pacers = o.pacers ?? createPacers({ base: o.paceMs ?? 0, rand: o.rand });
     const out = { sent: 0, skipped: 0, failed: 0, stopped: false, legacy: false, error: "" };
     for (const [i, link] of links.entries()) {
       if (o.stopped?.()) {
@@ -704,25 +774,31 @@
       }
       let done = false;
       for (let attempt = 0; attempt < (o.attempts ?? 4) && !done; attempt++) {
-        if (attempt) await o.sleep(gapMs * attempt); // a failed resolve/send: a growing pause before the retry
+        // a failed resolve/send: a growing pause before the retry; always at least the host's own gap
+        const wait = Math.max(attempt ? pacers.jittered(gapMs * attempt) : 0, i || attempt ? pacers.take(link.url) : 0);
+        if (wait) await o.sleep(wait);
         o.progress?.({ index: i + 1, total: links.length, title: link.title ?? "", state: attempt ? "retrying" : "resolving" });
         let item = null;
+        const began = now();
         try {
-          item = await o.resolve(link);
+          item = await o.resolve(link); // resolved right now, just before it is sent: links expire
+          pacers.reply(link.url, now() - began);
         } catch (error) {
           out.error ||= error?.message ?? "";
+          if (isLimit(error)) pacers.limited(link.url, error.retryAfter);
         }
         if (!item) continue;
         const reply = await o.send(item);
         if (!reply?.ok) {
           out.error ||= reply?.error ?? "";
+          if (isLimit(reply)) pacers.limited(link.url, reply.retryAfter);
           continue;
         }
         done = true;
         if (reply.skipped) out.skipped++;
         else {
           out.sent++;
-          if (reply.id == null) (out.legacy = true, await o.sleep(gapMs));
+          if (reply.id == null) (out.legacy = true, await o.sleep(pacers.jittered(gapMs)));
         }
       }
       if (!done) out.failed++;
@@ -739,6 +815,7 @@
   async function queueAll(links, o) {
     const size = o.chunk ?? 100;
     const gapMs = o.gapMs ?? 1000;
+    const pacers = o.pacers ?? createPacers({ rand: o.rand });
     const out = { sent: 0, skipped: 0, failed: 0, stopped: false, legacy: false, error: "" };
     for (let from = 0; from < links.length; from += size) {
       if (o.stopped?.()) {
@@ -748,7 +825,7 @@
       const chunk = links.slice(from, from + size);
       let results = null;
       for (let attempt = 0; attempt < (o.attempts ?? 4) && !results; attempt++) {
-        if (attempt) await o.sleep(gapMs * attempt);
+        if (attempt) await o.sleep(pacers.jittered(gapMs * attempt));
         const reply = await o.sendMany(chunk);
         if (reply?.ok && Array.isArray(reply.results)) results = reply.results;
         else out.error ||= reply?.error ?? "";
@@ -778,6 +855,7 @@
   globalThis.GrabbitKVS = {
     sendAll,
     queueAll,
+    createPacers,
     summary,
     runBatch,
     parseFlashvars,
