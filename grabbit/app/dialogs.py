@@ -85,6 +85,36 @@ class QualityDialog(QDialog):
         layout.addRow(buttons)
 
 
+class DownloadSettingsDialog(QDialog):
+    """Connections (and optionally video quality) for the selected queued or paused downloads."""
+
+    def __init__(
+        self, segments: int, height: int | None, *, quality: bool, count: int, parent=None
+    ):
+        super().__init__(parent)
+        self.setWindowTitle(f"Edit download settings ({count})")
+        layout = QFormLayout(self)
+        self.segments = _spin(segments, MAX_SEGMENTS)
+        layout.addRow("&Connections per file", self.segments)
+        self.change_quality = QCheckBox("Change &video quality")
+        self.quality = quality_box(height)
+        audio = self.quality.findData(0)
+        if audio >= 0:
+            self.quality.removeItem(audio)
+        self.change_quality.setVisible(quality)
+        self.quality.setEnabled(False)
+        self.quality.setVisible(quality)
+        self.change_quality.toggled.connect(self.quality.setEnabled)
+        layout.addRow(self.change_quality)
+        layout.addRow("Video quality", self.quality)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+
 def _spin(value: int, maximum: int) -> QSpinBox:
     spin = QSpinBox()
     spin.setRange(1, maximum)

@@ -61,7 +61,13 @@ from . import joblist, power, theme
 from . import pages as pages_mod
 from .batch import BatchDialog
 from .commands import CommandPalette
-from .dialogs import AddDialog, QualityDialog, SettingsDialog, chosen_height
+from .dialogs import (
+    AddDialog,
+    DownloadSettingsDialog,
+    QualityDialog,
+    SettingsDialog,
+    chosen_height,
+)
 from .pages import CompressPage, HistoryPage, SchedulerPage, SettingsPage
 from .playlist_dialog import PlaylistDialog, duration_text
 from .service import FINISHED, AppService
@@ -466,6 +472,7 @@ class MainWindow(QMainWindow):
         self.quality_redownload_action = action(
             "Download again with quality…", "", self._redownload_quality, more
         )
+        self.edit_settings_action = action("Edit download settings…", "", self._edit_settings, more)
         self.ytdlp_action = action("Use yt-dlp", "Ctrl+Y", self._use_ytdlp, more)
         more.addSeparator()
         self.pause_all_action = action("Pause all", "", self._pause_all, more)
@@ -1611,6 +1618,7 @@ class MainWindow(QMainWindow):
             len(selected) == 1
             and self.service.manager.can_redownload_quality(self.service.manager.get(selected[0]))
         )
+        self.edit_settings_action.setEnabled(bool(self._editable_settings()))
         self.folder_action.setEnabled(len(selected) == 1)
         everything = set(self.statuses.values())
         self.pause_all_action.setEnabled(bool(everything & PAUSABLE))
@@ -1673,6 +1681,39 @@ class MainWindow(QMainWindow):
         ids = self._selected({"done"})
         if len(ids) == 1:
             self._open_quality_dialog(ids[0], redownload=True)
+
+    def _editable_settings(self) -> list[Job]:
+        """Selected jobs whose connections can still be changed (queued or paused, unstarted)."""
+        manager = self.service.manager
+        jobs = [manager.get(job_id) for job_id in self._selected({"queued", "paused"})]
+        return [job for job in jobs if manager.can_change_segments(job)]
+
+    def _edit_settings(self) -> None:
+        jobs = self._editable_settings()
+        if not jobs:
+            return
+        manager = self.service.manager
+        capable = [job.id for job in jobs if manager.can_change_quality(job)]
+        dialog = DownloadSettingsDialog(
+            jobs[0].segments,
+            jobs[0].max_height,
+            quality=bool(capable),
+            count=len(jobs),
+            parent=self,
+        )
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.accepted.connect(
+            partial(self._apply_settings, [job.id for job in jobs], capable, dialog)
+        )
+        dialog.open()
+
+    def _apply_settings(self, ids: list[int], capable: list[int], dialog) -> None:
+        self._start(
+            partial(self.service.manager.set_segments, segments=dialog.segments.value()), ids
+        )
+        if dialog.change_quality.isChecked() and capable:
+            height = chosen_height(dialog.quality)
+            self._start(partial(self.service.manager.change_quality, max_height=height), capable)
 
     def _open_quality_dialog(self, job_id: int, *, redownload: bool) -> None:
         job = self.service.manager.get(job_id)
@@ -1744,6 +1785,7 @@ class MainWindow(QMainWindow):
                 self.redownload_action,
                 self.quality_action,
                 self.quality_redownload_action,
+                self.edit_settings_action,
                 self.ytdlp_action,
             ]
         )
