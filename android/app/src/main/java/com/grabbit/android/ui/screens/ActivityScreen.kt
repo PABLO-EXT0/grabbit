@@ -33,6 +33,8 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -74,6 +76,8 @@ private data class HostSummary(
 fun ActivityScreen(
     jobs: List<DownloadJob>,
     siteOrder: List<String> = emptyList(),
+    siteConcurrency: Map<String, Int> = emptyMap(),
+    onSetSiteConcurrency: (String, Int?) -> Unit = { _, _ -> },
     cookieStatus: String = "",
     heldForWifi: Boolean = false,
     onResumeOnlySite: (String) -> Unit = {},
@@ -318,6 +322,8 @@ fun ActivityScreen(
                             }
                             HostSummaryRow(
                                 summary = summary,
+                                concurrencyLimit = siteConcurrency[summary.host],
+                                onSetConcurrency = { onSetSiteConcurrency(summary.host, it) },
                                 onResumeOnly = { onResumeOnlySite(summary.host) },
                                 onPauseOthers = { onPauseExceptSite(summary.host) }
                             )
@@ -423,6 +429,8 @@ private fun KpiCard(
 @Composable
 private fun HostSummaryRow(
     summary: HostSummary,
+    concurrencyLimit: Int?,
+    onSetConcurrency: (Int?) -> Unit,
     onResumeOnly: () -> Unit,
     onPauseOthers: () -> Unit
 ) {
@@ -471,6 +479,42 @@ private fun HostSummaryRow(
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                "Per site:",
+                style = MaterialTheme.typography.labelSmall,
+                color = GrabbitColors.Muted
+            )
+            listOf(null to "Auto", 1 to "1", 2 to "2", 3 to "3").forEach { (limit, label) ->
+                val selected = concurrencyLimit == limit
+                FilterChip(
+                    selected = selected,
+                    onClick = { onSetConcurrency(limit) },
+                    label = {
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = GrabbitColors.Elevated,
+                        labelColor = GrabbitColors.Text,
+                        selectedContainerColor = GrabbitColors.Accent,
+                        selectedLabelColor = GrabbitColors.AccentText
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = selected,
+                        borderColor = GrabbitColors.Edge,
+                        selectedBorderColor = GrabbitColors.Accent
+                    )
                 )
             }
         }

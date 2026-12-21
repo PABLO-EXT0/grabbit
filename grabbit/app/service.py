@@ -267,6 +267,20 @@ class AppService:
     def set_speed_preset(self, preset: str) -> None:
         self.manager.set_speed_preset(preset)
 
+    @property
+    def default_site_jobs(self) -> int:
+        return self.manager.default_site_jobs
+
+    def set_default_site_jobs(self, limit: int) -> None:
+        self.manager.set_default_site_jobs(limit)
+
+    @property
+    def site_concurrency(self) -> dict[str, int]:
+        return self.manager.site_concurrency
+
+    def set_site_concurrency(self, host: str, limit: int | None) -> None:
+        self.manager.set_site_concurrency(host, limit)
+
 
 def _bare(url: str) -> str:
     return url.partition("://")[2]

@@ -47,6 +47,114 @@ object Files {
         runCatching { context.contentResolver.openFileDescriptor(uri, "r")?.use { true } }.getOrNull() == true
     }
 
+    fun exists(context: Context, path: String): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && path.startsWith("Downloads/")) {
+            return usableUri(context, path) != null
+        }
+        return File(path).isFile
+    }
+
+    fun sizeBytes(context: Context, path: String): Long {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && path.startsWith("Downloads/")) {
+            val uri = usableUri(context, path) ?: return 0L
+            val queried = runCatching {
+                context.contentResolver.query(uri, arrayOf(MediaStore.Downloads.SIZE), null, null, null)
+                    ?.use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null }
+            }.getOrNull()
+            if (queried != null && queried >= 0L) return queried
+            return runCatching {
+                context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize }?.takeIf { it >= 0L }
+            }.getOrNull() ?: 0L
+        }
+        return File(path).takeIf { it.isFile }?.length() ?: 0L
+    }
+
+    fun copyToStaging(context: Context, path: String): File? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && path.startsWith("Downloads/")) {
+            val uri = usableUri(context, path) ?: return null
+            val fileName = path.substringAfterLast('/').ifBlank { "video.mp4" }
+            val ext = fileName.substringAfterLast('.', "").ifBlank { "mp4" }
+            val stem = Categories.safeFileName(fileName.substringBeforeLast('.', fileName), "video")
+            val targetDir = File(StorageHelper.stagingDir(context), "compress-${System.nanoTime()}")
+            if (!targetDir.mkdirs() && !targetDir.isDirectory) return null
+            val staged = File(targetDir, "$stem.$ext")
+            return try {
+                val input = context.contentResolver.openInputStream(uri) ?: run {
+                    targetDir.deleteRecursively()
+                    return null
+                }
+                input.use { inp -> staged.outputStream().use { out -> inp.copyTo(out, bufferSize = 64 * 1024) } }
+                staged.takeIf { it.isFile && it.length() > 0L } ?: run {
+                    targetDir.deleteRecursively()
+                    null
+                }
+            } catch (_: Throwable) {
+                staged.delete()
+                targetDir.deleteRecursively()
+                null
+            }
+        }
+        return File(path).takeIf { it.isFile }
+    }
+
+    fun replaceFromStaging(context: Context, originalPath: String, compressedFile: File): String? {
+        if (!compressedFile.isFile) return null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && originalPath.startsWith("Downloads/")) {
+            val oldUri = usableUri(context, originalPath)
+            val oldName = originalPath.substringAfterLast('/')
+            val subPath = originalPath.removePrefix("Downloads/")
+                .substringBeforeLast('/', "Grabbit/Video")
+                .trim('/')
+                .ifBlank { "Grabbit/Video" }
+            val targetName = compressedFile.name.ifBlank {
+                oldName.substringBeforeLast('.', oldName) + ".mp4"
+            }
+            val resolver = context.contentResolver
+            return runCatching {
+                if (oldUri != null && targetName == oldName) {
+                    val out = resolver.openOutputStream(oldUri, "wt")
+                        ?: error("Could not open original file for writing")
+                    out.use { o -> compressedFile.inputStream().use { it.copyTo(o, bufferSize = 64 * 1024) } }
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.MIME_TYPE, "video/mp4")
+                        put(MediaStore.Downloads.SIZE, compressedFile.length())
+                    }
+                    runCatching { resolver.update(oldUri, values, null, null) }
+                    originalPath
+                } else {
+                    val relativePath = "Download/$subPath"
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, targetName)
+                        put(MediaStore.Downloads.MIME_TYPE, "video/mp4")
+                        put(MediaStore.Downloads.RELATIVE_PATH, relativePath)
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val newUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        ?: error("Android refused to create the compressed file in Downloads")
+                    try {
+                        val out = resolver.openOutputStream(newUri)
+                            ?: error("Could not write compressed file to Downloads")
+                        out.use { o -> compressedFile.inputStream().use { it.copyTo(o, bufferSize = 64 * 1024) } }
+                    } catch (e: Throwable) {
+                        resolver.delete(newUri, null, null)
+                        throw e
+                    }
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    resolver.update(newUri, values, null, null)
+                    val saved = resolver.query(newUri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)
+                        ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: targetName
+                    val newPath = "Downloads/$subPath/$saved"
+                    if (oldUri != null && newPath != originalPath) {
+                        runCatching { resolver.delete(oldUri, null, null) }
+                    }
+                    newPath
+                }
+            }.getOrNull()
+        }
+        return compressedFile.absolutePath
+    }
+
     fun viewIntent(context: Context, path: String): Intent? {
         val uri = usableUri(context, path) ?: return null
         return Intent(Intent.ACTION_VIEW)

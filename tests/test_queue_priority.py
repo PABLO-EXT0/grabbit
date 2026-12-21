@@ -6,6 +6,7 @@ from grabbit.app.service import AppService
 from grabbit.app.service import Settings as GuiSettings
 from grabbit.core.api import Manager
 from grabbit.core.queue import site_rank
+from grabbit.core.rules import SiteRule
 from grabbit.core.settings import MIB, SPEED_PRESET_LIMITS, Settings
 from tests.helpers import drain
 
@@ -155,6 +156,7 @@ async def test_host_pacing_snapshot(tmp_path):
         "paused": 0,
         "failed": 1,
         "priority": 0,
+        "max_concurrent": None,
     }
     assert alpha["host"] == "alpha.test"
     assert alpha["paused"] == 1
@@ -196,3 +198,100 @@ async def test_prioritize_move_and_speed_preset_on_service(tmp_path):
 
     with pytest.raises(ValueError, match="speed_preset"):
         service.set_speed_preset("invalid")
+
+
+async def test_same_site_ytdlp_follows_max_jobs_when_default_zero(tmp_path):
+    manager = Manager(tmp_path / "jobs.db", site_gap=0.0)
+    manager.max_jobs = 3
+    assert manager.default_site_jobs == 0
+    ids = [
+        manager.add(f"https://videos.test/watch/{i}", None, tmp_path, kind="ytdlp")
+        for i in range(3)
+    ]
+
+    claimed_ids = []
+    locks = []
+    while claimed := manager._queue._claim():
+        job, lock = claimed
+        claimed_ids.append(job.id)
+        locks.append(lock)
+    for lock in locks:
+        lock.close()
+
+    assert claimed_ids == ids
+
+
+async def test_site_concurrency_caps_slow_site_only(tmp_path):
+    manager = Manager(tmp_path / "jobs.db", site_gap=0.0)
+    manager.max_jobs = 4
+    service = AppService(manager, GuiSettings(tmp_path / "ui.ini"))
+    service.set_site_concurrency("WWW.Slow.Test", 1)
+    assert service.site_concurrency == {"slow.test": 1}
+
+    s1 = manager.add("http://slow.test/1.bin", None, tmp_path)
+    s2 = manager.add("http://www.slow.test/2.bin", None, tmp_path)
+    f1 = manager.add("http://fast.test/1.bin", None, tmp_path)
+    f2 = manager.add("http://fast.test/2.bin", None, tmp_path)
+    f3 = manager.add("http://fast.test/3.bin", None, tmp_path)
+
+    claimed_ids = []
+    locks = []
+    while claimed := manager._queue._claim():
+        job, lock = claimed
+        claimed_ids.append(job.id)
+        locks.append(lock)
+    for lock in locks:
+        lock.close()
+
+    assert claimed_ids == [s1, f1, f2, f3]
+    assert s2 not in claimed_ids
+
+    snap = {e["host"]: e for e in manager.host_pacing_snapshot()}
+    assert snap["slow.test"]["max_concurrent"] == 1
+    assert snap["fast.test"]["max_concurrent"] is None
+
+    # Removing the override via None or 0 clears it cleanly.
+    service.set_site_concurrency("slow.test", None)
+    assert service.site_concurrency == {}
+    service.set_site_concurrency("slow.test", 2)
+    service.set_site_concurrency("www.slow.test", 0)
+    assert service.site_concurrency == {}
+
+
+async def test_site_limit_precedence_validation_and_round_trip(tmp_path):
+    s = Settings(
+        default_site_jobs=2,
+        site_concurrency={"WWW.Override.Test": 4},
+        site_rules=[
+            SiteRule(host="*.rule.test", max_concurrent=3),
+            SiteRule(host="override.test", max_concurrent=1),
+        ],
+    )
+    s.validate()
+    assert s.site_concurrency == {"override.test": 4}
+
+    loaded = Settings.from_json(s.to_json())
+    assert loaded.default_site_jobs == 2
+    assert loaded.site_concurrency == {"override.test": 4}
+    assert [r.max_concurrent for r in loaded.site_rules] == [3, 1]
+
+    manager = Manager(tmp_path / "jobs.db")
+    manager.save_settings(s)
+    # Precedence: site_concurrency > SiteRule.max_concurrent > default_site_jobs
+    assert manager._queue.site_limit("www.override.test") == 4
+    assert manager._queue.site_limit("sub.rule.test") == 3
+    assert manager._queue.site_limit("other.test") == 2
+
+    manager.set_default_site_jobs(0)
+    assert manager._queue.site_limit("other.test") is None
+    assert manager._queue.site_limit("sub.rule.test") == 3
+    assert manager._queue.site_limit("override.test") == 4
+
+    with pytest.raises(ValueError, match="default_site_jobs"):
+        manager.set_default_site_jobs(11)
+    with pytest.raises(ValueError, match="site_concurrency"):
+        manager.set_site_concurrency("bad.test", 11)
+    with pytest.raises(ValueError, match="max_concurrent"):
+        SiteRule(host="bad.test", max_concurrent=0).validate()
+    with pytest.raises(ValueError, match="max_concurrent"):
+        SiteRule(host="bad.test", max_concurrent=11).validate()

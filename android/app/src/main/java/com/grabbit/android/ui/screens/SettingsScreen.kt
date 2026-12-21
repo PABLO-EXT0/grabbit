@@ -106,7 +106,9 @@ fun SettingsScreen(
     onImportCookies: (Uri) -> Unit = {},
     onClearCookies: () -> Unit = {},
     speedPreset: String = "full",
-    onSpeedPresetChange: (String) -> Unit = {}
+    onSpeedPresetChange: (String) -> Unit = {},
+    defaultSiteConcurrent: Int = 0,
+    onDefaultSiteConcurrentChange: (Int) -> Unit = {}
 ) {
     var query by remember { mutableStateOf("") }
     val q = query.trim()
@@ -282,7 +284,7 @@ fun SettingsScreen(
 
             SettingCard(
                 title = "Max concurrent downloads: ${settings.maxConcurrent}",
-                visible = show("concurrent", "parallel", "downloads")
+                visible = show("concurrent", "parallel", "downloads", "site", "host")
             ) {
                 Slider(
                     value = settings.maxConcurrent.toFloat(),
@@ -291,6 +293,46 @@ fun SettingsScreen(
                     steps = 3,
                     colors = sliderColors
                 )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "Max concurrent per site",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = GrabbitColors.Text
+                )
+                Text(
+                    "Limit simultaneous downloads from the same host. Override per host in Priority or Activity.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = GrabbitColors.Muted
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0 to "Auto", 1 to "1", 2 to "2", 3 to "3", 4 to "4").forEach { (value, label) ->
+                        val selected = defaultSiteConcurrent == value
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onDefaultSiteConcurrentChange(value) },
+                            label = {
+                                Text(
+                                    label,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = GrabbitColors.Elevated,
+                                labelColor = GrabbitColors.Text,
+                                selectedContainerColor = GrabbitColors.Accent,
+                                selectedLabelColor = GrabbitColors.AccentText
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = selected,
+                                borderColor = GrabbitColors.Edge,
+                                selectedBorderColor = GrabbitColors.Accent
+                            )
+                        )
+                    }
+                }
             }
 
             SettingCard(title = "Default Quality", visible = show("quality", "resolution", "audio")) {

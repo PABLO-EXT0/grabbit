@@ -342,3 +342,137 @@ def test_old_database_gains_preset_column(tmp_path):
     con.close()
     db = Database(path)
     assert db.get(1).compress_preset is None and db.get(1).url == "u"
+
+
+def test_compress_page_populates_on_init_and_navigation(tmp_path):
+    from PySide6.QtWidgets import QApplication
+
+    from grabbit.app.service import AppService
+    from grabbit.app.service import Settings as AppSettings
+    from grabbit.app.window import MainWindow
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    _app = QApplication.instance() or QApplication([])
+    video = tmp_path / "ready.mp4"
+    video.write_bytes(b"0" * 16)
+    manager = Manager(tmp_path / "j.db")
+    manager.hold(True)
+    settings = manager.settings
+    settings.compress = "off"
+    settings.compress_after_download = False
+    manager.save_settings(settings)
+    job_id = manager.add("http://127.0.0.1:1/ready.mp4", dest=tmp_path)
+    manager._db.update(job_id, status="done", path=str(video), size=16)
+
+    app_settings = AppSettings(tmp_path / "gui.ini")
+    app_settings.folder = tmp_path
+    service = AppService(manager, app_settings)
+    window = MainWindow(service)
+    try:
+        assert window.compress_page.table.rowCount() == 1
+        assert window.compress_page.count_label.text() == "1 video ready"
+        assert window.compress_page.table.item(0, 1).text() == "ready.mp4"
+
+        second = tmp_path / "second.mp4"
+        second.write_bytes(b"1" * 32)
+        second_id = manager.add("http://127.0.0.1:1/second.mp4", dest=tmp_path)
+        manager._db.update(second_id, status="done", path=str(second), size=32)
+
+        window.show_page("compress")
+        assert window.compress_page.table.rowCount() == 2
+        assert window.compress_page.count_label.text() == "2 videos ready"
+    finally:
+        window.close()
+
+
+def test_compress_page_banner_savings_and_inline_preset(tmp_path):
+    from PySide6.QtWidgets import QApplication, QComboBox
+
+    from grabbit.app.dialogs import COMPRESS_LABELS
+    from grabbit.app.pages import CompressPage
+    from grabbit.app.service import AppService
+    from grabbit.app.service import Settings as AppSettings
+    from grabbit.core.compressq import CompressEvent
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    _app = QApplication.instance() or QApplication([])
+
+    video = tmp_path / "sample.mp4"
+    video.write_bytes(b"0" * 68)
+    manager = Manager(tmp_path / "j.db")
+    manager.hold(True)
+    settings = manager.settings
+    settings.compress = "off"
+    manager.save_settings(settings)
+    job_id = manager.add("http://127.0.0.1:1/sample.mp4", dest=tmp_path)
+    manager._db.update(job_id, status="done", path=str(video), size=68, compressed_from=120)
+
+    app_settings = AppSettings(tmp_path / "gui.ini")
+    app_settings.folder = tmp_path
+    service = AppService(manager, app_settings)
+    page = CompressPage(service)
+    try:
+        # 1. Auto-compress banner reflects Off and updates on reload()
+        assert page.mode_banner.text() == "Auto-compress on download: Off (compress here manually)"
+        settings.compress = "balanced"
+        manager.save_settings(settings)
+        page.reload()
+        assert (
+            page.mode_banner.text() == f"Auto-compress on download: {COMPRESS_LABELS['balanced']}"
+        )
+
+        # 2. Live progress bar hidden when idle
+        assert page.active_label.text() == "Idle"
+        assert page.active_bar.isHidden()
+
+        # 3. Columns & savings % text when compressed_from > size
+        assert page.table.columnCount() == 5
+        page.hide_done.setChecked(False)
+        assert page.table.item(0, 3).text() == "—"
+        status_text = page.table.item(0, 4).text()
+        assert "→" in status_text and "(-43%)" in status_text
+
+        # 4. Inline QComboBox for queued job updates DB preset and status column
+        manager._db.update(job_id, compress_preset="light")
+        called = []
+
+        def fake_set_preset(ids, preset):
+            called.append((list(ids), preset))
+            manager._db.update(ids[0], compress_preset=preset)
+            return list(ids)
+
+        manager.set_compress_preset = fake_set_preset
+        page.apply(CompressEvent(job_id, "queued"))
+        assert page.active_label.text() == "1 queued"
+        assert page.active_bar.isHidden()
+        assert page.table.item(0, 4).text() == f"Queued ({COMPRESS_LABELS['light']})"
+        combo = page.table.cellWidget(0, 3)
+        assert isinstance(combo, QComboBox)
+        assert combo.currentData() == "light"
+        combo.setCurrentIndex(combo.findData("small"))
+        assert called == [([job_id], "small")]
+        assert page.table.item(0, 4).text() == f"Queued ({COMPRESS_LABELS['small']})"
+
+        # 5. Live compressing event replaces inline combo with static label and shows progress bar
+        page.apply(CompressEvent(job_id, "compressing", pct=42))
+        assert page.table.cellWidget(0, 3) is None
+        assert page.table.item(0, 4).text() == "Compressing 42%"
+        assert page.active_label.text() == "Compressing sample.mp4 · 42%"
+        assert not page.active_bar.isHidden()
+        assert page.active_bar.value() == 42
+
+        # 6. Skipped / failed / compressed states
+        page.apply(CompressEvent(job_id, "skipped", reason="not smaller"))
+        assert page.table.item(0, 4).text() == "Skipped: not smaller"
+        assert page.active_label.text() == "Idle"
+        assert page.active_bar.isHidden()
+
+        page.apply(CompressEvent(job_id, "failed", reason="ffmpeg exited 1"))
+        assert page.table.item(0, 4).text() == "Failed: ffmpeg exited 1"
+
+        page.apply(CompressEvent(job_id, "compressed", before=120, after=68))
+        assert page.active_label.text() == "Idle"
+        assert page.active_bar.isHidden()
+        assert "→" in page.table.item(0, 4).text() and "(-43%)" in page.table.item(0, 4).text()
+    finally:
+        page.close()

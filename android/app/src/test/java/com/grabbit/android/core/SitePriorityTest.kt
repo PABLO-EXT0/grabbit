@@ -1,7 +1,9 @@
 package com.grabbit.android.core
 
 import com.grabbit.android.data.model.DownloadJob
+import com.grabbit.android.data.model.JobKind
 import com.grabbit.android.data.model.JobStatus
+import com.grabbit.android.service.DownloadManager
 import com.grabbit.android.service.SiteQueueOps
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -59,5 +61,60 @@ class SitePriorityTest {
         )
         val sorted = SiteQueueOps.sortBySitePriority(jobs, emptyList())
         assertEquals(listOf(3L, 6L, 9L), sorted.map { it.id })
+    }
+
+    @Test
+    fun pickStartsRunsThreeSameSiteJobsWhenDefaultSiteConcurrentIsZero() {
+        val jobs = listOf(
+            job(1, "https://same.test/1").copy(kind = JobKind.YTDLP),
+            job(2, "https://same.test/2").copy(kind = JobKind.YTDLP),
+            job(3, "https://same.test/3").copy(kind = JobKind.YTDLP),
+            job(4, "https://same.test/4").copy(kind = JobKind.YTDLP)
+        )
+        val picked = DownloadManager.pickStarts(
+            pending = jobs,
+            active = emptySet(),
+            slots = 3,
+            defaultSiteConcurrent = 0
+        )
+        assertEquals(listOf(1L, 2L, 3L), picked.map { it.id })
+    }
+
+    @Test
+    fun pickStartsCapsSlowSiteAtOneWhileFastSiteRunsThree() {
+        val jobs = listOf(
+            job(1, "https://slow.test/1").copy(kind = JobKind.YTDLP),
+            job(2, "https://slow.test/2").copy(kind = JobKind.FILE),
+            job(3, "https://fast.test/1").copy(kind = JobKind.YTDLP),
+            job(4, "https://fast.test/2").copy(kind = JobKind.YTDLP),
+            job(5, "https://fast.test/3").copy(kind = JobKind.YTDLP)
+        )
+        val picked = DownloadManager.pickStarts(
+            pending = jobs,
+            active = emptySet(),
+            slots = 5,
+            siteConcurrency = mapOf("slow.test" to 1),
+            defaultSiteConcurrent = 0
+        )
+        assertEquals(listOf(1L, 3L, 4L, 5L), picked.map { it.id })
+    }
+
+    @Test
+    fun pickStartsHonorsDefaultSiteConcurrentOfTwo() {
+        val jobs = listOf(
+            job(1, "https://a.test/1").copy(kind = JobKind.FILE),
+            job(2, "https://a.test/2").copy(kind = JobKind.YTDLP),
+            job(3, "https://a.test/3").copy(kind = JobKind.FILE),
+            job(4, "https://b.test/1").copy(kind = JobKind.YTDLP),
+            job(5, "https://b.test/2").copy(kind = JobKind.YTDLP),
+            job(6, "https://b.test/3").copy(kind = JobKind.FILE)
+        )
+        val picked = DownloadManager.pickStarts(
+            pending = jobs,
+            active = emptySet(),
+            slots = 6,
+            defaultSiteConcurrent = 2
+        )
+        assertEquals(listOf(1L, 2L, 4L, 5L), picked.map { it.id })
     }
 }

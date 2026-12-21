@@ -316,11 +316,11 @@ async def test_compress_page_lists_and_compresses(qapp, service, tmp_path):
     page = CompressPage(service)
     page.reload()
     assert page.table.rowCount() == 1
-    assert page.table.item(0, 3).text() == "Not compressed"
+    assert page.table.item(0, 4).text() == "Not compressed"
     assert page.preset.currentData() == "balanced"
     page.select_all.click()
     page.start.click()
-    assert page.table.item(0, 3).text() == "Queued"
+    assert page.table.item(0, 4).text().startswith("Queued")
     for _ in range(400):
         if not service.manager.compressing:
             break
@@ -329,5 +329,5 @@ async def test_compress_page_lists_and_compresses(qapp, service, tmp_path):
     assert service.manager._db.get(job).compressed_from
     assert page.table.rowCount() == 0  # hidden once compressed
     page.hide_done.setChecked(False)
-    assert page.table.item(0, 3).text().startswith("Compressed")
+    assert page.table.item(0, 4).text().startswith("Compressed")
     page.deleteLater()
