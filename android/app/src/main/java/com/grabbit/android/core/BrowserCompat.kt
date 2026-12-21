@@ -109,7 +109,7 @@ object BrowserCompat {
             val kvs = listOfNotNull(permalink, pageUrl).firstOrNull { isKvsVideoPage(it) }
             if (kvs != null) return TapDecision('d', VideoTapPlan.Page(kvs, "kvs video page download"), "kvs video page download")
             val direct = VideoBridge.directMediaUrl(src)
-            if (direct != null) return TapDecision('b', VideoTapPlan.Direct(direct), "video src ${BrowserDiagnostics.hostPath(direct)}")
+            if (direct != null && !SniffFilter.isAdHost(direct)) return TapDecision('b', VideoTapPlan.Direct(direct), "video src ${BrowserDiagnostics.hostPath(direct)}")
         }
         if (!facebook && kvsMode) {
             val otherCard = permalink?.takeIf { isKvsVideoPage(it) && it.substringBefore('#') != pageUrl.substringBefore('#') }
