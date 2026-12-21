@@ -87,12 +87,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         settingsRepo.setThemeMode(mode)
     }
 
+    fun updateCompressTab(mode: com.grabbit.android.data.prefs.CompressMode?) = viewModelScope.launch {
+        settingsRepo.setCompressTab(mode)
+    }
+
     fun updateCompress(mode: com.grabbit.android.data.prefs.CompressMode) = viewModelScope.launch {
         settingsRepo.setCompress(mode)
     }
 
     val compressStatus: StateFlow<Map<Long, String>> = downloadManager.compressStatus
     val compressedPaths: StateFlow<Set<String>> = downloadManager.memory.compressed
+
+    fun setQueuedCompressPreset(jobId: Long, mode: com.grabbit.android.data.prefs.CompressMode) =
+        downloadManager.setQueuedCompressPreset(jobId, mode)
 
     fun compressLater(jobs: List<DownloadJob>, mode: com.grabbit.android.data.prefs.CompressMode) =
         downloadManager.compressLater(jobs, mode)

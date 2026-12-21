@@ -36,8 +36,17 @@ object VideoCompressor {
         return capped.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     }
 
-    /** Returns the path of the final file: the compressed one if it replaced the original, else [path]. Never throws except on cancellation. */
-    suspend fun compress(context: Context, path: String, mode: CompressMode): String {
+    /**
+     * Returns the path of the final file: the compressed one if it replaced the original, else [path].
+     * [onFailure] gets a short reason when compression failed and the original was kept; a result that is
+     * not smaller is not a failure. Never throws except on cancellation.
+     */
+    suspend fun compress(
+        context: Context,
+        path: String,
+        mode: CompressMode,
+        onFailure: (String) -> Unit = {},
+    ): String {
         val src = File(path)
         if (mode == CompressMode.OFF || !src.isFile || src.extension.lowercase() !in VIDEO_EXT) return path
         val tmp = File(src.parentFile, ".${src.nameWithoutExtension}.grabbit-compress.mp4")
@@ -48,14 +57,27 @@ object VideoCompressor {
             val ok = withContext(Dispatchers.Main) {
                 withTimeoutOrNull(limitMs) { transcode(context, src, tmp, bitrate) } ?: false
             }
-            if (!ok || !tmp.isFile || tmp.length() <= 0L || tmp.length() >= src.length()) {
+            if (!ok || !tmp.isFile || tmp.length() <= 0L) {
+                tmp.delete()
+                onFailure("the encoder did not finish")
+                return path
+            }
+            if (tmp.length() >= src.length()) { // not smaller: kept as is, not a failure
                 tmp.delete()
                 return path
             }
             val dest = File(src.parentFile, src.nameWithoutExtension + ".mp4")
-            if (dest != src && dest.exists()) { tmp.delete(); return path }
+            if (dest != src && dest.exists()) {
+                tmp.delete()
+                onFailure("${dest.name} already exists")
+                return path
+            }
             // renameTo replaces an existing dest atomically, so the original is never left missing.
-            if (!tmp.renameTo(dest)) { tmp.delete(); return path }
+            if (!tmp.renameTo(dest)) {
+                tmp.delete()
+                onFailure("could not replace the file")
+                return path
+            }
             if (dest != src) src.delete()
             return dest.absolutePath
         } catch (e: CancellationException) {
@@ -64,6 +86,7 @@ object VideoCompressor {
         } catch (e: Throwable) {
             Log.w(TAG, "compression failed for $path", e)
             tmp.delete()
+            onFailure(e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
             return path
         }
     }

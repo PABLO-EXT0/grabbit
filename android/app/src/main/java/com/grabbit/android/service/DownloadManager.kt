@@ -362,6 +362,7 @@ class DownloadManager(
         if (todo.isEmpty()) return
         _compressStatus.update { m -> m + todo.associate { it.id to "Waiting…" } }
         for (job in todo) scope.launch {
+            runCatching { dao.setCompressPreset(job.id, mode.name) }
             compressMutex.withLock {
                 try {
                     val fresh = dao.getById(job.id)
@@ -371,7 +372,11 @@ class DownloadManager(
                     }
                     setCompress(job.id, "Compressing…")
                     runCatching { DownloadService.update(context, activeTasks.size.coerceAtLeast(1), 100, "Compressing… ${fresh.title}") }
-                    val result = VideoCompressor.compress(context, path, mode)
+                    // Read the preset now: the user may have changed it while the job was waiting.
+                    val chosen = dao.getById(job.id)?.compressPreset
+                        ?.let { name -> CompressMode.entries.firstOrNull { it.name == name } }
+                        ?.takeIf { it != CompressMode.OFF }
+                    val result = VideoCompressor.compress(context, path, chosen ?: mode)
                     if (result == path) {
                         setCompress(job.id, "Not smaller, kept as is")
                     } else {
@@ -388,6 +393,12 @@ class DownloadManager(
                 }
             }
         }
+    }
+
+    /** Saves a new preset on a video that is still waiting; one already compressing keeps its own. */
+    fun setQueuedCompressPreset(jobId: Long, mode: CompressMode) {
+        if (mode == CompressMode.OFF || _compressStatus.value[jobId] != "Waiting…") return
+        scope.launch { dao.setCompressPreset(jobId, mode.name) }
     }
 
     private fun setCompress(id: Long, text: String) = _compressStatus.update { it + (id to text) }
@@ -502,9 +513,12 @@ class DownloadManager(
             }
 
             val compressMode = settingsRepository.settings.first().compress
+            var compressFailure: String? = null
             val finalPath = if (DownloadRules.shouldCompressAfterDownload(compressMode)) {
                 runCatching { DownloadService.update(context, activeTasks.size.coerceAtLeast(1), 100, "Compressing… ${job.title}") }
-                VideoCompressor.compress(context, exportedPath, compressMode).also { if (it != exportedPath) memory.addCompressed(it) }
+                VideoCompressor.compress(context, exportedPath, compressMode) {
+                    compressFailure = "Auto-compress failed, kept the original: $it"
+                }.also { if (it != exportedPath) memory.addCompressed(it) }
             } else exportedPath
 
             val finalName = finalPath.substringAfterLast('/')
@@ -512,7 +526,7 @@ class DownloadManager(
             val size = (dao.getById(job.id)?.totalBytes ?: job.totalBytes).coerceAtLeast(1L)
             dao.updateProgress(job.id, size, size, 100f, 0L)
             retries.remove(job.id)
-            dao.updateStatus(job.id, JobStatus.DONE, null)
+            dao.updateStatus(job.id, JobStatus.DONE, compressFailure) // the job card shows this message
             memory.addFinished(job.url, finalPath)
             Pacing.succeeded(Pacing.hostFor(job.url, job.pageUrl))
             runCatching { Alerts.finished(context, job.id, finalName.ifBlank { job.title }, finalPath) }

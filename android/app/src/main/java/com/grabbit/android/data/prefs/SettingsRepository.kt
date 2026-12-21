@@ -37,7 +37,8 @@ data class GrabbitSettings(
     val wifiOnly: Boolean = false,
     val checkUpdates: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.DARK,
-    val compress: CompressMode = CompressMode.OFF,
+    val compress: CompressMode = CompressMode.OFF, // auto-compress after download
+    val compressTab: CompressMode? = null, // Compress screen's own preset; null follows [compress]
     val keepAwake: Boolean = false,
     val siteOrder: List<String> = emptyList(),
     val speedPreset: String = "full"
@@ -54,6 +55,7 @@ class SettingsRepository(private val context: Context) {
         val WIFI_ONLY = booleanPreferencesKey("wifi_only")
         val CHECK_UPDATES = booleanPreferencesKey("check_updates")
         val COMPRESS = stringPreferencesKey("compress")
+        val COMPRESS_TAB = stringPreferencesKey("compress_tab")
         val KEEP_AWAKE = booleanPreferencesKey("keep_awake")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val SITE_ORDER = stringPreferencesKey("site_order")
@@ -83,6 +85,7 @@ class SettingsRepository(private val context: Context) {
             checkUpdates = prefs[Keys.CHECK_UPDATES] ?: true,
             themeMode = ThemeMode.entries.firstOrNull { it.name == prefs[Keys.THEME_MODE] } ?: ThemeMode.DARK,
             compress = CompressMode.entries.firstOrNull { it.name == prefs[Keys.COMPRESS] } ?: CompressMode.OFF,
+            compressTab = CompressMode.entries.firstOrNull { it.name == prefs[Keys.COMPRESS_TAB] && it != CompressMode.OFF },
             keepAwake = prefs[Keys.KEEP_AWAKE] ?: false,
             siteOrder = prefs[Keys.SITE_ORDER]
                 ?.split(',')
@@ -138,6 +141,14 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setCompress(mode: CompressMode) {
         context.dataStore.edit { it[Keys.COMPRESS] = mode.name }
+    }
+
+    /** Sets the Compress screen's own preset; null goes back to following the auto-compress one. */
+    suspend fun setCompressTab(mode: CompressMode?) {
+        context.dataStore.edit {
+            if (mode == null || mode == CompressMode.OFF) it.remove(Keys.COMPRESS_TAB)
+            else it[Keys.COMPRESS_TAB] = mode.name
+        }
     }
 
     suspend fun setKeepAwake(enabled: Boolean) {

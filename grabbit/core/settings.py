@@ -66,6 +66,7 @@ class Settings:
     takeover_min_bytes: int = 10 * MIB  # browser downloads smaller than this are left alone
     theme: str = "dark"
     compress: str = "off"  # re-encode finished videos to H.265; one of COMPRESS: the default preset
+    compress_tab: str = ""  # the Compress tab's own preset; "" follows `compress`
     compress_after_download: bool = False  # re-encode right after each download (else on demand)
     site_order: list[str] = field(default_factory=list)
     speed_preset: str = "full"
@@ -92,11 +93,17 @@ class Settings:
             raise ValueError(f"theme must be one of {', '.join(THEMES)}")
         if self.compress not in COMPRESS:
             raise ValueError(f"compress must be one of {', '.join(COMPRESS)}")
+        if self.compress_tab != "" and self.compress_tab not in COMPRESS:
+            raise ValueError(f"compress_tab must be empty or one of {', '.join(COMPRESS)}")
         if not isinstance(self.compress_after_download, bool):
             raise ValueError("compress_after_download must be true or false")
         self.site_order = normalize_site_order(self.site_order)
         if self.speed_preset not in SPEED_PRESETS:
             raise ValueError(f"speed_preset must be one of {', '.join(SPEED_PRESETS)}")
+
+    def tab_preset(self) -> str:
+        """The preset the Compress tab uses: its own, else the auto-compress one."""
+        return self.compress_tab or self.compress
 
     def profile(self, name: str | None = None) -> SpeedProfile:
         """The named profile (default: the active one); unknown names mean unlimited."""
