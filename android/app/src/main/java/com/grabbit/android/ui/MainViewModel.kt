@@ -238,6 +238,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Connections and, when [quality] is given, video quality for the jobs that have not started. */
+    fun editDownloadSettings(jobs: List<DownloadJob>, segments: Int, quality: Int?) {
+        viewModelScope.launch {
+            val ids = jobs.map { it.id }
+            val connections = downloadManager.setSegments(ids, segments)
+            val qualities = quality?.let { downloadManager.changeQueuedQuality(ids, it, copyPausedPartials = false).updated } ?: 0
+            val summary = buildList {
+                if (connections > 0) add("$connections connections updated")
+                if (qualities > 0) add("$qualities quality updated")
+            }
+            toast(summary.joinToString(" · ").ifBlank { "Nothing changed." })
+        }
+    }
+
     fun redownloadWithQuality(job: DownloadJob, quality: Int) {
         viewModelScope.launch {
             toast(if (downloadManager.redownloadWithQuality(job.id, quality)) "Queued again. Original file kept."

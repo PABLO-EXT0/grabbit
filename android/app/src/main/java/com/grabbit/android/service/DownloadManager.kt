@@ -306,6 +306,22 @@ class DownloadManager(
         return result
     }
 
+    /** Sets connections per file for queued or paused jobs that have not started. Returns how many changed. */
+    suspend fun setSegments(jobIds: List<Long>, segments: Int): Int {
+        val ids = jobIds.distinct()
+        val count = clampSegments(segments)
+        return queueMutex.withLock {
+            var updated = 0
+            for (id in ids) {
+                val job = dao.getById(id) ?: continue
+                if (activeTasks.containsKey(id)) continue
+                if (!canChangeSegments(job, hasSegmentRows = dao.getSegments(id).isNotEmpty())) continue
+                updated += dao.updateQueuedSegments(id, count)
+            }
+            updated
+        }
+    }
+
     suspend fun redownloadWithQuality(jobId: Long, choice: Int): Boolean {
         if (Quality.options.none { it.first == choice }) return false
         val job = dao.getById(jobId) ?: return false
@@ -540,6 +556,14 @@ class DownloadManager(
         // shortcut: fixed limits for every site; make them settings if one still refuses.
         private val BUSY = setOf("Waiting…", "Compressing…")
         private const val MAX_SITE_JOBS = 2
+        const val MAX_SEGMENTS = 32
+
+        internal fun clampSegments(segments: Int): Int = segments.coerceIn(1, MAX_SEGMENTS)
+
+        /** Queued or paused, and nothing downloaded or segmented yet, so the connection count can still change. */
+        internal fun canChangeSegments(job: DownloadJob, hasSegmentRows: Boolean = false): Boolean =
+            (job.status == JobStatus.QUEUED || job.status == JobStatus.PAUSED) &&
+                isUntouched(job) && !hasSegmentRows
 
         /**
          * In-browser (webview) jobs queued or running keep the foreground service alive even in the gaps
