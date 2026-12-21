@@ -124,8 +124,9 @@ test("pickItem prefers the video's own source, then manifests, then size", () =>
     { url: "b", kind: "video", size: 9 },
     { url: "m", kind: "hls", size: 1 },
   ];
-  assert.equal(pickItem(items, "a#t=1").url, "a");
-  assert.equal(pickItem(items, "blob:x").url, "m");
+  assert.equal(pickItem(items, "b#t=1").url, "b");
+  assert.equal(pickItem([items[0], items[2]], "blob:x").url, "a");
+  assert.equal(pickItem([{ url: "n", kind: "video", size: null }, items[2]], "blob:x").url, "m");
   assert.equal(pickItem(items.slice(0, 2), "").url, "b");
   assert.equal(pickItem([], "a"), undefined);
 });
@@ -186,4 +187,21 @@ test("mainCandidates: a same-site mp4 doesn't hide an HLS stream", () => {
   assert.deepEqual(mainCandidates([hls, mp4], "https://pb.test/watch/1"), [hls, mp4]);
   const own = { url: "https://pb.test/get_video/1/a/b/c_720p.mp4/?t=1", kind: "video" };
   assert.deepEqual(mainCandidates([hls, mp4, own], "https://pb.test/watch/1"), [mp4, own]);
+});
+
+test("pickItem: the largest known size beats a short clip, ties go to the newest", () => {
+  const clip = { url: "https://v.test/clip.mp4", kind: "video", size: 800000 };
+  const main = { url: "https://v.test/main.mp4", kind: "video", size: 90000000 };
+  const twin = { url: "https://v.test/twin.mp4", kind: "video", size: 90000000 };
+  assert.equal(pickItem([clip, main], clip.url), main); // the clip was played, but it is smaller
+  assert.equal(pickItem([main, clip], clip.url), main);
+  assert.equal(pickItem([clip, main], main.url), main);
+  assert.equal(pickItem([main, twin], undefined), twin);
+  assert.equal(pickItem([clip, { url: "https://v.test/u.mp4", kind: "video", size: null }], clip.url), clip);
+});
+
+test("pickItem: an ad-host file is skipped even when it is the biggest", () => {
+  const ad = { url: "https://x.doubleclick.net/ad.mp4", kind: "video", size: 99000000 };
+  const main = { url: "https://v.test/main.mp4", kind: "video", size: 5000000 };
+  assert.equal(pickItem([ad, main], ad.url), main);
 });

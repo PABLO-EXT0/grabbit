@@ -590,7 +590,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         fromPrimaryView: Boolean = true,
     ) {
         val cleanUrl = mediaUrl.trim()
-        if (SniffFilter.isJunk(cleanUrl)) return
+        if (SniffFilter.isJunk(cleanUrl) || SniffFilter.isAdHost(cleanUrl)) return
 
         val kind = mediaKind(cleanUrl)
         val headers = mediaHeaders(cookies, userAgent, pageUrl, requestHeaders)
