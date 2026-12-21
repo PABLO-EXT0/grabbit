@@ -98,12 +98,13 @@ class TapChoiceTest {
     }
 
     @Test
-    fun cardOfAnotherKvsVideoGoesToThatPage() {
+    fun elementSrcWinsOnListingPage() {
         val listing = "https://example.com/models/jane/"
         val link = "https://example.com/videos/9/other/"
-        val d = BrowserCompat.decideTap("https://cdn.example.com/card.mp4", listing, link, recorded = listOf(full))
-        assertEquals('d', d.step)
-        assertEquals(link, (d.plan as BrowserCompat.VideoTapPlan.Page).url)
+        val src = "https://cdn.example.com/card.mp4"
+        val d = BrowserCompat.decideTap(src, listing, link, recorded = listOf(full))
+        assertEquals('b', d.step)
+        assertEquals(BrowserCompat.VideoTapPlan.Direct(src), d.plan)
     }
 
     @Test
