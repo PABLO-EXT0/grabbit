@@ -43,7 +43,10 @@ function update(tabId, change) {
 // The tab may be gone by now, and not every tab has a content script.
 async function showCount(tabId, count) {
   await chrome.action.setBadgeText({ tabId, text: count ? `${count}` : "" }).catch(() => {});
-  chrome.tabs.sendMessage(tabId, { type: "count", count }).catch(() => {});
+  chrome.tabs?.sendMessage?.(tabId, { type: "count", count })?.catch?.(() => {});
+  if (count > 0) {
+    chrome.tabs?.sendMessage?.(tabId, { type: "mediaDetected", count }, { frameId: 0 })?.catch?.(() => {});
+  }
 }
 
 /** Learns which files a manifest names, so they are not listed beside it. */

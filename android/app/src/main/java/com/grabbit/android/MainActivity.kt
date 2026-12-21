@@ -276,6 +276,8 @@ class MainActivity : ComponentActivity() {
                                 compressPreset = settings.compressTab ?: settings.compress,
                                 onCompress = viewModel::compressLater,
                                 siteOrder = settings.siteOrder,
+                                siteConcurrency = settings.siteConcurrency,
+                                onSetSiteConcurrency = viewModel::setSiteConcurrency,
                                 onMoveSitePriority = viewModel::moveSitePriority,
                                 onResumeOnlySite = viewModel::resumeOnlySite,
                                 onPauseExceptSite = viewModel::pauseExceptSite,
@@ -307,11 +309,14 @@ class MainActivity : ComponentActivity() {
                                 defaultPreset = settings.compressTab ?: settings.compress,
                                 onCompress = viewModel::compressLater,
                                 onQueuedPreset = viewModel::setQueuedCompressPreset,
+                                onCancelCompress = viewModel::cancelCompress,
                                 onBack = { currentTab = "downloads" }
                             )
                             "activity" -> ActivityScreen(
                                 jobs = jobs,
                                 siteOrder = settings.siteOrder,
+                                siteConcurrency = settings.siteConcurrency,
+                                onSetSiteConcurrency = viewModel::setSiteConcurrency,
                                 cookieStatus = cookieStatus,
                                 heldForWifi = heldForWifi,
                                 onResumeOnlySite = viewModel::resumeOnlySite,
@@ -340,7 +345,9 @@ class MainActivity : ComponentActivity() {
                                 onImportCookies = viewModel::importCookies,
                                 onClearCookies = viewModel::clearCookies,
                                 speedPreset = settings.speedPreset,
-                                onSpeedPresetChange = viewModel::setSpeedPreset
+                                onSpeedPresetChange = viewModel::setSpeedPreset,
+                                defaultSiteConcurrent = settings.defaultSiteConcurrent,
+                                onDefaultSiteConcurrentChange = viewModel::setDefaultSiteConcurrent
                             )
                         }
                     }

@@ -486,6 +486,34 @@ class Manager:
         settings.speed_preset = preset
         self.save_settings(settings)
 
+    @property
+    def default_site_jobs(self) -> int:
+        return self.settings.default_site_jobs
+
+    def set_default_site_jobs(self, limit: int) -> None:
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 0 <= limit <= 10:
+            raise ValueError("default_site_jobs must be between 0 and 10")
+        settings = self.settings
+        settings.default_site_jobs = limit
+        self.save_settings(settings)
+
+    @property
+    def site_concurrency(self) -> dict[str, int]:
+        return dict(self.settings.site_concurrency)
+
+    def set_site_concurrency(self, host: str, limit: int | None) -> None:
+        target = normalize_host(host)
+        if not target:
+            return
+        settings = self.settings
+        if limit is None or limit == 0:
+            settings.site_concurrency.pop(target, None)
+        else:
+            if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 10:
+                raise ValueError("site_concurrency limits must be between 1 and 10")
+            settings.site_concurrency[target] = limit
+        self.save_settings(settings)
+
     def schedule_active(self, now: datetime | None = None) -> bool:
         """Whether the schedule lets the queue run at `now` (default: right now)."""
         return is_active(self.settings.schedule, now or datetime.now())

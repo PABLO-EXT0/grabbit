@@ -101,6 +101,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setQueuedCompressPreset(jobId: Long, mode: com.grabbit.android.data.prefs.CompressMode) =
         downloadManager.setQueuedCompressPreset(jobId, mode)
 
+    fun cancelCompress(jobId: Long) = downloadManager.cancelCompress(jobId)
+
     fun compressLater(jobs: List<DownloadJob>, mode: com.grabbit.android.data.prefs.CompressMode) =
         downloadManager.compressLater(jobs, mode)
 
@@ -142,6 +144,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             settingsRepo.settings.map { it.siteOrder }.distinctUntilChanged().collect { order ->
                 downloadManager.setSiteOrder(order)
             }
+        }
+        viewModelScope.launch {
+            settingsRepo.settings
+                .map { it.siteConcurrency to it.defaultSiteConcurrent }
+                .distinctUntilChanged()
+                .collect { (map, defaultCap) ->
+                    downloadManager.setSiteConcurrency(map, defaultCap)
+                }
         }
         viewModelScope.launch {
             val start = browserRepo.state.first().startPage ?: return@launch
@@ -631,6 +641,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSiteOrder(order: List<String>) = viewModelScope.launch {
         settingsRepo.setSiteOrder(order)
+    }
+
+    fun setSiteConcurrency(host: String, limit: Int?) = viewModelScope.launch {
+        settingsRepo.setSiteConcurrency(host, limit)
+    }
+
+    fun setDefaultSiteConcurrent(limit: Int) = viewModelScope.launch {
+        settingsRepo.setDefaultSiteConcurrent(limit)
     }
 
     fun moveSitePriority(host: String, delta: Int, knownHosts: List<String> = emptyList()) {

@@ -46,6 +46,23 @@ def normalize_site_order(order: list[str] | tuple[str, ...]) -> list[str]:
     return result
 
 
+def normalize_site_concurrency(mapping: dict[str, int]) -> dict[str, int]:
+    """Normalize host keys and validate per-site concurrency limits (1..10)."""
+    if not isinstance(mapping, dict):
+        raise ValueError("site_concurrency must be a dict of hostname to limit")
+    result: dict[str, int] = {}
+    for host_raw, limit in mapping.items():
+        if not isinstance(host_raw, str):
+            raise ValueError("site_concurrency keys must be strings")
+        host = normalize_host(host_raw)
+        if not host:
+            continue
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 10:
+            raise ValueError("site_concurrency limits must be between 1 and 10")
+        result[host] = limit
+    return result
+
+
 def default_profiles() -> list[SpeedProfile]:
     return [SpeedProfile(UNLIMITED, 0), SpeedProfile("Work", MIB), SpeedProfile("Night", 5 * MIB)]
 
@@ -70,6 +87,8 @@ class Settings:
     compress_after_download: bool = False  # re-encode right after each download (else on demand)
     site_order: list[str] = field(default_factory=list)
     speed_preset: str = "full"
+    default_site_jobs: int = 0  # 0 follows global max_jobs; else 1..10
+    site_concurrency: dict[str, int] = field(default_factory=dict)  # normalized host -> 1..10
 
     def validate(self) -> None:
         names = [p.name for p in self.profiles]
@@ -100,6 +119,13 @@ class Settings:
         self.site_order = normalize_site_order(self.site_order)
         if self.speed_preset not in SPEED_PRESETS:
             raise ValueError(f"speed_preset must be one of {', '.join(SPEED_PRESETS)}")
+        if (
+            isinstance(self.default_site_jobs, bool)
+            or not isinstance(self.default_site_jobs, int)
+            or not 0 <= self.default_site_jobs <= 10
+        ):
+            raise ValueError("default_site_jobs must be between 0 and 10")
+        self.site_concurrency = normalize_site_concurrency(self.site_concurrency)
 
     def tab_preset(self) -> str:
         """The preset the Compress tab uses: its own, else the auto-compress one."""
@@ -129,6 +155,7 @@ class Settings:
                 ],
                 "site_rules": lambda v: [SiteRule(**r) for r in v],
                 "site_order": normalize_site_order,
+                "site_concurrency": normalize_site_concurrency,
                 "theme": lambda v: v if v in THEMES else default.theme,
             }
             values = {}

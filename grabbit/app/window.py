@@ -316,6 +316,7 @@ class MainWindow(QMainWindow):
         self.close_to_tray = False  # set once there is a tray icon to bring the window back
         self._quitting = False
         self._seen: dict[int, str] | None = None  # statuses at the last refresh
+        self._done_ids: set[int] | None = None  # done job ids at the last refresh
         self._tasks: set[asyncio.Task] = set()
         self.view = service.settings.view
         self.network = None  # a QNetworkInformation, where the system has one
@@ -1158,6 +1159,10 @@ class MainWindow(QMainWindow):
         self._summarize(jobs)
         self._announce(jobs)
         self._update_nav_badges(jobs)
+        done_ids = {job.id for job in jobs if job.status == "done"}
+        if self._done_ids is not None and (done_ids - self._done_ids):
+            self.compress_page.reload()
+        self._done_ids = done_ids
         if self.inspector.isVisible():
             self._update_inspector()
 

@@ -18,10 +18,24 @@ class BatchAndSniffTest {
         DownloadJob(id = id, url = "http://127.0.0.1/$id", title = "t", destDir = "", kind = kind)
 
     @Test fun atMostTwoPageDownloadsButDirectFilesStillFillSlots() {
-        val queued = listOf(job(1, JobKind.YTDLP), job(2, JobKind.YTDLP), job(3, JobKind.YTDLP), job(4, JobKind.FILE))
-        assertEquals(listOf(1L, 2L, 4L), DownloadManager.pickStarts(queued, emptySet(), 5).map { it.id })
-        assertEquals(listOf(4L), DownloadManager.pickStarts(queued, setOf(1L, 2L), 5).map { it.id })
-        assertEquals(listOf(1L), DownloadManager.pickStarts(queued, emptySet(), 1).map { it.id })
+        val queued = listOf(
+            job(1, JobKind.YTDLP),
+            job(2, JobKind.YTDLP),
+            job(3, JobKind.YTDLP),
+            job(4, JobKind.FILE).copy(url = "http://cdn.test/4")
+        )
+        assertEquals(
+            listOf(1L, 2L, 4L),
+            DownloadManager.pickStarts(queued, emptySet(), 5, defaultSiteConcurrent = 2).map { it.id }
+        )
+        assertEquals(
+            listOf(4L),
+            DownloadManager.pickStarts(queued, setOf(1L, 2L), 5, defaultSiteConcurrent = 2).map { it.id }
+        )
+        assertEquals(
+            listOf(1L),
+            DownloadManager.pickStarts(queued, emptySet(), 1, defaultSiteConcurrent = 2).map { it.id }
+        )
     }
 
     @Test fun serviceStaysForQueuedOrRunningInBrowserJobs() {

@@ -136,7 +136,10 @@ class HostPacerTest {
             job(1, "https://a.test/1"), job(2, "https://a.test/2"), job(3, "https://a.test/3"),
             job(4, "https://b.test/1"), job(5, "https://b.test/2")
         )
-        assertEquals(listOf(1L, 2L, 4L, 5L), DownloadManager.pickStarts(queue, emptySet(), 9, pacer).map { it.id })
+        assertEquals(
+            listOf(1L, 2L, 4L, 5L),
+            DownloadManager.pickStarts(queue, emptySet(), 9, pacer, defaultSiteConcurrent = 2).map { it.id }
+        )
     }
 
     @Test fun queuedLinkIsReadAgainWhenItHasWaitedLongEnough() {

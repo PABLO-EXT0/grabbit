@@ -428,8 +428,168 @@
     return host;
   }
 
+  const PLAYER_SELECTORS =
+    'iframe, #video-player, .responsive-player, .video-player, .video-js, .jwplayer, .plyr, .fp-player, [id*="player"], [class*="player"]';
+
+  let detectedCount = 0;
+  let childFrameActive = false;
+  let childFrameTimer;
+  const CHILD_FRAME_TTL = 10_000;
+  let lastFrameActive = null;
+  let lastFrameHeartbeat = 0;
+  let fallbackHost;
+
+  function collectVideos(root = document, out = new Set()) {
+    if (!root?.querySelectorAll) return out;
+    for (const video of root.querySelectorAll("video")) out.add(video);
+    for (const el of root.querySelectorAll("*")) {
+      if (el.shadowRoot) collectVideos(el.shadowRoot, out);
+    }
+    return out;
+  }
+
+  function isVisibleEl(el, box) {
+    if (!(box.width >= 150 && box.height >= 80 && box.bottom > 0 && box.top < innerHeight)) return false;
+    try {
+      const style = getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden") return false;
+    } catch {
+      try {
+        if (typeof el.checkVisibility === "function") return el.checkVisibility({ checkVisibilityCSS: true });
+      } catch {}
+    }
+    return true;
+  }
+
+  function findPlayerContainer() {
+    let best = null;
+    let bestArea = 0;
+    for (const el of document.querySelectorAll(PLAYER_SELECTORS)) {
+      if (el === fallbackHost) continue;
+      const box = el.getBoundingClientRect();
+      if (!isVisibleEl(el, box)) continue;
+      const area = box.width * box.height;
+      if (area > bestArea) {
+        bestArea = area;
+        best = { el, box };
+      }
+    }
+    return best;
+  }
+
+  function makeFallbackButton() {
+    const host = document.createElement("div");
+    host.style.cssText = "position:fixed;z-index:2147483647;margin:0;padding:0;" + vars();
+    const root = host.attachShadow({ mode: "closed" });
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Download";
+    button.title = "Download with Grabbit";
+    button.style.cssText =
+      "font:600 13px system-ui,sans-serif;color:var(--gb-onAccent);background:var(--gb-accent);border:1px solid var(--gb-onAccent);" +
+      "border-radius:4px;padding:6px 12px;cursor:pointer;";
+    button.addEventListener("click", async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.isTrusted) return;
+      button.disabled = true;
+      button.textContent = "Sending…";
+      let reply;
+      try {
+        let kvs = kvsVideo();
+        if (kvs) kvs = await withStorageLink({ ...kvs, pageUrl: location.href });
+        reply = await chrome.runtime.sendMessage({ type: "downloadVideo", src: "", kvs });
+      } catch {
+        reply = { ok: false, error: "Reload the page and try again." };
+      }
+      button.disabled = false;
+      button.textContent = "Download";
+      showToast(!!reply?.ok, reply?.ok ? "Sent to Grabbit." : `Not sent. ${reply?.error ?? ""}`);
+    });
+    const hide = document.createElement("button");
+    hide.type = "button";
+    hide.textContent = "×";
+    hide.title = "Hide the download button on this site";
+    hide.setAttribute("aria-label", hide.title);
+    hide.style.cssText =
+      "font:600 13px system-ui,sans-serif;color:var(--gb-text);background:var(--gb-surface);border:1px solid var(--gb-border);" +
+      "border-radius:4px;padding:6px 8px;margin-left:4px;cursor:pointer;";
+    hide.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!event.isTrusted) return;
+      chrome.storage.local.set({ hiddenSites: [...new Set([...hiddenSites, location.hostname])] }).catch(() => {});
+    });
+    root.append(button, hide);
+    return host;
+  }
+
+  function placeFallback() {
+    if (window !== top) return;
+    const show =
+      detectedCount > 0 &&
+      buttons.size === 0 &&
+      !childFrameActive &&
+      !hiddenSites.includes(location.hostname);
+    if (!show) {
+      if (fallbackHost) {
+        fallbackHost.remove();
+        fallbackHost = undefined;
+      }
+      return;
+    }
+    if (!fallbackHost) fallbackHost = makeFallbackButton();
+    if (!fallbackHost.isConnected) document.documentElement.append(fallbackHost);
+    fallbackHost.style.display = "block";
+    const container = findPlayerContainer();
+    if (container) {
+      const { box } = container;
+      const w = fallbackHost.offsetWidth;
+      const h = fallbackHost.offsetHeight;
+      const topOffset = clamp(pos.top, box.height - h);
+      const rightOffset = clamp(pos.right, box.width - w);
+      fallbackHost.style.bottom = "";
+      fallbackHost.style.top = `${clamp(box.top + topOffset, innerHeight - h)}px`;
+      fallbackHost.style.right = `${clamp(document.documentElement.clientWidth - box.right + rightOffset, document.documentElement.clientWidth - w)}px`;
+    } else {
+      fallbackHost.style.top = "";
+      fallbackHost.style.bottom = "16px";
+      fallbackHost.style.right = "16px";
+    }
+  }
+
+  if (window === top) {
+    chrome.runtime.onMessage.addListener((message) => {
+      if (message?.type === "mediaDetected" || message?.type === "count") {
+        detectedCount = Number(message.count) || 0;
+        placeFallback();
+      }
+    });
+    addEventListener("message", (event) => {
+      if (!event.data?.__grabbitFrameVideo) return;
+      clearTimeout(childFrameTimer);
+      childFrameActive = !!event.data.active;
+      if (childFrameActive) {
+        childFrameTimer = setTimeout(() => {
+          childFrameActive = false;
+          placeFallback();
+        }, CHILD_FRAME_TTL);
+      }
+      placeFallback();
+    });
+    setInterval(() => {
+      if (buttons.size === 0 && !childFrameActive) {
+        chrome.runtime.sendMessage({ type: "count" }).then((reply) => {
+          if (reply && typeof reply.count === "number") {
+            detectedCount = reply.count;
+            placeFallback();
+          }
+        }).catch(() => {});
+      }
+    }, 2000);
+  }
+
   function place() {
-    const videos = new Set(document.querySelectorAll("video"));
+    const videos = collectVideos(document);
     // KVS players create their <video> late (or not at all before play): anchor on #kt_player meanwhile
     const kt = document.getElementById("kt_player");
     if (kt && !kt.querySelector("video")) videos.add(kt);
@@ -439,19 +599,16 @@
         buttons.delete(video);
       }
     }
+    let visibleCount = 0;
     for (const video of videos) {
       const box = video.getBoundingClientRect();
-      const visible =
-        box.width >= 150 &&
-        box.height >= 80 &&
-        box.bottom > 0 &&
-        box.top < innerHeight &&
-        video.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+      const visible = isVisibleEl(video, box);
       let host = buttons.get(video);
       if (!visible || hiddenSites.includes(location.hostname)) {
         if (host) host.style.display = "none";
         continue;
       }
+      visibleCount++;
       if (!host) buttons.set(video, (host = makeButton(video)));
       if (!host.isConnected) document.documentElement.append(host);
       host.style.display = "block";
@@ -463,11 +620,24 @@
       host.style.top = `${clamp(box.top + top, innerHeight - h)}px`;
       host.style.right = `${clamp(document.documentElement.clientWidth - box.right + right, document.documentElement.clientWidth - w)}px`;
     }
+    if (window !== top) {
+      const active = visibleCount > 0;
+      const now = Date.now();
+      if (active !== lastFrameActive || (active && now - lastFrameHeartbeat >= 4000)) {
+        lastFrameActive = active;
+        lastFrameHeartbeat = now;
+        try {
+          window.top.postMessage({ __grabbitFrameVideo: true, active }, "*");
+        } catch {}
+      }
+    } else {
+      placeFallback();
+    }
   }
 
   place();
   // shortcut: polls for moved or new videos; use observers if this shows up in profiles
   timer = setInterval(place, 500);
   document.addEventListener("yt-navigate-finish", place); // YouTube swaps videos without a reload
-  addEventListener("scroll", () => buttons.size && place(), { capture: true, passive: true });
+  addEventListener("scroll", () => (buttons.size || fallbackHost) && place(), { capture: true, passive: true });
 })();

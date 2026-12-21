@@ -4,13 +4,16 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.Build
 import com.grabbit.android.core.Categories
+import com.grabbit.android.core.Files
 import com.grabbit.android.core.HostPacer
 import com.grabbit.android.core.InBrowser
 import com.grabbit.android.core.Pacing
 import com.grabbit.android.core.Progress
 import com.grabbit.android.core.Quality
 import com.grabbit.android.core.RetryPolicy
+import com.grabbit.android.core.StorageHelper
 import com.grabbit.android.data.db.JobDao
 import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.model.JobKind
@@ -43,6 +46,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 class DownloadManager(
@@ -62,12 +66,30 @@ class DownloadManager(
     private var lastNotificationMs = 0L
     @Volatile
     private var siteOrder: List<String> = emptyList()
+    @Volatile
+    private var siteConcurrency: Map<String, Int> = emptyMap()
+    @Volatile
+    private var defaultSiteConcurrent: Int = 0
+    @Volatile
+    private var siteConcurrencySet: Boolean = false
 
     fun setSiteOrder(order: List<String>) {
         siteOrder = order
             .map { SiteQueueOps.normalizeSiteHost(it) }
             .filter { it.isNotEmpty() }
             .distinct()
+        pumpQueue()
+    }
+
+    fun setSiteConcurrency(map: Map<String, Int>, defaultCap: Int) {
+        siteConcurrency = map.entries
+            .mapNotNull { (k, v) ->
+                val host = SiteQueueOps.normalizeSiteHost(k)
+                if (host.isEmpty() || v <= 0) null else host to v.coerceIn(1, 10)
+            }
+            .toMap()
+        defaultSiteConcurrent = defaultCap.coerceIn(0, 10)
+        siteConcurrencySet = true
         pumpQueue()
     }
 
@@ -351,9 +373,17 @@ class DownloadManager(
     }
 
     private val _compressStatus = MutableStateFlow<Map<Long, String>>(emptyMap())
-    /** Live text per job being compressed from the Compress screen ("Waiting…", "Compressing…", "Done", "Not smaller"). */
+    /** Live text per job being compressed from the Compress screen. */
     val compressStatus: StateFlow<Map<Long, String>> = _compressStatus.asStateFlow()
     private val compressMutex = Mutex()
+    private val compressJobs = ConcurrentHashMap<Long, Job>()
+
+    /** Cancels a queued or active background compression job and clears its status. */
+    fun cancelCompress(jobId: Long) {
+        compressJobs.remove(jobId)?.cancel()
+        _compressStatus.update { it - jobId }
+        if (_compressStatus.value.values.none { it in BUSY }) pumpQueue()
+    }
 
     /** Compresses finished videos one at a time in the background; the file is swapped only when the result is smaller. */
     fun compressLater(jobs: List<DownloadJob>, mode: CompressMode) {
@@ -361,38 +391,95 @@ class DownloadManager(
         val todo = jobs.filter { _compressStatus.value[it.id] == null || _compressStatus.value[it.id] !in BUSY }
         if (todo.isEmpty()) return
         _compressStatus.update { m -> m + todo.associate { it.id to "Waiting…" } }
-        for (job in todo) scope.launch {
-            runCatching { dao.setCompressPreset(job.id, mode.name) }
-            compressMutex.withLock {
+        for (job in todo) {
+            val task = scope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    val fresh = dao.getById(job.id)
-                    val path = fresh?.filePath
-                    if (fresh == null || path == null || !java.io.File(path).isFile) {
-                        setCompress(job.id, "File missing"); return@withLock
+                    runCatching { dao.setCompressPreset(job.id, mode.name) }
+                    compressMutex.withLock {
+                        var stagedInput: File? = null
+                        var stagedOutput: File? = null
+                        try {
+                            val fresh = dao.getById(job.id)
+                            val path = fresh?.filePath
+                            if (fresh == null || path == null || !Files.exists(context, path)) {
+                                setCompress(job.id, "Failed: File missing"); return@withLock
+                            }
+                            setCompress(job.id, "Compressing…")
+                            runCatching { DownloadService.update(context, activeTasks.size.coerceAtLeast(1), 100, "Compressing… ${fresh.title}") }
+                            // Read the preset now: the user may have changed it while the job was waiting.
+                            val chosen = dao.getById(job.id)?.compressPreset
+                                ?.let { name -> CompressMode.entries.firstOrNull { it.name == name } }
+                                ?.takeIf { it != CompressMode.OFF }
+                            val isMediaStore = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && path.startsWith("Downloads/")
+                            val workFile = if (isMediaStore) {
+                                Files.copyToStaging(context, path)?.also { stagedInput = it }
+                            } else {
+                                File(path).takeIf { it.isFile }
+                            }
+                            if (workFile == null) {
+                                setCompress(job.id, "Failed: File missing"); return@withLock
+                            }
+                            val beforeBytes = workFile.length()
+                            val result = VideoCompressor.compress(context, workFile.absolutePath, chosen ?: mode)
+                            val afterBytes = File(result).length()
+                            if (result == workFile.absolutePath || (beforeBytes > 0L && afterBytes >= beforeBytes)) {
+                                setCompress(job.id, "Not smaller — kept original")
+                            } else if (isMediaStore) {
+                                val outFile = File(result).also { stagedOutput = it }
+                                val newPath = Files.replaceFromStaging(context, path, outFile)
+                                if (newPath == null) {
+                                    setCompress(job.id, "Failed: Could not replace file")
+                                } else {
+                                    dao.updateFileInfo(job.id, newPath, newPath.substringAfterLast('/').ifBlank { fresh.title })
+                                    memory.addCompressed(newPath)
+                                    setCompress(job.id, formatCompressedStatus(beforeBytes, afterBytes))
+                                }
+                            } else {
+                                dao.updateFileInfo(job.id, result, result.substringAfterLast('/').ifBlank { fresh.title })
+                                memory.addCompressed(result)
+                                setCompress(job.id, formatCompressedStatus(beforeBytes, afterBytes))
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            setCompress(job.id, formatCompressFailure(e))
+                        } finally {
+                            stagedOutput?.delete()
+                            stagedInput?.let { file ->
+                                val parent = file.parentFile
+                                file.delete()
+                                val stagingRoot = runCatching { StorageHelper.stagingDir(context) }.getOrNull()
+                                if (parent != null && stagingRoot != null && parent != stagingRoot && parent.name.startsWith("compress-")) {
+                                    parent.deleteRecursively()
+                                }
+                            }
+                            if (_compressStatus.value.values.none { it in BUSY }) pumpQueue()
+                        }
                     }
-                    setCompress(job.id, "Compressing…")
-                    runCatching { DownloadService.update(context, activeTasks.size.coerceAtLeast(1), 100, "Compressing… ${fresh.title}") }
-                    // Read the preset now: the user may have changed it while the job was waiting.
-                    val chosen = dao.getById(job.id)?.compressPreset
-                        ?.let { name -> CompressMode.entries.firstOrNull { it.name == name } }
-                        ?.takeIf { it != CompressMode.OFF }
-                    val result = VideoCompressor.compress(context, path, chosen ?: mode)
-                    if (result == path) {
-                        setCompress(job.id, "Not smaller, kept as is")
-                    } else {
-                        dao.updateFileInfo(job.id, result, result.substringAfterLast('/').ifBlank { fresh.title })
-                        memory.addCompressed(result)
-                        setCompress(job.id, "Compressed")
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    setCompress(job.id, "Failed")
                 } finally {
-                    if (_compressStatus.value.values.none { it in BUSY }) pumpQueue()
+                    currentCoroutineContext()[Job]?.let { compressJobs.remove(job.id, it) }
                 }
             }
+            compressJobs[job.id] = task
+            task.start()
         }
+    }
+
+    private fun formatCompressedStatus(beforeBytes: Long, afterBytes: Long): String {
+        if (beforeBytes > 0L && afterBytes in 1L until beforeBytes) {
+            val pct = ((beforeBytes - afterBytes) * 100L / beforeBytes).toInt()
+            return "Compressed (-$pct%)"
+        }
+        return "Compressed"
+    }
+
+    private fun formatCompressFailure(e: Throwable): String {
+        val raw = e.message?.replace(Regex("\\s+"), " ")?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: e::class.simpleName
+            ?: "Unknown error"
+        val short = raw.take(60)
+        return "Failed: $short"
     }
 
     /** Saves a new preset on a video that is still waiting; one already compressing keeps its own. */
@@ -421,7 +508,15 @@ class DownloadManager(
                 _heldForWifi.value = held && pending.isNotEmpty()
                 val availableSlots = if (held) 0 else (settings.maxConcurrent - activeTasks.size).coerceAtLeast(0)
 
-                val toStart = pickStarts(orderedPending, activeTasks.keys.toSet(), availableSlots)
+                val effectiveSiteConcurrency = if (siteConcurrencySet) siteConcurrency else settings.siteConcurrency
+                val effectiveDefaultSiteConcurrent = if (siteConcurrencySet) defaultSiteConcurrent else settings.defaultSiteConcurrent
+                val toStart = pickStarts(
+                    orderedPending,
+                    activeTasks.keys.toSet(),
+                    availableSlots,
+                    siteConcurrency = effectiveSiteConcurrency,
+                    defaultSiteConcurrent = effectiveDefaultSiteConcurrent
+                )
 
                 for (job in toStart) {
                     dao.updateStatus(job.id, JobStatus.RUNNING, null)
@@ -569,7 +664,6 @@ class DownloadManager(
         // Sites refuse a burst of page requests, which is what a big playlist looks like.
         // shortcut: fixed limits for every site; make them settings if one still refuses.
         private val BUSY = setOf("Waiting…", "Compressing…")
-        private const val MAX_SITE_JOBS = 2
         const val MAX_SEGMENTS = 16
 
         internal fun clampSegments(segments: Int): Int = segments.coerceIn(1, MAX_SEGMENTS)
@@ -587,34 +681,44 @@ class DownloadManager(
             !held && pending.any { it.kind == JobKind.WEBVIEW && (it.status == JobStatus.QUEUED || it.status == JobStatus.RUNNING) }
 
         /**
-         * The queued jobs to start now: oldest first, with page downloads held to MAX_SITE_JOBS per host, and any
-         * job held to one per host while that host is being backed off ([pacer] widened after a 429/403).
+         * The queued jobs to start now: oldest first, honoring optional per-site concurrency limits
+         * ([siteConcurrency], [defaultSiteConcurrent] where 0 means follow [slots]) and holding any host
+         * to one job while it is being backed off ([pacer] widened after a 429/403).
          */
         internal fun pickStarts(
             pending: List<DownloadJob>,
             active: Set<Long>,
             slots: Int,
-            pacer: HostPacer = Pacing.shared
+            pacer: HostPacer = Pacing.shared,
+            siteConcurrency: Map<String, Int> = emptyMap(),
+            defaultSiteConcurrent: Int = 0
         ): List<DownloadJob> {
-            fun hostOf(j: DownloadJob) = Pacing.hostFor(j.url, j.pageUrl) ?: ""
-            val pageJobs = HashMap<String, Int>()
+            fun hostOf(j: DownloadJob) = SiteQueueOps.hostOf(j)
             val allJobs = HashMap<String, Int>()
             for (j in pending) if (j.id in active) {
-                allJobs.merge(hostOf(j), 1, Int::plus)
-                if (j.kind == JobKind.YTDLP) pageJobs.merge(hostOf(j), 1, Int::plus)
+                val h = hostOf(j)
+                if (h.isNotEmpty()) allJobs.merge(h, 1, Int::plus)
             }
+            val normalizedLimits = siteConcurrency.entries
+                .mapNotNull { (k, v) ->
+                    val key = SiteQueueOps.normalizeSiteHost(k)
+                    if (key.isEmpty() || v <= 0) null else key to v.coerceIn(1, 10)
+                }
+                .toMap()
+            val defaultLimit = defaultSiteConcurrent.takeIf { it > 0 }?.coerceIn(1, 10)
             val picked = mutableListOf<DownloadJob>()
             for (job in pending) {
                 if (picked.size >= slots) break
                 if (job.status != JobStatus.QUEUED || job.id in active) continue
                 val host = hostOf(job)
-                if (host.isNotEmpty() && pacer.widened(host) && (allJobs[host] ?: 0) >= pacer.cap(host, Int.MAX_VALUE)) continue
-                // In-browser jobs run up to the user's downloads-at-once setting: only their link capture is paced.
-                if (job.kind == JobKind.YTDLP) {
-                    if ((pageJobs[host] ?: 0) >= MAX_SITE_JOBS) continue
-                    pageJobs.merge(host, 1, Int::plus)
+                if (host.isNotEmpty()) {
+                    val current = allJobs[host] ?: 0
+                    val pacingHost = Pacing.hostFor(job.url, job.pageUrl) ?: ""
+                    if (pacingHost.isNotEmpty() && pacer.widened(pacingHost) && current >= pacer.cap(pacingHost, Int.MAX_VALUE)) continue
+                    val siteCap = normalizedLimits[host] ?: defaultLimit
+                    if (siteCap != null && current >= siteCap) continue
                 }
-                allJobs.merge(host, 1, Int::plus)
+                if (host.isNotEmpty()) allJobs.merge(host, 1, Int::plus)
                 picked += job
             }
             return picked

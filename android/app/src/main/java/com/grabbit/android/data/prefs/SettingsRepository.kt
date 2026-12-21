@@ -41,7 +41,9 @@ data class GrabbitSettings(
     val compressTab: CompressMode? = null, // Compress screen's own preset; null follows [compress]
     val keepAwake: Boolean = false,
     val siteOrder: List<String> = emptyList(),
-    val speedPreset: String = "full"
+    val speedPreset: String = "full",
+    val defaultSiteConcurrent: Int = 0,
+    val siteConcurrency: Map<String, Int> = emptyMap()
 )
 
 class SettingsRepository(private val context: Context) {
@@ -60,6 +62,8 @@ class SettingsRepository(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val SITE_ORDER = stringPreferencesKey("site_order")
         val SPEED_PRESET = stringPreferencesKey("speed_preset")
+        val DEFAULT_SITE_CONCURRENT = intPreferencesKey("default_site_concurrent")
+        val SITE_CONCURRENCY = stringPreferencesKey("site_concurrency")
         val LIST_STATUS = stringPreferencesKey("list_status")
         val LIST_TYPE = stringPreferencesKey("list_type")
         val LIST_SITE = stringPreferencesKey("list_site")
@@ -93,7 +97,9 @@ class SettingsRepository(private val context: Context) {
                 ?.filter { it.isNotEmpty() }
                 ?.distinct()
                 ?: emptyList(),
-            speedPreset = prefs[Keys.SPEED_PRESET]?.takeIf { it in SPEED_PRESETS } ?: "full"
+            speedPreset = prefs[Keys.SPEED_PRESET]?.takeIf { it in SPEED_PRESETS } ?: "full",
+            defaultSiteConcurrent = (prefs[Keys.DEFAULT_SITE_CONCURRENT] ?: 0).coerceIn(0, 10),
+            siteConcurrency = parseSiteConcurrency(prefs[Keys.SITE_CONCURRENCY])
         )
     }
 
@@ -137,6 +143,35 @@ class SettingsRepository(private val context: Context) {
     suspend fun setSpeedPreset(preset: String) {
         val normalized = preset.trim().lowercase().takeIf { it in SPEED_PRESETS } ?: "full"
         context.dataStore.edit { it[Keys.SPEED_PRESET] = normalized }
+    }
+
+    suspend fun setDefaultSiteConcurrent(limit: Int) {
+        context.dataStore.edit { it[Keys.DEFAULT_SITE_CONCURRENT] = limit.coerceIn(0, 10) }
+    }
+
+    suspend fun setSiteConcurrency(host: String, limit: Int?) {
+        val normalized = host.trim().lowercase().removePrefix("www.")
+        if (normalized.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val map = parseSiteConcurrency(prefs[Keys.SITE_CONCURRENCY]).toMutableMap()
+            val clean = limit?.coerceIn(0, 10) ?: 0
+            if (clean <= 0) map.remove(normalized) else map[normalized] = clean
+            if (map.isEmpty()) prefs.remove(Keys.SITE_CONCURRENCY)
+            else prefs[Keys.SITE_CONCURRENCY] = map.entries.joinToString(",") { "${it.key}=${it.value}" }
+        }
+    }
+
+    private fun parseSiteConcurrency(raw: String?): Map<String, Int> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        val result = LinkedHashMap<String, Int>()
+        for (entry in raw.split(',')) {
+            val eq = entry.indexOf('=')
+            if (eq <= 0) continue
+            val host = entry.substring(0, eq).trim().lowercase().removePrefix("www.")
+            val limit = entry.substring(eq + 1).trim().toIntOrNull()?.takeIf { it in 1..10 } ?: continue
+            if (host.isNotEmpty()) result[host] = limit
+        }
+        return result
     }
 
     suspend fun setCompress(mode: CompressMode) {

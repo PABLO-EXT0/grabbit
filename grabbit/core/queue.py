@@ -31,6 +31,7 @@ from .osutil import find_tool, replace, try_lock
 from .pacing import HostPacer, jittered
 from .probe import FetchError, parse_retry_after, safe_name
 from .ratelimit import TokenBucket
+from .rules import find_rule
 from .schedule import is_active
 from .segmenter import download, part_path, parts_dir, unique_path
 from .settings import KEY, SPEED_PRESET_LIMITS, Settings, normalize_host
@@ -347,6 +348,18 @@ class JobQueue:
                 continue
         return retried
 
+    def site_limit(self, site: str) -> int | None:
+        """Per-site concurrency limit: override, matching SiteRule, default_site_jobs, or None."""
+        norm = normalize_host(site)
+        if not norm:
+            return self.settings.default_site_jobs or None
+        if norm in self.settings.site_concurrency:
+            return self.settings.site_concurrency[norm]
+        rule = find_rule(self.settings.site_rules, f"https://{norm}/")
+        if rule is not None and rule.max_concurrent is not None:
+            return rule.max_concurrent
+        return self.settings.default_site_jobs or None
+
     def host_pacing_snapshot(self) -> list[dict]:
         order = [normalize_host(h) for h in self.settings.site_order if normalize_host(h)]
         priority_map = {host: idx for idx, host in enumerate(order)}
@@ -363,6 +376,7 @@ class JobQueue:
                     "paused": 0,
                     "failed": 0,
                     "priority": priority_map.get(host),
+                    "max_concurrent": self.site_limit(host),
                 }
                 raw_sites[host] = set()
             return buckets[host]
@@ -617,11 +631,15 @@ class JobQueue:
                 return None
             self.pacer.base_gap = self._pace_gap()
             per_site: dict[str, int] = {}
+            per_host: dict[str, int] = {}
             page_sites: dict[str, int] = {}
             for other in running:
-                per_site[site_of(other)] = per_site.get(site_of(other), 0) + 1
+                other_site = site_of(other)
+                per_site[other_site] = per_site.get(other_site, 0) + 1
+                other_host = normalize_host(other_site)
+                per_host[other_host] = per_host.get(other_host, 0) + 1
                 if other.kind == "ytdlp":
-                    page_sites[site_of(other)] = page_sites.get(site_of(other), 0) + 1
+                    page_sites[other_site] = page_sites.get(other_site, 0) + 1
             queued = sorted(
                 self.db.list("queued"),
                 key=lambda j: (site_rank(site_of(j), self.settings.site_order), j.id),
@@ -630,6 +648,10 @@ class JobQueue:
                 if job.link_state in WAITING_LINK:
                     continue
                 site = site_of(job)
+                if (limit := self.site_limit(site)) is not None and per_host.get(
+                    normalize_host(site), 0
+                ) >= limit:
+                    continue
                 if job.kind == "ytdlp" and not self._page_site_free(site, page_sites, now):
                     continue
                 if (cap := self.pacer.cap(site)) and per_site.get(site, 0) >= cap:
@@ -655,7 +677,8 @@ class JobQueue:
 
     def _page_site_free(self, site: str, running: dict[str, int], now: float) -> bool:
         """Page downloads (yt-dlp) are limited per site, not across all sites."""
-        if running.get(site, 0) >= SITE_JOBS:
+        limit = self.site_limit(site)
+        if limit is not None and running.get(site, 0) >= limit:
             return False
         gap = self._site_wait.get(site, self.site_gap)
         return now - self._site_started.get(site, float("-inf")) >= gap

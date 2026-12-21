@@ -202,6 +202,8 @@ fun DownloadsScreen(
     onKeepAwakeChange: (Boolean) -> Unit = {},
     actions: JobActions,
     siteOrder: List<String> = emptyList(),
+    siteConcurrency: Map<String, Int> = emptyMap(),
+    onSetSiteConcurrency: (String, Int?) -> Unit = { _, _ -> },
     onMoveSitePriority: (String, Int, List<String>) -> Unit = { _, _, _ -> },
     onResumeOnlySite: (String) -> Unit = {},
     onPauseExceptSite: (String) -> Unit = {},
@@ -676,6 +678,8 @@ fun DownloadsScreen(
         SitePrioritySheet(
             sites = activeSites,
             jobs = jobs,
+            siteConcurrency = siteConcurrency,
+            onSetSiteConcurrency = onSetSiteConcurrency,
             onMove = { host, delta -> onMoveSitePriority(host, delta, activeSites) },
             onResumeOnly = { host ->
                 onResumeOnlySite(host)
@@ -1122,6 +1126,8 @@ private fun PlaylistGroupCard(
 private fun SitePrioritySheet(
     sites: List<String>,
     jobs: List<DownloadJob>,
+    siteConcurrency: Map<String, Int> = emptyMap(),
+    onSetSiteConcurrency: (String, Int?) -> Unit = { _, _ -> },
     onMove: (String, Int) -> Unit,
     onResumeOnly: (String) -> Unit,
     onPauseExcept: (String) -> Unit,
@@ -1224,6 +1230,44 @@ private fun SitePrioritySheet(
                                     contentDescription = "Move down",
                                     tint = if (index < sites.lastIndex) GrabbitColors.Text else GrabbitColors.Muted.copy(alpha = 0.35f),
                                     modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                "Per site:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = GrabbitColors.Muted
+                            )
+                            val currentLimit = siteConcurrency[host]
+                            listOf(null to "Auto", 1 to "1", 2 to "2", 3 to "3").forEach { (limit, label) ->
+                                val selected = currentLimit == limit
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onSetSiteConcurrency(host, limit) },
+                                    label = {
+                                        Text(
+                                            label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = GrabbitColors.Elevated,
+                                        labelColor = GrabbitColors.Text,
+                                        selectedContainerColor = GrabbitColors.Accent,
+                                        selectedLabelColor = GrabbitColors.AccentText
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = selected,
+                                        borderColor = GrabbitColors.Edge,
+                                        selectedBorderColor = GrabbitColors.Accent
+                                    )
                                 )
                             }
                         }

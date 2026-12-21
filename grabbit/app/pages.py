@@ -491,6 +491,7 @@ class SitesLogsPage(QWidget):
         super().__init__(parent)
         self.service = service
         self._log_lines: list[str] = []
+        self._drawn_hosts: list[str] = []
         page, layout = _page(
             "Sites & Logs",
             "Per-host pacing and cooldowns, imported cookie status, and live activity log.",
@@ -503,20 +504,43 @@ class SitesLogsPage(QWidget):
         pacing_header = QHBoxLayout()
         pacing_title = QLabel("HOST PACING & BACKOFF")
         pacing_title.setObjectName("micro")
+        default_limit_lbl = QLabel("Default per-site limit")
+        default_limit_lbl.setObjectName("meta")
+        self.default_site_spin = QSpinBox()
+        self.default_site_spin.setRange(0, 10)
+        self.default_site_spin.setSpecialValueText("Global")
+        self.default_site_spin.setAccessibleName("Default per-site limit")
+        self.default_site_spin.setToolTip(
+            "Default max concurrent downloads per site (Global follows Downloads at once)."
+        )
+        self.default_site_spin.setValue(int(getattr(self.service, "default_site_jobs", 0) or 0))
+        self.default_site_spin.valueChanged.connect(self._default_site_changed)
         self.refresh_btn = QPushButton("Refresh")
         self.refresh_btn.setObjectName("ghostBtn")
         self.refresh_btn.setAutoDefault(False)
         self.refresh_btn.clicked.connect(self.refresh)
         pacing_header.addWidget(pacing_title)
         pacing_header.addStretch(1)
+        pacing_header.addWidget(default_limit_lbl)
+        pacing_header.addWidget(self.default_site_spin)
         pacing_header.addWidget(self.refresh_btn)
         pacing_layout.addLayout(pacing_header)
 
         self.table = _table(
-            ("Host", "Priority", "Active", "Queued", "Paused", "Failed", "Cooldown")
+            (
+                "Host",
+                "Priority",
+                "Active",
+                "Queued",
+                "Paused",
+                "Failed",
+                "Max concurrent",
+                "Cooldown",
+            )
         )
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setColumnWidth(0, 220)
+        self.table.setColumnWidth(6, 110)
         pacing_layout.addWidget(self.table, 1)
         layout.addWidget(pacing_card, 3)
 
@@ -560,6 +584,16 @@ class SitesLogsPage(QWidget):
 
         self.refresh()
 
+    def _default_site_changed(self, value: int) -> None:
+        setter = getattr(self.service, "set_default_site_jobs", None)
+        if setter is not None:
+            setter(value)
+
+    def _host_concurrency_changed(self, host: str, value: int) -> None:
+        setter = getattr(self.service, "set_site_concurrency", None)
+        if setter is not None:
+            setter(host, value or None)
+
     def _clear_log(self) -> None:
         self._log_lines.clear()
         self.log_view.clear()
@@ -576,28 +610,64 @@ class SitesLogsPage(QWidget):
         self.log_view.appendHtml(f'<span style="color:{color};">{escaped}</span>')
 
     def refresh(self) -> None:
+        default_limit = int(getattr(self.service, "default_site_jobs", 0) or 0)
+        if self.default_site_spin.value() != default_limit:
+            self.default_site_spin.blockSignals(True)
+            self.default_site_spin.setValue(default_limit)
+            self.default_site_spin.blockSignals(False)
+
         try:
             rows = self.service.host_pacing_snapshot()
         except Exception:
             rows = []
-        self.table.setRowCount(len(rows))
+        overrides = dict(getattr(self.service, "site_concurrency", None) or {})
+        hosts = [str(entry.get("host", "")) for entry in rows]
+        rebuild = hosts != self._drawn_hosts
+        if rebuild:
+            for old_row in range(self.table.rowCount()):
+                old = self.table.cellWidget(old_row, 6)
+                if old is not None:
+                    self.table.removeCellWidget(old_row, 6)
+                    old.hide()
+                    old.setParent(None)
+                    old.deleteLater()
+            self.table.setRowCount(len(rows))
+            self._drawn_hosts = hosts
+
         for row_idx, entry in enumerate(rows):
+            host = hosts[row_idx]
             priority = entry.get("priority")
             cooldown = float(entry.get("cooldown_left", 0.0) or 0.0)
             cells = (
-                str(entry.get("host", "")),
-                str(priority + 1) if isinstance(priority, int) else "—",
-                str(entry.get("active", 0)),
-                str(entry.get("queued", 0)),
-                str(entry.get("paused", 0)),
-                str(entry.get("failed", 0)),
-                f"{cooldown:.1f}s" if cooldown > 0 else "Ready",
+                (0, host),
+                (1, str(priority + 1) if isinstance(priority, int) else "—"),
+                (2, str(entry.get("active", 0))),
+                (3, str(entry.get("queued", 0))),
+                (4, str(entry.get("paused", 0))),
+                (5, str(entry.get("failed", 0))),
+                (7, f"{cooldown:.1f}s" if cooldown > 0 else "Ready"),
             )
-            for col_idx, text in enumerate(cells):
+            for col_idx, text in cells:
                 item = QTableWidgetItem(printable(text))
-                if col_idx == 6:
+                if col_idx == 7:
                     item.setForeground(QColor(theme.WARNING if cooldown > 0 else theme.SUCCESS))
                 self.table.setItem(row_idx, col_idx, item)
+
+            spin_val = int(overrides.get(host, 0) or 0)
+            spin = self.table.cellWidget(row_idx, 6) if not rebuild else None
+            if spin is None:
+                spin = QSpinBox()
+                spin.setRange(0, 10)
+                spin.setSpecialValueText("Auto")
+                spin.setAccessibleName(f"Max concurrent for {printable(host)}")
+                spin.setToolTip("Max concurrent downloads for this host (Auto uses rule/default).")
+                spin.setValue(spin_val)
+                spin.valueChanged.connect(partial(self._host_concurrency_changed, host))
+                self.table.setCellWidget(row_idx, 6, spin)
+            elif spin.value() != spin_val:
+                spin.blockSignals(True)
+                spin.setValue(spin_val)
+                spin.blockSignals(False)
 
         cookie_path = _cookies_path(self.service)
         if cookie_path:
@@ -895,6 +965,23 @@ class HistoryPage(QWidget):
         self.reload()
 
 
+def _compressed_text(before: int, after: int) -> str:
+    if before > 0 and after < before:
+        pct = round((before - after) * 100 / before)
+        return f"Compressed {human(before)} → {human(after)} (-{pct}%)"
+    return f"Compressed {human(before)} → {human(after)}"
+
+
+def _preset_label(preset: str | None) -> str:
+    if not preset or preset == "off":
+        return "—"
+    return COMPRESS_LABELS.get(preset, preset)
+
+
+def _queued_text(preset: str | None) -> str:
+    return f"Queued ({_preset_label(preset)})"
+
+
 class CompressPage(QWidget):
     """Compress finished videos later, one at a time, at low priority."""
 
@@ -902,6 +989,9 @@ class CompressPage(QWidget):
         super().__init__(parent)
         self.service = service
         self.status: dict[int, str] = {}  # live text per job id, from the compress events
+        self._states: dict[int, str] = {}  # queued, compressing, skipped, or failed
+        self._active_id: int | None = None
+        self._active_pct: int = 0
         self.jobs: list = []
         self._listener: asyncio.Task | None = None
         page, layout = _page(
@@ -911,6 +1001,27 @@ class CompressPage(QWidget):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(page)
+
+        status_card, status_layout = _glass_card((12, 8, 12, 8))
+        status_layout.setSpacing(6)
+        self.mode_banner = QLabel("")
+        self.mode_banner.setObjectName("meta")
+        self.mode_banner.setWordWrap(True)
+        status_layout.addWidget(self.mode_banner)
+        active_row = QHBoxLayout()
+        active_row.setContentsMargins(0, 0, 0, 0)
+        active_row.setSpacing(10)
+        self.active_label = QLabel("Idle")
+        self.active_label.setObjectName("meta")
+        self.active_bar = QProgressBar()
+        self.active_bar.setRange(0, 100)
+        self.active_bar.setValue(0)
+        self.active_bar.setVisible(False)
+        active_row.addWidget(self.active_label)
+        active_row.addWidget(self.active_bar, 1)
+        status_layout.addLayout(active_row)
+        layout.addWidget(status_card)
+
         self.hide_done = QCheckBox("Hide already compressed")
         self.hide_done.setChecked(True)
         self.select_all = QPushButton("Select all")
@@ -932,7 +1043,11 @@ class CompressPage(QWidget):
         self.start.setDefault(True)
         self.stop = QPushButton("Stop")
         self.stop.setObjectName("dangerBtn")
-        for button in (self.select_all, self.select_none, self.start, self.stop):
+        self.refresh_btn = QPushButton("Refresh")
+        self.refresh_btn.setObjectName("ghostBtn")
+        self.count_label = QLabel("0 videos ready")
+        self.count_label.setObjectName("pill")
+        for button in (self.select_all, self.select_none, self.start, self.stop, self.refresh_btn):
             button.setAutoDefault(False)
 
         action_card, action_layout = _glass_card((12, 10, 12, 10))
@@ -945,17 +1060,20 @@ class CompressPage(QWidget):
                     self.preset,
                     self.start,
                     self.stop,
+                    self.refresh_btn,
+                    self.count_label,
                 ]
             )
         )
         layout.addWidget(action_card)
 
         table_card, table_layout = _glass_card((10, 10, 10, 10))
-        self.table = _table(("", "Name", "Size", "Status"))
+        self.table = _table(("", "Name", "Size", "Preset", "Status"))
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setColumnWidth(0, 32)
-        self.table.setColumnWidth(1, 360)
-        self.table.setColumnWidth(2, 100)
+        self.table.setColumnWidth(1, 320)
+        self.table.setColumnWidth(2, 96)
+        self.table.setColumnWidth(3, 170)
         table_layout.addWidget(self.table, 1)
         note = QLabel("Runs at low priority so you can keep using your PC.")
         note.setObjectName("meta")
@@ -967,7 +1085,67 @@ class CompressPage(QWidget):
         self.select_none.clicked.connect(partial(self._check_all, False))
         self.start.clicked.connect(self.compress_selected)
         self.stop.clicked.connect(self.stop_all)
+        self.refresh_btn.clicked.connect(self.reload)
         self.preset.activated.connect(self._preset_changed)
+        self.reload()
+
+    def _refresh_mode_banner(self) -> None:
+        mode = self.service.manager.settings.compress
+        if mode == "off":
+            self.mode_banner.setText("Auto-compress on download: Off (compress here manually)")
+        else:
+            label = COMPRESS_LABELS.get(mode, mode)
+            self.mode_banner.setText(f"Auto-compress on download: {label}")
+
+    def _refresh_active(self) -> None:
+        queued_count = sum(1 for state in self._states.values() if state == "queued")
+        if self._active_id is not None:
+            name = next(
+                (joblist.name(job) for job in self.jobs if job.id == self._active_id),
+                f"#{self._active_id}",
+            )
+            text = f"Compressing {name} · {self._active_pct}%"
+            if queued_count:
+                text = f"{text} · {queued_count} queued"
+            self.active_label.setText(text)
+            self.active_bar.setValue(self._active_pct)
+            self.active_bar.setVisible(True)
+        elif queued_count:
+            self.active_label.setText(f"{queued_count} queued")
+            self.active_bar.setValue(0)
+            self.active_bar.setVisible(False)
+        else:
+            self.active_label.setText("Idle")
+            self.active_bar.setValue(0)
+            self.active_bar.setVisible(False)
+
+    def _clear_preset_widget(self, row: int) -> None:
+        old = self.table.cellWidget(row, 3)
+        if old is not None:
+            self.table.removeCellWidget(row, 3)
+            old.hide()
+            old.setParent(None)
+            old.deleteLater()
+
+    def _job_preset(self, job_id: int) -> str:
+        for job in self.jobs:
+            if job.id == job_id and job.compress_preset and job.compress_preset != "off":
+                return job.compress_preset
+        for job in self.service.manager.list():
+            if job.id == job_id and job.compress_preset and job.compress_preset != "off":
+                return job.compress_preset
+        data = self.preset.currentData()
+        return data if data and data != "off" else "balanced"
+
+    def _inline_preset_changed(self, job_id: int, combo: QComboBox, *_) -> None:
+        val = combo.currentData()
+        if not val or val == "off":
+            return
+        self.service.manager.set_compress_preset([job_id], val)
+        self.status[job_id] = _queued_text(val)
+        for row, job in enumerate(self.jobs):
+            if job.id == job_id and (item := self.table.item(row, 4)):
+                item.setText(printable(self.status[job_id]))
 
     def _preset_changed(self, *_) -> None:
         """Save the picked preset to the queued jobs that are checked or selected."""
@@ -975,9 +1153,13 @@ class CompressPage(QWidget):
         ids.update(
             self.jobs[i.row()].id for i in self.table.selectedIndexes() if i.row() < len(self.jobs)
         )
-        queued = [j for j in ids if self.status.get(j) == "Queued"]
+        queued = [j for j in ids if self._states.get(j) == "queued"]
         if queued:
-            self.service.manager.set_compress_preset(queued, self.preset.currentData())
+            preset = self.preset.currentData()
+            self.service.manager.set_compress_preset(queued, preset)
+            for job_id in queued:
+                self.status[job_id] = _queued_text(preset)
+            self.reload()
 
     def _candidates(self) -> list:
         found = []
@@ -994,12 +1176,16 @@ class CompressPage(QWidget):
             return self.status[job.id]
         if job.compressed_from:
             now = job.path.stat().st_size if job.path and job.path.is_file() else job.size
-            return f"Compressed {human(job.compressed_from)} -> {human(now)}"
+            return _compressed_text(job.compressed_from, now)
         return "Not compressed"
 
     def reload(self, *_) -> None:
+        self._refresh_mode_banner()
         checked = set(self.checked_ids())
         self.jobs = self._candidates()
+        old_rows = self.table.rowCount()
+        for row in range(len(self.jobs), old_rows):
+            self._clear_preset_widget(row)
         self.table.setRowCount(len(self.jobs))
         for row, job in enumerate(self.jobs):
             box = QTableWidgetItem()
@@ -1009,12 +1195,32 @@ class CompressPage(QWidget):
             )
             self.table.setItem(row, 0, box)
             size = job.path.stat().st_size if job.path and job.path.is_file() else job.size
-            for column, text in (
-                (1, joblist.name(job)),
-                (2, human(size)),
-                (3, self._status_text(job)),
-            ):
-                self.table.setItem(row, column, QTableWidgetItem(printable(text)))
+            self.table.setItem(row, 1, QTableWidgetItem(printable(joblist.name(job))))
+            self.table.setItem(row, 2, QTableWidgetItem(printable(human(size))))
+            self._clear_preset_widget(row)
+            if self._states.get(job.id) == "queued":
+                combo = QComboBox()
+                combo.setAccessibleName(f"Preset for {joblist.name(job)}")
+                for value, label in COMPRESS_LABELS.items():
+                    if value != "off":
+                        combo.addItem(label, value)
+                current = (
+                    job.compress_preset
+                    if job.compress_preset and job.compress_preset != "off"
+                    else self.preset.currentData()
+                )
+                combo.setCurrentIndex(max(0, combo.findData(current)))
+                combo.currentIndexChanged.connect(
+                    partial(self._inline_preset_changed, job.id, combo)
+                )
+                self.table.setItem(row, 3, QTableWidgetItem(""))
+                self.table.setCellWidget(row, 3, combo)
+            else:
+                self.table.setItem(row, 3, QTableWidgetItem(_preset_label(job.compress_preset)))
+            self.table.setItem(row, 4, QTableWidgetItem(printable(self._status_text(job))))
+        count = len(self.jobs)
+        self.count_label.setText(f"{count} video{'s' if count != 1 else ''} ready")
+        self._refresh_active()
 
     def checked_ids(self) -> list[int]:
         return [
@@ -1035,9 +1241,11 @@ class CompressPage(QWidget):
         if self._listener is None or self._listener.done():  # one subscription for our lifetime
             queue = self.service.manager.subscribe_compress()
             self._listener = asyncio.ensure_future(self._listen(queue))
-        accepted = self.service.manager.compress_later(ids, self.preset.currentData())
+        preset = self.preset.currentData()
+        accepted = self.service.manager.compress_later(ids, preset)
         for job_id in accepted:
-            self.status[job_id] = "Queued"
+            self._states[job_id] = "queued"
+            self.status[job_id] = _queued_text(preset)
         if accepted:
             self.reload()
 
@@ -1053,27 +1261,48 @@ class CompressPage(QWidget):
             manager.unsubscribe_compress(queue)
 
     def apply(self, event) -> None:
-        text = {
-            "queued": "Queued",
-            "compressing": f"Compressing {event.pct}%",
-            "compressed": f"Compressed {human(event.before)} -> {human(event.after)}",
-            "skipped": f"Skipped: {event.reason}",
-            "failed": f"Failed: {event.reason}",
-            "cancelled": "Stopped",
-        }[event.state]
         if event.state in ("compressed", "cancelled"):
             self.status.pop(event.job_id, None)  # the table now reads it from the database
+            self._states.pop(event.job_id, None)
+            if self._active_id == event.job_id:
+                self._active_id = None
+                self._active_pct = 0
             self.reload()
             return
+        prev_state = self._states.get(event.job_id)
+        self._states[event.job_id] = event.state
+        if event.state == "queued":
+            text = _queued_text(self._job_preset(event.job_id))
+        elif event.state == "compressing":
+            self._active_id = event.job_id
+            self._active_pct = event.pct
+            text = f"Compressing {event.pct}%"
+        elif event.state == "skipped":
+            if self._active_id == event.job_id:
+                self._active_id = None
+                self._active_pct = 0
+            text = f"Skipped: {event.reason}"
+        else:  # failed
+            if self._active_id == event.job_id:
+                self._active_id = None
+                self._active_pct = 0
+            text = f"Failed: {event.reason}"
         self.status[event.job_id] = text
+        if (event.state == "queued" and prev_state != "queued") or (
+            prev_state == "queued" and event.state != "queued"
+        ):
+            self.reload()
+            return
         for row, job in enumerate(self.jobs):
-            if job.id == event.job_id and (item := self.table.item(row, 3)):
+            if job.id == event.job_id and (item := self.table.item(row, 4)):
                 item.setText(printable(self.status.get(job.id, "Not compressed")))
+        self._refresh_active()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
         for job_id in [j for j, t in self.status.items() if t.startswith(("Skipped", "Failed"))]:
             del self.status[job_id]  # stale results from an earlier run
+            self._states.pop(job_id, None)
         self.reload()
 
     def closeEvent(self, event) -> None:
@@ -1119,7 +1348,14 @@ class _RuleEditor(_Editor):
     def __init__(self, service: AppService, parent=None):
         super().__init__(
             service,
-            ("Site (e.g. *.example.com)", "Type", "Folder", "Speed profile", "Connections"),
+            (
+                "Site (e.g. *.example.com)",
+                "Type",
+                "Folder",
+                "Speed profile",
+                "Connections",
+                "Max concurrent",
+            ),
             parent,
         )
         self.table.setColumnWidth(0, 200)
@@ -1154,6 +1390,11 @@ class _RuleEditor(_Editor):
         spin.setSpecialValueText("Default")
         spin.setValue(rule.max_segments or 0)
         self.table.setCellWidget(row, 4, spin)
+        max_concurrent = QSpinBox()
+        max_concurrent.setRange(0, 10)
+        max_concurrent.setSpecialValueText("Auto")
+        max_concurrent.setValue(getattr(rule, "max_concurrent", None) or 0)
+        self.table.setCellWidget(row, 5, max_concurrent)
 
     def _text(self, row: int, column: int) -> str | None:
         return self.table.item(row, column).text().strip() or None
@@ -1169,6 +1410,7 @@ class _RuleEditor(_Editor):
                     folder=text(2),
                     profile=self.table.cellWidget(row, 3).currentData() or None,
                     max_segments=self.table.cellWidget(row, 4).value() or None,
+                    max_concurrent=self.table.cellWidget(row, 5).value() or None,
                 )
             )
         return replace(settings, site_rules=rules)
@@ -1197,10 +1439,20 @@ class SettingsPage(QWidget):
             self.general.form.setRowVisible(theme_combo, False)
         self.general.form.addRow("Appearance", self.theme_label)
 
+        self.default_site_jobs = QSpinBox()
+        self.default_site_jobs.setRange(0, 10)
+        self.default_site_jobs.setSpecialValueText("Global max")
+        self.default_site_jobs.setAccessibleName("Default per-site limit")
+        self.default_site_jobs.setToolTip(
+            "Default max concurrent downloads per site (Global max follows Downloads at once)."
+        )
+        self.default_site_jobs.setValue(int(getattr(service, "default_site_jobs", 0) or 0))
+        self.general.form.addRow("Default &per-site limit", self.default_site_jobs)
+
         self.save_general = QPushButton("Save")
         self.save_general.setObjectName("accentBtn")
         self.save_general.setDefault(True)
-        self.save_general.clicked.connect(self.general.apply)
+        self.save_general.clicked.connect(self._save_general)
         general_card, general_card_layout = _glass_card((16, 14, 16, 14))
         general_card_layout.addWidget(self.general)
         general_card_layout.addWidget(self.save_general, alignment=Qt.AlignmentFlag.AlignRight)
@@ -1216,7 +1468,8 @@ class SettingsPage(QWidget):
         rules_box = QVBoxLayout(rules_tab)
         rules_box.setContentsMargins(0, 10, 0, 0)
         hint = QLabel(
-            "The first rule that matches a new download decides its folder, speed and connections."
+            "The first rule that matches a new download decides its folder, speed, connections"
+            " and concurrency."
         )
         hint.setObjectName("meta")
         hint.setWordWrap(True)
@@ -1227,7 +1480,14 @@ class SettingsPage(QWidget):
         self.tabs.addTab(rules_tab, "Site rules")
         self.profiles.save_button.clicked.connect(self.rules.load)  # profile names feed its menus
 
+    def _save_general(self) -> None:
+        self.general.apply()
+        setter = getattr(self.service, "set_default_site_jobs", None)
+        if setter is not None:
+            setter(self.default_site_jobs.value())
+
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        self.default_site_jobs.setValue(int(getattr(self.service, "default_site_jobs", 0) or 0))
         self.profiles.load()
         self.rules.load()
