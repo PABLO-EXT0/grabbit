@@ -71,7 +71,7 @@ PLAYER_COMPONENT = re.compile(r"OpenPlayer|VideoPlayer", re.I)
 AD_HOST = re.compile(
     r"(^|\.)(vesexihutunujo\.com|magsrv\.com|pemsrv\.com|tsyndicate\.com|happyleafmotion\.com"
     r"|medfoodsafety\.com|doubleclick\.net|exoclick\.com|juicyads\.com|trafficjunky\.net"
-    r"|popads\.net|adsterra\.com)$",
+    r"|popads\.net|adsterra\.com|video\.saawsedge\.com)$",
     re.I,
 )
 SECOND_LEVEL = {"co", "com", "org", "net", "gov", "edu", "ac"}

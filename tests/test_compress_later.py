@@ -173,9 +173,9 @@ async def test_db_failure_keeps_original(tmp_path, monkeypatch):
         def boom(*args, **kwargs):
             raise RuntimeError("db down")
 
-        monkeypatch.setattr(manager._db, "update", boom)
         events = manager.subscribe_compress()
         manager.compress_later([job_id], "balanced")
+        monkeypatch.setattr(manager._db, "update", boom)  # the worker has not started yet
         await _wait_idle(manager)
         monkeypatch.undo()
         assert out.read_bytes() == data
@@ -210,3 +210,135 @@ async def test_only_done_jobs_with_files(tmp_path):
         assert manager.compress_later([queued, gone], "light") == []
         with pytest.raises(ValueError):
             manager.compress_later([queued], "off")
+
+
+async def _auto_job(tmp_path, manager):
+    job_id = manager.add("http://127.0.0.1:1/x.mp4", dest=tmp_path)
+    manager._db.update(job_id, status="running", path=str(tmp_path / "x.mp4"))
+    (tmp_path / "x.mp4.part").write_bytes(b"x")
+    settings = manager.settings
+    settings.compress = "balanced"
+    settings.compress_after_download = True
+    manager.save_settings(settings)
+    return job_id
+
+
+async def test_failed_auto_compress_returns_message(tmp_path, monkeypatch):
+    async with Manager(tmp_path / "j.db") as manager:
+        job_id = await _auto_job(tmp_path, manager)
+
+        async def failing(*a, **k):
+            return compress.Result("failed", "ffmpeg exited 1")
+
+        monkeypatch.setattr("grabbit.core.queue.compress_video", failing)
+        note = await manager._queue._compress(job_id)
+        assert note.startswith("Auto-compress failed") and "ffmpeg exited 1" in note
+        assert job_id not in manager._queue._compressed  # Fix 1: nothing swapped in
+
+
+async def test_missing_ffmpeg_returns_message(tmp_path, monkeypatch):
+    async with Manager(tmp_path / "j.db") as manager:
+        job_id = await _auto_job(tmp_path, manager)
+        monkeypatch.setenv("GRABBIT_FFMPEG", str(tmp_path / "no-such-ffmpeg"))
+        note = await manager._queue._compress(job_id)
+        assert note.startswith("Auto-compress failed") and "ffmpeg" in note
+
+
+async def test_skipped_auto_compress_is_silent(tmp_path, monkeypatch):
+    async with Manager(tmp_path / "j.db") as manager:
+        job_id = await _auto_job(tmp_path, manager)
+
+        async def skipped(*a, **k):
+            return compress.Result("skipped", "no smaller")
+
+        monkeypatch.setattr("grabbit.core.queue.compress_video", skipped)
+        assert await manager._queue._compress(job_id) == ""
+
+
+def test_compress_tab_preset_is_independent():
+    s = Settings(compress="small")
+    assert s.tab_preset() == "small"  # unset: follows the Settings preset
+    s.compress_tab = "light"
+    s.validate()
+    assert (s.compress, s.tab_preset()) == ("small", "light")
+    assert Settings.from_json(s.to_json()).compress_tab == "light"
+    assert Settings.from_json('{"compress": "small"}').tab_preset() == "small"
+    assert Settings.from_json('{"compress_tab": "bogus"}') == Settings()
+
+
+async def test_auto_compress_uses_settings_preset_not_tab(tmp_path, monkeypatch):
+    seen = []
+
+    async def fake(src, preset, *a, **k):
+        seen.append(preset)
+        return compress.Result("skipped", "test")
+
+    monkeypatch.setattr("grabbit.core.queue.compress_video", fake)
+    monkeypatch.setenv("GRABBIT_FFMPEG", sys.executable)  # any existing executable
+    async with Manager(tmp_path / "j.db") as manager:
+        job_id = manager.add("http://127.0.0.1:1/x.mp4", dest=tmp_path)
+        manager._db.update(job_id, status="running", path=str(tmp_path / "x.mp4"))
+        (tmp_path / "x.mp4.part").write_bytes(b"x")
+        settings = manager.settings
+        settings.compress, settings.compress_tab = "small", "light"
+        settings.compress_after_download = True
+        manager.save_settings(settings)
+        await manager._queue._compress(job_id)
+    assert seen == ["small"]
+
+
+async def test_queued_preset_is_read_at_run_time(tmp_path, monkeypatch):
+    from grabbit.core import compressq
+
+    seen = []
+
+    async def fake(src, preset, *args, **kwargs):
+        seen.append((src.name, preset))
+        await asyncio.sleep(0.05)
+        return compress.Result("skipped", "test")
+
+    monkeypatch.setattr(compressq, "compress_video", fake)
+    monkeypatch.setattr(compressq, "find_tool", lambda name: "/bin/true")
+    async with Manager(tmp_path / "j.db") as manager:
+        manager.hold(True)
+        ids = []
+        for name in ("a.mp4", "b.mp4"):
+            path = tmp_path / name
+            path.write_bytes(b"x")
+            job_id = manager.add(f"http://127.0.0.1:1/{name}", dest=tmp_path)
+            manager._db.update(job_id, status="done", path=str(path), size=1)
+            ids.append(job_id)
+        first, second = ids
+        assert manager.compress_later(ids, "light") == ids
+        await asyncio.sleep(0)  # the worker starts the first job
+        assert manager.set_compress_preset([first, second], "small") == [second]  # first is running
+        assert manager.compress_later([first], "balanced") == []  # running: left alone
+        assert manager.compress_later([second], "balanced") == [second]  # re-queue updates it
+        assert manager._db.get(second).compress_preset == "balanced"
+        assert manager.set_compress_preset([second], "small") == [second]
+        await _wait_idle(manager)
+        assert seen == [("a.mp4", "light"), ("b.mp4", "small")]
+        assert manager.set_compress_preset([second], "light") == []  # no longer queued
+        with pytest.raises(ValueError):
+            manager.set_compress_preset([second], "off")
+
+
+def test_old_database_gains_preset_column(tmp_path):
+    import sqlite3
+
+    from grabbit.core.db import Database
+
+    path = tmp_path / "old.db"
+    con = sqlite3.connect(path)
+    con.execute(
+        "CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL,"
+        " headers TEXT NOT NULL, dest TEXT NOT NULL, segments INTEGER NOT NULL,"
+        " status TEXT NOT NULL DEFAULT 'queued', path TEXT, size INTEGER,"
+        " downloaded INTEGER NOT NULL DEFAULT 0, etag TEXT, last_modified TEXT,"
+        " error TEXT, created_at TEXT NOT NULL DEFAULT '')"
+    )
+    con.execute("INSERT INTO jobs (url, headers, dest, segments) VALUES ('u', '{}', 'd', 1)")
+    con.commit()
+    con.close()
+    db = Database(path)
+    assert db.get(1).compress_preset is None and db.get(1).url == "u"

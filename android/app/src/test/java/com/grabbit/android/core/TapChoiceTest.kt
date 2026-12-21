@@ -74,7 +74,7 @@ class TapChoiceTest {
     fun genericSiteKeepsEarlierBehaviour() {
         // src is direct only with a media extension; recorded requests are not used
         assertEquals(BrowserCompat.VideoTapPlan.Direct("https://cdn.example.com/v.mp4"), BrowserCompat.decideTap("https://cdn.example.com/v.mp4", generic).plan)
-        assertTrue(BrowserCompat.decideTap("https://cdn.example.com/stream?id=4", generic).plan is BrowserCompat.VideoTapPlan.Page)
+        assertEquals(BrowserCompat.VideoTapPlan.Direct("https://cdn.example.com/stream?id=4"), BrowserCompat.decideTap("https://cdn.example.com/stream?id=4", generic).plan)
         assertTrue(BrowserCompat.decideTap(null, generic, recorded = listOf(full)).plan is BrowserCompat.VideoTapPlan.Page)
         // the reported KVS/OpenPlayer page turns the new steps on
         assertEquals('c', BrowserCompat.decideTap(null, generic, recorded = listOf(full), kvsPage = true).step)
@@ -98,12 +98,13 @@ class TapChoiceTest {
     }
 
     @Test
-    fun cardOfAnotherKvsVideoGoesToThatPage() {
+    fun elementSrcWinsOnListingPage() {
         val listing = "https://example.com/models/jane/"
         val link = "https://example.com/videos/9/other/"
-        val d = BrowserCompat.decideTap("https://cdn.example.com/card.mp4", listing, link, recorded = listOf(full))
-        assertEquals('d', d.step)
-        assertEquals(link, (d.plan as BrowserCompat.VideoTapPlan.Page).url)
+        val src = "https://cdn.example.com/card.mp4"
+        val d = BrowserCompat.decideTap(src, listing, link, recorded = listOf(full))
+        assertEquals('b', d.step)
+        assertEquals(BrowserCompat.VideoTapPlan.Direct(src), d.plan)
     }
 
     @Test
@@ -120,5 +121,27 @@ class TapChoiceTest {
         assertFalse(SniffFilter.isMediaUrl("https://x.com/app.js"))
         assertFalse(SniffFilter.isMediaUrl("blob:https://x.com/1"))
         assertTrue(SniffFilter.isTeaser("https://x.com/a/movie_trailer.mp4"))
+    }
+
+    @Test
+    fun elementSrcBeatsRecordedOnAnyPage() {
+        val own = "https://cdn.example.com/main.mp4"
+        val d = BrowserCompat.decideTap(own, generic, recorded = listOf("https://cdn.example.com/other_1080p.mp4"))
+        assertEquals('b', d.step)
+        assertEquals(BrowserCompat.VideoTapPlan.Direct(own), d.plan)
+    }
+
+    @Test
+    fun adHostSrcIsNotTakenAsElementSrc() {
+        val ad = "https://a.doubleclick.net/ad.mp4"
+        assertTrue(BrowserCompat.decideTap(ad, generic).plan !is BrowserCompat.VideoTapPlan.Direct)
+    }
+
+    @Test
+    fun largestKnownProgressiveFileWins() {
+        val small = "https://c.example.com/ad_1080p.mp4"
+        val big = "https://c.example.com/main.mp4"
+        assertEquals(big, BrowserCompat.chooseRecorded(listOf(small, big), sizes = mapOf(small to 100L, big to 5000L)))
+        assertEquals(small, BrowserCompat.chooseRecorded(listOf(small, big)))
     }
 }

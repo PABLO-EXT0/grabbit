@@ -306,6 +306,22 @@ class DownloadManager(
         return result
     }
 
+    /** Sets connections per file for queued or paused jobs that have not started. Returns how many changed. */
+    suspend fun setSegments(jobIds: List<Long>, segments: Int): Int {
+        val ids = jobIds.distinct()
+        val count = clampSegments(segments)
+        return queueMutex.withLock {
+            var updated = 0
+            for (id in ids) {
+                val job = dao.getById(id) ?: continue
+                if (activeTasks.containsKey(id)) continue
+                if (!canChangeSegments(job, hasSegmentRows = dao.getSegments(id).isNotEmpty())) continue
+                updated += dao.updateQueuedSegments(id, count)
+            }
+            updated
+        }
+    }
+
     suspend fun redownloadWithQuality(jobId: Long, choice: Int): Boolean {
         if (Quality.options.none { it.first == choice }) return false
         val job = dao.getById(jobId) ?: return false
@@ -346,6 +362,7 @@ class DownloadManager(
         if (todo.isEmpty()) return
         _compressStatus.update { m -> m + todo.associate { it.id to "Waiting…" } }
         for (job in todo) scope.launch {
+            runCatching { dao.setCompressPreset(job.id, mode.name) }
             compressMutex.withLock {
                 try {
                     val fresh = dao.getById(job.id)
@@ -355,7 +372,11 @@ class DownloadManager(
                     }
                     setCompress(job.id, "Compressing…")
                     runCatching { DownloadService.update(context, activeTasks.size.coerceAtLeast(1), 100, "Compressing… ${fresh.title}") }
-                    val result = VideoCompressor.compress(context, path, mode)
+                    // Read the preset now: the user may have changed it while the job was waiting.
+                    val chosen = dao.getById(job.id)?.compressPreset
+                        ?.let { name -> CompressMode.entries.firstOrNull { it.name == name } }
+                        ?.takeIf { it != CompressMode.OFF }
+                    val result = VideoCompressor.compress(context, path, chosen ?: mode)
                     if (result == path) {
                         setCompress(job.id, "Not smaller, kept as is")
                     } else {
@@ -372,6 +393,12 @@ class DownloadManager(
                 }
             }
         }
+    }
+
+    /** Saves a new preset on a video that is still waiting; one already compressing keeps its own. */
+    fun setQueuedCompressPreset(jobId: Long, mode: CompressMode) {
+        if (mode == CompressMode.OFF || _compressStatus.value[jobId] != "Waiting…") return
+        scope.launch { dao.setCompressPreset(jobId, mode.name) }
     }
 
     private fun setCompress(id: Long, text: String) = _compressStatus.update { it + (id to text) }
@@ -486,9 +513,12 @@ class DownloadManager(
             }
 
             val compressMode = settingsRepository.settings.first().compress
+            var compressFailure: String? = null
             val finalPath = if (DownloadRules.shouldCompressAfterDownload(compressMode)) {
                 runCatching { DownloadService.update(context, activeTasks.size.coerceAtLeast(1), 100, "Compressing… ${job.title}") }
-                VideoCompressor.compress(context, exportedPath, compressMode).also { memory.addCompressed(it) }
+                VideoCompressor.compress(context, exportedPath, compressMode) {
+                    compressFailure = "Auto-compress failed, kept the original: $it"
+                }.also { if (it != exportedPath) memory.addCompressed(it) }
             } else exportedPath
 
             val finalName = finalPath.substringAfterLast('/')
@@ -496,7 +526,7 @@ class DownloadManager(
             val size = (dao.getById(job.id)?.totalBytes ?: job.totalBytes).coerceAtLeast(1L)
             dao.updateProgress(job.id, size, size, 100f, 0L)
             retries.remove(job.id)
-            dao.updateStatus(job.id, JobStatus.DONE, null)
+            dao.updateStatus(job.id, JobStatus.DONE, compressFailure) // the job card shows this message
             memory.addFinished(job.url, finalPath)
             Pacing.succeeded(Pacing.hostFor(job.url, job.pageUrl))
             runCatching { Alerts.finished(context, job.id, finalName.ifBlank { job.title }, finalPath) }
@@ -540,6 +570,14 @@ class DownloadManager(
         // shortcut: fixed limits for every site; make them settings if one still refuses.
         private val BUSY = setOf("Waiting…", "Compressing…")
         private const val MAX_SITE_JOBS = 2
+        const val MAX_SEGMENTS = 16
+
+        internal fun clampSegments(segments: Int): Int = segments.coerceIn(1, MAX_SEGMENTS)
+
+        /** Queued or paused, and nothing downloaded or segmented yet, so the connection count can still change. */
+        internal fun canChangeSegments(job: DownloadJob, hasSegmentRows: Boolean = false): Boolean =
+            (job.status == JobStatus.QUEUED || job.status == JobStatus.PAUSED) &&
+                isUntouched(job) && !hasSegmentRows
 
         /**
          * In-browser (webview) jobs queued or running keep the foreground service alive even in the gaps

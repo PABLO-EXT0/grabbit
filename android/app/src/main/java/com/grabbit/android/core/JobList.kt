@@ -3,6 +3,7 @@ package com.grabbit.android.core
 import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.model.JobKind
 import com.grabbit.android.data.model.JobStatus
+import com.grabbit.android.service.SiteQueueOps
 import java.time.Instant
 import java.time.ZoneId
 
@@ -86,6 +87,16 @@ object JobList {
             groups.last().second += job
         }
         return groups
+    }
+
+    /**
+     * Order for the Active tab. With [activeFirst], running, queued and paused rows lead,
+     * and site priority breaks ties inside each group. Without it, site priority alone decides.
+     */
+    fun activeTabOrder(jobs: List<DownloadJob>, siteOrder: List<String>, activeFirst: Boolean): List<DownloadJob> {
+        val bySite = compareBy<DownloadJob>({ SiteQueueOps.siteRank(SiteQueueOps.hostOf(it), siteOrder) }, { it.id })
+        val order = if (activeFirst) compareBy<DownloadJob> { activeRank(it.status) }.then(bySite) else bySite
+        return jobs.sortedWith(order)
     }
 
     private const val INACTIVE = 3
