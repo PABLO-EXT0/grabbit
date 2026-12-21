@@ -917,10 +917,13 @@ class CompressPage(QWidget):
         self.select_none = QPushButton("Select none")
         self.preset = QComboBox()
         self.preset.setAccessibleName("Compression preset")
+        self.preset.setToolTip(
+            "Used for the Compress tab (set in Settings; auto-compress has its own preset)"
+        )
         for value, label in COMPRESS_LABELS.items():
             if value != "off":
                 self.preset.addItem(label, value)
-        default = service.manager.settings.compress
+        default = service.manager.settings.tab_preset()
         self.preset.setCurrentIndex(
             max(0, self.preset.findData(default if default != "off" else "balanced"))
         )

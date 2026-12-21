@@ -354,13 +354,25 @@ class GeneralForm(_Folders, QWidget):
         self.compress.setCurrentIndex(
             max(0, self.compress.findData(service.manager.settings.compress))
         )
-        self.compress.setAccessibleName("Default compression preset")
+        self.compress.setAccessibleName("Auto-compress preset")
         self.compress.setToolTip(
-            "The preset the Compress tab starts with, and the one used when compressing"
-            " right after download. Re-encodes to H.265; the original is kept if the result"
-            " isn't smaller. Runs at low priority. Needs ffmpeg."
+            "Used for auto-compress after download only. Re-encodes to H.265; the original"
+            " is kept if the result isn't smaller. Runs at low priority. Needs ffmpeg."
         )
-        self.form.addRow("Default compression &preset", self.compress)
+        self.form.addRow("Auto-compress &preset", self.compress)
+        self.form.addRow("", QLabel("Used for auto-compress after download"))
+        self.compress_tab = QComboBox()
+        self.compress_tab.addItem("Same as auto-compress preset", "")
+        for value, label in COMPRESS_LABELS.items():
+            if value != "off":
+                self.compress_tab.addItem(label, value)
+        self.compress_tab.setCurrentIndex(
+            max(0, self.compress_tab.findData(service.manager.settings.compress_tab))
+        )
+        self.compress_tab.setAccessibleName("Compress tab preset")
+        self.compress_tab.setToolTip("The preset the Compress tab starts with.")
+        self.form.addRow("Compress &tab preset", self.compress_tab)
+        self.form.addRow("", QLabel("Used for the Compress tab"))
         self.compress_after = QCheckBox("Compress right after &download")
         self.compress_after.setToolTip(
             "Off by default: compress later from the Compress tab instead, when you choose."
@@ -437,10 +449,12 @@ class GeneralForm(_Folders, QWidget):
         wanted = (
             self.theme.currentData(),
             self.compress.currentData(),
+            self.compress_tab.currentData(),
             self.compress_after.isChecked(),
         )
-        if (core.theme, core.compress, core.compress_after_download) != wanted:
-            core.theme, core.compress, core.compress_after_download = wanted
+        current = (core.theme, core.compress, core.compress_tab, core.compress_after_download)
+        if current != wanted:
+            core.theme, core.compress, core.compress_tab, core.compress_after_download = wanted
             manager.save_settings(core)
 
 
