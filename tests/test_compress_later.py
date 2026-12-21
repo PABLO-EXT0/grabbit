@@ -210,3 +210,46 @@ async def test_only_done_jobs_with_files(tmp_path):
         assert manager.compress_later([queued, gone], "light") == []
         with pytest.raises(ValueError):
             manager.compress_later([queued], "off")
+
+
+async def _auto_job(tmp_path, manager):
+    job_id = manager.add("http://127.0.0.1:1/x.mp4", dest=tmp_path)
+    manager._db.update(job_id, status="running", path=str(tmp_path / "x.mp4"))
+    (tmp_path / "x.mp4.part").write_bytes(b"x")
+    settings = manager.settings
+    settings.compress = "balanced"
+    settings.compress_after_download = True
+    manager.save_settings(settings)
+    return job_id
+
+
+async def test_failed_auto_compress_returns_message(tmp_path, monkeypatch):
+    async with Manager(tmp_path / "j.db") as manager:
+        job_id = await _auto_job(tmp_path, manager)
+
+        async def failing(*a, **k):
+            return compress.Result("failed", "ffmpeg exited 1")
+
+        monkeypatch.setattr("grabbit.core.queue.compress_video", failing)
+        note = await manager._queue._compress(job_id)
+        assert note.startswith("Auto-compress failed") and "ffmpeg exited 1" in note
+        assert job_id not in manager._queue._compressed  # Fix 1: nothing swapped in
+
+
+async def test_missing_ffmpeg_returns_message(tmp_path, monkeypatch):
+    async with Manager(tmp_path / "j.db") as manager:
+        job_id = await _auto_job(tmp_path, manager)
+        monkeypatch.setenv("GRABBIT_FFMPEG", str(tmp_path / "no-such-ffmpeg"))
+        note = await manager._queue._compress(job_id)
+        assert note.startswith("Auto-compress failed") and "ffmpeg" in note
+
+
+async def test_skipped_auto_compress_is_silent(tmp_path, monkeypatch):
+    async with Manager(tmp_path / "j.db") as manager:
+        job_id = await _auto_job(tmp_path, manager)
+
+        async def skipped(*a, **k):
+            return compress.Result("skipped", "no smaller")
+
+        monkeypatch.setattr("grabbit.core.queue.compress_video", skipped)
+        assert await manager._queue._compress(job_id) == ""
