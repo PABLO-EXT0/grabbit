@@ -154,7 +154,7 @@
 
   const PLAYER_COMPONENT = /OpenPlayer|VideoPlayer/i;
   const AD_HOST =
-    /(^|\.)(vesexihutunujo\.com|magsrv\.com|pemsrv\.com|tsyndicate\.com|happyleafmotion\.com|medfoodsafety\.com|doubleclick\.net|exoclick\.com|juicyads\.com|trafficjunky\.net|popads\.net|adsterra\.com)$/i;
+    /(^|\.)(vesexihutunujo\.com|magsrv\.com|pemsrv\.com|tsyndicate\.com|happyleafmotion\.com|medfoodsafety\.com|doubleclick\.net|exoclick\.com|juicyads\.com|trafficjunky\.net|popads\.net|adsterra\.com|video\.saawsedge\.com)$/i;
   const SECOND_LEVEL = new Set(["co", "com", "org", "net", "gov", "edu", "ac"]);
 
   /** Astro's serialized props: [0, v] is a value (objects hold tuples), [1, [...]] an array; others are scalars. */

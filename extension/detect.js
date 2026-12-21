@@ -178,7 +178,7 @@ export function listed(items) {
 }
 
 const AD_HOST =
-  /(^|\.)(vesexihutunujo\.com|magsrv\.com|pemsrv\.com|tsyndicate\.com|happyleafmotion\.com|medfoodsafety\.com|doubleclick\.net|exoclick\.com|juicyads\.com|trafficjunky\.net|popads\.net|adsterra\.com)$/i;
+  /(^|\.)(vesexihutunujo\.com|magsrv\.com|pemsrv\.com|tsyndicate\.com|happyleafmotion\.com|medfoodsafety\.com|doubleclick\.net|exoclick\.com|juicyads\.com|trafficjunky\.net|popads\.net|adsterra\.com|video\.saawsedge\.com)$/i;
 
 /** Roughly the registrable domain: the last two host labels (three under co.uk and the like). */
 function siteOf(url) {
