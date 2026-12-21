@@ -39,6 +39,7 @@ from .streams.download import download_stream
 from .streams.ytdlp import download_link, download_ytdlp, usable
 
 DEFAULT_MAX_JOBS = 3
+MAX_CONNECTIONS = 32  # the most segments one file is split into
 POLL = 0.25  # how quickly changes made by other processes are noticed
 SITE_JOBS = 2  # page downloads (yt-dlp) at once: more soon meets a site's request limit
 FINISHED = {"done", "cancelled"}
@@ -451,6 +452,24 @@ class JobQueue:
             if job.status != "queued" or job.path or job.downloaded or self.db.segments(job_id):
                 raise ValueError("quality can't be changed after this job has started")
             self.db.update(job_id, max_height=max_height)
+        self.emit(job_id)
+        self._wake.set()
+
+    def set_segments(self, job_id: int, segments: int) -> None:
+        """Change the connection count of a queued or paused job that has not started.
+
+        Same guard as change_quality: once any byte, file or split exists, the count is fixed.
+        """
+        lock = self._lock(job_id)
+        if lock is None:
+            raise ValueError(f"job {job_id} is busy")
+        with lock, self.db.transaction():
+            job = self.db.get(job_id)
+            if job.status not in {"queued", "paused"} or job.path or job.downloaded:
+                raise ValueError("connections can't be changed after this job has started")
+            if self.db.segments(job_id):
+                raise ValueError("connections can't be changed after this job has started")
+            self.db.update(job_id, segments=max(1, min(int(segments), MAX_CONNECTIONS)))
         self.emit(job_id)
         self._wake.set()
 
