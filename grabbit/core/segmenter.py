@@ -167,14 +167,7 @@ class _Transfer:
                 async with asyncio.TaskGroup() as group:
                     for segment in self.segments:
                         if not segment.complete:
-                            group.create_task(
-                                retrying(
-                                    lambda s=segment: self._range(s),
-                                    lambda s=segment: s.done,
-                                    retries,
-                                    backoff,
-                                )
-                            )
+                            group.create_task(self._worker(segment, retries, backoff))
             except BaseExceptionGroup as group_error:
                 errors = group_error.exceptions
                 changed = [e for e in errors if isinstance(e, SourceChanged)]
@@ -186,6 +179,38 @@ class _Transfer:
                 self.db.save_segments(self.job_id, self.segments)
             finally:
                 os.close(self.fd)
+
+    async def _worker(self, segment: Segment, retries: int, backoff: float) -> None:
+        """Fill `segment`, then keep taking over the slowest remaining work while there is some."""
+        while True:
+            await retrying(
+                lambda s=segment: self._range(s), lambda s=segment: s.done, retries, backoff
+            )
+            stolen = self._steal()
+            if stolen is None:
+                return
+            segment = stolen
+
+    def _steal(self) -> Segment | None:
+        """Cut the second half of the unfinished part of the slowest segment into a new segment.
+
+        The victim keeps the first half and stops at the split point. Nothing is taken unless
+        the stolen half is at least MIN_SEGMENT bytes."""
+        victim_index, victim, most_left = None, None, 0
+        for index, segment in enumerate(self.segments):
+            left = segment.stop - (segment.start + segment.done)
+            if segment.stop is not None and left > most_left:
+                victim_index, victim, most_left = index, segment, left
+        if victim is None:
+            return None
+        half = most_left // 2
+        if half < MIN_SEGMENT:
+            return None
+        split_at = victim.stop - half
+        stolen = Segment(split_at, victim.stop)
+        victim.stop = split_at
+        self.segments.insert(victim_index + 1, stolen)
+        return stolen
 
     async def _tick(self, interval: float, report: Report) -> None:
         loop = asyncio.get_running_loop()
@@ -221,10 +246,15 @@ class _Transfer:
             if not (got.startswith(f"bytes {offset}-") and got.endswith(f"/{self.info.size}")):
                 raise SourceChanged
             async for chunk in r.aiter_bytes():
+                # Another worker may have taken over the tail of this range; never write past it.
                 chunk = chunk[: segment.stop - segment.start - segment.done]
+                if not chunk:
+                    break
                 pwrite_all(self.fd, chunk, segment.start + segment.done)
                 segment.done += len(chunk)
                 await acquire_all(self.limiters, len(chunk))
+                if segment.complete:
+                    break
         if not segment.complete:
             raise httpx.RemoteProtocolError("connection closed early")
 
