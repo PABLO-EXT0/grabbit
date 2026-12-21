@@ -346,6 +346,7 @@ class DownloadManager(
         if (todo.isEmpty()) return
         _compressStatus.update { m -> m + todo.associate { it.id to "Waiting…" } }
         for (job in todo) scope.launch {
+            runCatching { dao.setCompressPreset(job.id, mode.name) }
             compressMutex.withLock {
                 try {
                     val fresh = dao.getById(job.id)
@@ -355,7 +356,11 @@ class DownloadManager(
                     }
                     setCompress(job.id, "Compressing…")
                     runCatching { DownloadService.update(context, activeTasks.size.coerceAtLeast(1), 100, "Compressing… ${fresh.title}") }
-                    val result = VideoCompressor.compress(context, path, mode)
+                    // Read the preset now: the user may have changed it while the job was waiting.
+                    val chosen = dao.getById(job.id)?.compressPreset
+                        ?.let { name -> CompressMode.entries.firstOrNull { it.name == name } }
+                        ?.takeIf { it != CompressMode.OFF }
+                    val result = VideoCompressor.compress(context, path, chosen ?: mode)
                     if (result == path) {
                         setCompress(job.id, "Not smaller, kept as is")
                     } else {
@@ -372,6 +377,12 @@ class DownloadManager(
                 }
             }
         }
+    }
+
+    /** Saves a new preset on a video that is still waiting; one already compressing keeps its own. */
+    fun setQueuedCompressPreset(jobId: Long, mode: CompressMode) {
+        if (mode == CompressMode.OFF || _compressStatus.value[jobId] != "Waiting…") return
+        scope.launch { dao.setCompressPreset(jobId, mode.name) }
     }
 
     private fun setCompress(id: Long, text: String) = _compressStatus.update { it + (id to text) }

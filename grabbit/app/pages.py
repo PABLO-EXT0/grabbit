@@ -967,6 +967,17 @@ class CompressPage(QWidget):
         self.select_none.clicked.connect(partial(self._check_all, False))
         self.start.clicked.connect(self.compress_selected)
         self.stop.clicked.connect(self.stop_all)
+        self.preset.activated.connect(self._preset_changed)
+
+    def _preset_changed(self, *_) -> None:
+        """Save the picked preset to the queued jobs that are checked or selected."""
+        ids = set(self.checked_ids())
+        ids.update(
+            self.jobs[i.row()].id for i in self.table.selectedIndexes() if i.row() < len(self.jobs)
+        )
+        queued = [j for j in ids if self.status.get(j) == "Queued"]
+        if queued:
+            self.service.manager.set_compress_preset(queued, self.preset.currentData())
 
     def _candidates(self) -> list:
         found = []

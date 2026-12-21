@@ -305,6 +305,7 @@ class MainActivity : ComponentActivity() {
                                 status = compressStatus,
                                 defaultPreset = settings.compressTab ?: settings.compress,
                                 onCompress = viewModel::compressLater,
+                                onQueuedPreset = viewModel::setQueuedCompressPreset,
                                 onBack = { currentTab = "downloads" }
                             )
                             "activity" -> ActivityScreen(
