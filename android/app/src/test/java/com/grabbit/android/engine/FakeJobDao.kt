@@ -34,6 +34,7 @@ class FakeJobDao : JobDao {
     override suspend fun updateQueuedSegments(id: Long, segments: Int): Int = 0
     override suspend fun updateProgress(id: Long, downloaded: Long, total: Long, progress: Float, speed: Long) {}
     override suspend fun updateFileInfo(id: Long, filePath: String, title: String) {}
+    override suspend fun setCompressPreset(id: Long, preset: String?) {}
     override suspend fun deleteById(id: Long) {}
     override suspend fun clearCompleted() {}
     override suspend fun pauseAllRunningOnStartup() {}
