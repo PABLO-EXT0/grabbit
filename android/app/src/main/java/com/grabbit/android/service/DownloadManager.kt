@@ -486,9 +486,12 @@ class DownloadManager(
             }
 
             val compressMode = settingsRepository.settings.first().compress
+            var compressFailure: String? = null
             val finalPath = if (DownloadRules.shouldCompressAfterDownload(compressMode)) {
                 runCatching { DownloadService.update(context, activeTasks.size.coerceAtLeast(1), 100, "Compressing… ${job.title}") }
-                VideoCompressor.compress(context, exportedPath, compressMode).also { if (it != exportedPath) memory.addCompressed(it) }
+                VideoCompressor.compress(context, exportedPath, compressMode) {
+                    compressFailure = "Auto-compress failed, kept the original: $it"
+                }.also { if (it != exportedPath) memory.addCompressed(it) }
             } else exportedPath
 
             val finalName = finalPath.substringAfterLast('/')
@@ -496,7 +499,7 @@ class DownloadManager(
             val size = (dao.getById(job.id)?.totalBytes ?: job.totalBytes).coerceAtLeast(1L)
             dao.updateProgress(job.id, size, size, 100f, 0L)
             retries.remove(job.id)
-            dao.updateStatus(job.id, JobStatus.DONE, null)
+            dao.updateStatus(job.id, JobStatus.DONE, compressFailure) // the job card shows this message
             memory.addFinished(job.url, finalPath)
             Pacing.succeeded(Pacing.hostFor(job.url, job.pageUrl))
             runCatching { Alerts.finished(context, job.id, finalName.ifBlank { job.title }, finalPath) }
