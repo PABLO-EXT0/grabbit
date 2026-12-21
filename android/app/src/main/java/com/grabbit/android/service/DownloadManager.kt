@@ -504,7 +504,7 @@ class DownloadManager(
             val compressMode = settingsRepository.settings.first().compress
             val finalPath = if (DownloadRules.shouldCompressAfterDownload(compressMode)) {
                 runCatching { DownloadService.update(context, activeTasks.size.coerceAtLeast(1), 100, "Compressing… ${job.title}") }
-                VideoCompressor.compress(context, exportedPath, compressMode).also { memory.addCompressed(it) }
+                VideoCompressor.compress(context, exportedPath, compressMode).also { if (it != exportedPath) memory.addCompressed(it) }
             } else exportedPath
 
             val finalName = finalPath.substringAfterLast('/')
