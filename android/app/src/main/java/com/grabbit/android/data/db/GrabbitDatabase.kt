@@ -8,6 +8,8 @@ import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
 import androidx.room.Database
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.model.JobKind
 import com.grabbit.android.data.model.JobStatus
@@ -81,6 +83,9 @@ interface JobDao {
     @Query("UPDATE jobs SET filePath = :filePath, title = :title WHERE id = :id")
     suspend fun updateFileInfo(id: Long, filePath: String, title: String)
 
+    @Query("UPDATE jobs SET compressPreset = :preset WHERE id = :id")
+    suspend fun setCompressPreset(id: Long, preset: String?)
+
     @Query("DELETE FROM jobs WHERE id = :id")
     suspend fun deleteById(id: Long)
 
@@ -112,10 +117,17 @@ interface JobDao {
 
 @Database(
     entities = [DownloadJob::class, SegmentEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
 abstract class GrabbitDatabase : RoomDatabase() {
     abstract fun jobDao(): JobDao
+}
+
+/** v1 -> v2: a per-job compress preset. Existing rows keep every value and get NULL (use the tab preset). */
+val MIGRATION_1_2 = object : Migration(1, 2) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE jobs ADD COLUMN compressPreset TEXT")
+    }
 }

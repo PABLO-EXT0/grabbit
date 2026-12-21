@@ -273,7 +273,7 @@ class MainActivity : ComponentActivity() {
                                 onDelete = viewModel::deleteJobs,
                                 compressedPaths = compressedPaths,
                                 compressStatus = compressStatus,
-                                compressPreset = settings.compress,
+                                compressPreset = settings.compressTab ?: settings.compress,
                                 onCompress = viewModel::compressLater,
                                 siteOrder = settings.siteOrder,
                                 onMoveSitePriority = viewModel::moveSitePriority,
@@ -304,8 +304,9 @@ class MainActivity : ComponentActivity() {
                                 jobs = jobs,
                                 compressed = compressedPaths,
                                 status = compressStatus,
-                                defaultPreset = settings.compress,
+                                defaultPreset = settings.compressTab ?: settings.compress,
                                 onCompress = viewModel::compressLater,
+                                onQueuedPreset = viewModel::setQueuedCompressPreset,
                                 onBack = { currentTab = "downloads" }
                             )
                             "activity" -> ActivityScreen(
@@ -327,6 +328,7 @@ class MainActivity : ComponentActivity() {
                                 onClipboardDetectChange = viewModel::updateClipboardDetect,
                                 onUpdateYtDlp = viewModel::updateYtDlp,
                                 onCompressChange = viewModel::updateCompress,
+                                onCompressTabChange = viewModel::updateCompressTab,
                                 onWifiOnlyChange = { viewModel.updateWifiOnly(it) },
                                 onPlaylistLimitChange = { viewModel.updatePlaylistLimit(it) },
                                 update = update,

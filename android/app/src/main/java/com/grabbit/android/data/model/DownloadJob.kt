@@ -41,7 +41,9 @@ data class DownloadJob(
     val pageUrl: String? = null,
     val categorize: Boolean = true,
     val error: String? = null,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    /** CompressMode name chosen for this job's Compress-tab run; null means use the Compress tab preset. */
+    val compressPreset: String? = null
 )
 
 @Entity(

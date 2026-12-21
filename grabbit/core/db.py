@@ -53,6 +53,7 @@ ADDED_COLUMNS = {
     "title": "TEXT",  # the page's title: a fallback name for a yt-dlp page download
     "speed_profile": "TEXT",  # a profile's name, from a site rule: an extra cap for this job
     "compressed_from": "INTEGER",  # size before a later compression; NULL or 0: never compressed
+    "compress_preset": "TEXT",  # preset for a queued Compress-tab job; NULL: the tab's preset
     "dedupe": "INTEGER NOT NULL DEFAULT 0",  # added with dedupe: its page is remembered once done
     # '' a normal job; 'need' waits for the browser to send the file's link, 'asked' the browser
     # was asked for it, 'have' the browser's link is attached (it may expire: back to 'need')
@@ -86,6 +87,7 @@ class Job:
     dedupe: int = 0
     link_state: str = ""
     link_tries: int = 0
+    compress_preset: str | None = None
 
 
 @dataclass
