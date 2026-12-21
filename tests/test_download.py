@@ -38,7 +38,7 @@ async def test_multi_segment_matches_sha256(manager, file_server, test_files, ou
     assert job.path == out / "50mb.bin"
     assert job.size == job.downloaded == 50 * 1024 * 1024
     assert sha256(job.path) == sha256(test_files["50mb.bin"])
-    assert len(set(ranges(file_server))) == 8
+    assert len(set(ranges(file_server))) >= 8  # finished segments may steal extra ranges
     assert file_server.peak > 1
     assert os.listdir(out) == ["50mb.bin"]
 
