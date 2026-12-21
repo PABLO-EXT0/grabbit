@@ -19,6 +19,7 @@ from .probe import FetchError, Info, check_status, fetch, probe
 from .ratelimit import TokenBucket, acquire_all
 
 MIN_SEGMENT = 64 * 1024
+PIECE = 1024 * 1024  # longest range request of a resumed transfer, so stealing never overlaps one
 SPEED_WINDOW = 3.0  # seconds of history behind the reported speed
 
 Report = Callable[[int, int | None, float], None]  # downloaded, size, bytes/second
@@ -114,7 +115,9 @@ async def download(
         db.update(job.id, size=job.size, etag=job.etag, last_modified=job.last_modified)
         db.save_segments(job.id, segments)
 
-        transfer = _Transfer(db, job.id, client, info, part, segments, limiters)
+        transfer = _Transfer(
+            db, job.id, client, info, part, segments, limiters, PIECE if resume else None
+        )
         try:
             await transfer.run(ranged, retries, backoff, interval, report)
         except SourceChanged:
@@ -150,10 +153,20 @@ def reserve(db: Database, job: Job, filename: str, suffix: str | None = None) ->
 
 class _Transfer:
     def __init__(
-        self, db, job_id, client, info: Info, part: Path, segments: list[Segment], limiters=()
+        self,
+        db,
+        job_id,
+        client,
+        info: Info,
+        part: Path,
+        segments: list[Segment],
+        limiters=(),
+        piece: int | None = None,
     ):
         self.db, self.job_id, self.client, self.info = db, job_id, client, info
         self.part, self.segments, self.limiters = part, segments, limiters
+        self.piece = piece
+        self.fence: dict[int, int] = {}  # id(segment) -> end offset of its in-flight request
 
     async def run(self, ranged, retries, backoff, interval, report: Report) -> None:
         self.fd = os.open(self.part, os.O_WRONLY | BINARY)
@@ -194,13 +207,15 @@ class _Transfer:
     def _steal(self) -> Segment | None:
         """Cut the second half of the unfinished part of the slowest segment into a new segment.
 
-        The victim keeps the first half and stops at the split point. Nothing is taken unless
-        the stolen half is at least MIN_SEGMENT bytes."""
+        The victim keeps the first half and stops at the split point. Bytes covered by a
+        request already in flight are never taken, so no range is fetched twice. Nothing is
+        taken unless the stolen half is at least MIN_SEGMENT bytes."""
         victim_index, victim, most_left = None, None, 0
         for index, segment in enumerate(self.segments):
             if segment.stop is None:
                 continue
-            left = segment.stop - (segment.start + segment.done)
+            free_from = max(segment.start + segment.done, self.fence.get(id(segment), 0))
+            left = segment.stop - free_from
             if left > most_left:
                 victim_index, victim, most_left = index, segment, left
         if victim is None:
@@ -234,8 +249,15 @@ class _Transfer:
             report(done, self.info.size, speed)
 
     async def _range(self, segment: Segment) -> None:
+        while not segment.complete:
+            await self._piece(segment)
+
+    async def _piece(self, segment: Segment) -> None:
         offset = segment.start + segment.done
-        extra = {"Range": f"bytes={offset}-{segment.stop - 1}"}
+        end = segment.stop if self.piece is None else min(segment.stop, offset + self.piece)
+        if self.piece is not None:
+            self.fence[id(segment)] = end
+        extra = {"Range": f"bytes={offset}-{end - 1}"}
         etag = self.info.etag
         # If-Range makes the server answer 200 if the file changed; weak ETags aren't allowed.
         if validator := (etag if etag and not etag.startswith("W/") else self.info.last_modified):
@@ -249,15 +271,15 @@ class _Transfer:
                 raise SourceChanged
             async for chunk in r.aiter_bytes():
                 # Another worker may have taken over the tail of this range; never write past it.
-                chunk = chunk[: segment.stop - segment.start - segment.done]
+                chunk = chunk[: min(end, segment.stop) - segment.start - segment.done]
                 if not chunk:
                     break
                 pwrite_all(self.fd, chunk, segment.start + segment.done)
                 segment.done += len(chunk)
                 await acquire_all(self.limiters, len(chunk))
-                if segment.complete:
+                if segment.start + segment.done >= min(end, segment.stop):
                     break
-        if not segment.complete:
+        if segment.start + segment.done < min(end, segment.stop):
             raise httpx.RemoteProtocolError("connection closed early")
 
     async def _whole(self) -> None:
