@@ -253,3 +253,35 @@ async def test_skipped_auto_compress_is_silent(tmp_path, monkeypatch):
 
         monkeypatch.setattr("grabbit.core.queue.compress_video", skipped)
         assert await manager._queue._compress(job_id) == ""
+
+
+def test_compress_tab_preset_is_independent():
+    s = Settings(compress="small")
+    assert s.tab_preset() == "small"  # unset: follows the Settings preset
+    s.compress_tab = "light"
+    s.validate()
+    assert (s.compress, s.tab_preset()) == ("small", "light")
+    assert Settings.from_json(s.to_json()).compress_tab == "light"
+    assert Settings.from_json('{"compress": "small"}').tab_preset() == "small"
+    assert Settings.from_json('{"compress_tab": "bogus"}') == Settings()
+
+
+async def test_auto_compress_uses_settings_preset_not_tab(tmp_path, monkeypatch):
+    seen = []
+
+    async def fake(src, preset, *a, **k):
+        seen.append(preset)
+        return compress.Result("skipped", "test")
+
+    monkeypatch.setattr("grabbit.core.queue.compress_video", fake)
+    monkeypatch.setenv("GRABBIT_FFMPEG", sys.executable)  # any existing executable
+    async with Manager(tmp_path / "j.db") as manager:
+        job_id = manager.add("http://127.0.0.1:1/x.mp4", dest=tmp_path)
+        manager._db.update(job_id, status="running", path=str(tmp_path / "x.mp4"))
+        (tmp_path / "x.mp4.part").write_bytes(b"x")
+        settings = manager.settings
+        settings.compress, settings.compress_tab = "small", "light"
+        settings.compress_after_download = True
+        manager.save_settings(settings)
+        await manager._queue._compress(job_id)
+    assert seen == ["small"]

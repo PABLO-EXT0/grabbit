@@ -138,6 +138,11 @@ fun CompressScreen(
                         color = GrabbitColors.AccentInk,
                         letterSpacing = 1.sp
                     )
+                    Text(
+                        "Used for the Compress tab. Auto-compress after download has its own preset in Settings.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GrabbitColors.Muted
+                    )
                     Spacer(Modifier.height(8.dp))
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
