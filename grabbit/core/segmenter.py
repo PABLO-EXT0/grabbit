@@ -198,8 +198,10 @@ class _Transfer:
         the stolen half is at least MIN_SEGMENT bytes."""
         victim_index, victim, most_left = None, None, 0
         for index, segment in enumerate(self.segments):
+            if segment.stop is None:
+                continue
             left = segment.stop - (segment.start + segment.done)
-            if segment.stop is not None and left > most_left:
+            if left > most_left:
                 victim_index, victim, most_left = index, segment, left
         if victim is None:
             return None
