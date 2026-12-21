@@ -125,6 +125,12 @@ class Manager:
             raise ValueError("pick a compression preset")
         return self._compress.enqueue(list(job_ids), preset)
 
+    def set_compress_preset(self, job_ids: list[int], preset: str) -> list[int]:
+        """Change the preset of queued (not running) compress jobs; returns the changed ids."""
+        if preset not in COMPRESS or preset == "off":
+            raise ValueError("pick a compression preset")
+        return self._compress.set_preset(list(job_ids), preset)
+
     async def cancel_compress(self) -> None:
         """Stop the running compression (the file stays as it was) and clear the queue."""
         await self._compress.cancel()

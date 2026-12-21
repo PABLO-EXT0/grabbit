@@ -68,6 +68,7 @@ fun CompressScreen(
     status: Map<Long, String>,
     defaultPreset: CompressMode,
     onCompress: (List<DownloadJob>, CompressMode) -> Unit,
+    onQueuedPreset: (Long, CompressMode) -> Unit = { _, _ -> },
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -334,6 +335,22 @@ fun CompressScreen(
                                                 else -> GrabbitColors.Muted
                                             }
                                         )
+                                    }
+                                }
+                                if (state == "Waiting…") {
+                                    // A waiting video keeps its own preset; the choice is saved to this job.
+                                    val own = job.compressPreset?.let { n -> CompressMode.entries.firstOrNull { it.name == n } } ?: preset
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        CompressMode.entries.filter { it != CompressMode.OFF }.forEach { mode ->
+                                            FilterChip(
+                                                selected = own == mode,
+                                                onClick = { onQueuedPreset(job.id, mode) },
+                                                label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) }
+                                            )
+                                        }
                                     }
                                 }
                                 if (working) {

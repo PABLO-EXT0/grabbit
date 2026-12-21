@@ -36,7 +36,7 @@ class CompressQueue:
         self.db = db
         self._lock = lock
         self.subscribers: set[asyncio.Queue[CompressEvent]] = set()
-        self._pending: deque[tuple[int, str]] = deque()
+        self._pending: deque[int] = deque()
         self._worker: asyncio.Task | None = None
         self._current: int | None = None
 
@@ -61,7 +61,7 @@ class CompressQueue:
     def enqueue(self, job_ids: list[int], preset: str) -> list[int]:
         """Queue finished jobs whose file exists; returns the ids that were accepted."""
         accepted = []
-        waiting = {job_id for job_id, _ in self._pending} | {self._current}
+        waiting = set(self._pending) | {self._current}
         for job_id in job_ids:
             try:
                 job = self.db.get(job_id)
@@ -69,18 +69,32 @@ class CompressQueue:
                 continue
             if job.status != "done" or not job.path or not job.path.is_file():
                 continue
+            if job_id == self._current:
+                continue  # running: keeps the preset it started with
             if job_id in waiting:
+                self.set_preset([job_id], preset)  # queued again: the new preset wins
+                accepted.append(job_id)
                 continue
-            self._pending.append((job_id, preset))
+            self.db.update(job_id, compress_preset=preset)
+            self._pending.append(job_id)
             accepted.append(job_id)
             self._emit(job_id, "queued")
         if accepted and (self._worker is None or self._worker.done()):
             self._worker = asyncio.get_running_loop().create_task(self._work())
         return accepted
 
+    def set_preset(self, job_ids: list[int], preset: str) -> list[int]:
+        """Change the preset of jobs still waiting; a running or unqueued job is left alone."""
+        changed = []
+        for job_id in job_ids:
+            if job_id in self._pending and job_id != self._current:
+                self.db.update(job_id, compress_preset=preset)
+                changed.append(job_id)
+        return changed
+
     async def cancel(self) -> None:
         """Stop the running compression (the original stays) and forget the waiting ones."""
-        for job_id, _ in self._pending:
+        for job_id in self._pending:
             self._emit(job_id, "cancelled")
         self._pending.clear()
         await self._stop_worker()
@@ -97,10 +111,10 @@ class CompressQueue:
 
     async def _work(self) -> None:
         while self._pending:
-            job_id, preset = self._pending.popleft()
+            job_id = self._pending.popleft()
             self._current = job_id
             try:
-                await self._one(job_id, preset)
+                await self._one(job_id)
             except asyncio.CancelledError:
                 self._emit(job_id, "cancelled")
                 raise
@@ -110,7 +124,7 @@ class CompressQueue:
             finally:
                 self._current = None
 
-    async def _one(self, job_id: int, preset: str) -> None:
+    async def _one(self, job_id: int) -> None:
         lock = self._lock(job_id)
         if lock is None:
             self._emit(job_id, "skipped", reason="in use")
@@ -120,6 +134,7 @@ class CompressQueue:
             if job.status != "done" or not job.path or not job.path.is_file():
                 self._emit(job_id, "skipped", reason="file is gone")
                 return
+            preset = job.compress_preset or "balanced"  # read now, not when it was queued
             ffmpeg = find_tool(os.environ.get("GRABBIT_FFMPEG", "ffmpeg"))
             if not ffmpeg:
                 self._emit(job_id, "failed", reason="ffmpeg is not installed")

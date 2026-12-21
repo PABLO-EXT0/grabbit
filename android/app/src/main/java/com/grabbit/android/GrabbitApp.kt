@@ -3,6 +3,7 @@ package com.grabbit.android
 import android.app.Application
 import androidx.room.Room
 import com.grabbit.android.data.db.GrabbitDatabase
+import com.grabbit.android.data.db.MIGRATION_1_2
 import com.grabbit.android.data.prefs.SettingsRepository
 import com.grabbit.android.service.DownloadManager
 import com.yausername.ffmpeg.FFmpeg
@@ -61,7 +62,7 @@ class GrabbitApp : Application() {
             applicationContext,
             GrabbitDatabase::class.java,
             "grabbit.db"
-        ).build()
+        ).addMigrations(MIGRATION_1_2).build()
 
         settingsRepository = SettingsRepository(applicationContext)
 
