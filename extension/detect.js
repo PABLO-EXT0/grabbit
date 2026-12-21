@@ -213,12 +213,16 @@ export function mainCandidates(items, pageUrl) {
 export function pickItem(allItems, src, pageUrl) {
   const items = mainCandidates(allItems, pageUrl);
   const shown = listed(items);
-  return (
-    items.find((i) => i.url === noFragment(src ?? "")) ??
-    items.find((i) => i.kind === "page") ?? // YouTube: video and audio are separate, yt-dlp merges
-    shown.find(isManifest) ?? // the first manifest is usually the master playlist
-    shown.toSorted((a, b) => (b.size ?? 0) - (a.size ?? 0))[0]
-  );
+  // A manifest's size is the playlist text, not the media, so only files compete on size.
+  const sized = shown.filter((i) => !isManifest(i) && i.kind !== "page" && i.size != null);
+  const biggest = (list) => list.reduce((best, i) => (!best || i.size >= best.size ? i : best), undefined); // ties: newest
+  const exact = items.find((i) => i.url === noFragment(src ?? ""));
+  const top = biggest(sized);
+  if (exact && exact.size != null && (!top || exact.size >= top.size)) return exact;
+  const page = items.find((i) => i.kind === "page"); // YouTube: video and audio are separate, yt-dlp merges
+  if (page) return page;
+  if (top) return top;
+  return exact ?? shown.find(isManifest) ?? shown[0]; // the first manifest is usually the master playlist
 }
 
 export function fileName(url) {
