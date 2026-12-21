@@ -20,11 +20,11 @@ class SegmentSettingsTest {
         progressPercent = progress, filePath = filePath
     )
 
-    @Test fun clampsToOneThroughThirtyTwo() {
+    @Test fun clampsToOneThroughSixteen() {
         assertEquals(1, DownloadManager.clampSegments(0))
         assertEquals(1, DownloadManager.clampSegments(-5))
         assertEquals(16, DownloadManager.clampSegments(16))
-        assertEquals(32, DownloadManager.clampSegments(40))
+        assertEquals(16, DownloadManager.clampSegments(40))
     }
 
     @Test fun queuedAndPausedUntouchedJobsCanChange() {

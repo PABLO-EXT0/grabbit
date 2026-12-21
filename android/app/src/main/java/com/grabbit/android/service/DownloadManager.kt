@@ -556,7 +556,7 @@ class DownloadManager(
         // shortcut: fixed limits for every site; make them settings if one still refuses.
         private val BUSY = setOf("Waiting…", "Compressing…")
         private const val MAX_SITE_JOBS = 2
-        const val MAX_SEGMENTS = 32
+        const val MAX_SEGMENTS = 16
 
         internal fun clampSegments(segments: Int): Int = segments.coerceIn(1, MAX_SEGMENTS)
 
