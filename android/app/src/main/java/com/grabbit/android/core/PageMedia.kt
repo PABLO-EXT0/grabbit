@@ -10,7 +10,7 @@ class PageMediaLog(
     private val maxPages: Int = 8,
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
-    data class Entry(val url: String, val pageUrl: String, val atMs: Long)
+    data class Entry(val url: String, val pageUrl: String, val atMs: Long, val size: Long? = null)
 
     private val pages = object : LinkedHashMap<String, ArrayDeque<Entry>>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ArrayDeque<Entry>>?) = size > maxPages
@@ -19,12 +19,12 @@ class PageMediaLog(
     private fun key(pageUrl: String) = pageUrl.substringBefore('#')
 
     /** Records a media-looking http(s) request (stream pieces are not media); false when ignored. */
-    fun record(pageUrl: String?, url: String, atMs: Long = clock()): Boolean {
-        if (pageUrl.isNullOrBlank() || !SniffFilter.isMediaUrl(url) || SniffFilter.isPiece(url)) return false
+    fun record(pageUrl: String?, url: String, atMs: Long = clock(), size: Long? = null): Boolean {
+        if (pageUrl.isNullOrBlank() || !SniffFilter.isMediaUrl(url) || SniffFilter.isPiece(url) || SniffFilter.isAdHost(url)) return false
         synchronized(pages) {
             val list = pages.getOrPut(key(pageUrl)) { ArrayDeque() }
             list.removeAll { it.url == url }
-            list.addFirst(Entry(url, key(pageUrl), atMs))
+            list.addFirst(Entry(url, key(pageUrl), atMs, size))
             while (list.size > perPage) list.removeLast()
         }
         return true
