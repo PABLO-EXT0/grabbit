@@ -82,7 +82,10 @@ def test_resume_after_kill(cli, file_server, test_files, tmp_path):
     assert code == 0, output
     assert sha256(tmp_path / "50mb.bin") == sha256(test_files["50mb.bin"])
     spans = [h["range"][6:].split("-") for m, _, h in file_server.requests if m == "GET"]
-    assert sum(int(b) - int(a) + 1 for a, b in spans) == 50 * 1024 * 1024 - saved
+    # A stolen range overlaps its victim's open request until the victim stops, so spans may exceed.
+    requested = sum(int(b) - int(a) + 1 for a, b in spans)
+    assert requested >= 50 * 1024 * 1024 - saved
+    assert requested <= 2 * 50 * 1024 * 1024
 
 
 def test_pause_and_cancel_from_second_terminal(cli, file_server, tmp_path):

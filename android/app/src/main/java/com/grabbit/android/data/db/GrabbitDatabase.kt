@@ -57,6 +57,14 @@ interface JobDao {
     )
     suspend fun updateQueuedQuality(id: Long, height: Int?): Int
 
+    /** Connections per file, only while the job has not started (no bytes, no progress, no segment rows). */
+    @Query(
+        "UPDATE jobs SET segments = :segments WHERE id = :id AND status IN ('QUEUED', 'PAUSED') " +
+            "AND downloadedBytes = 0 AND progressPercent = 0 AND filePath IS NULL " +
+            "AND NOT EXISTS (SELECT 1 FROM segments WHERE segments.jobId = jobs.id)"
+    )
+    suspend fun updateQueuedSegments(id: Long, segments: Int): Int
+
     @Query(
         "UPDATE jobs SET downloadedBytes = :downloaded, totalBytes = :total, " +
             // A report that arrives after a pause or the finish must not overwrite what is stored.
