@@ -40,6 +40,26 @@ class JobListTest {
         assertEquals(listOf(2L, 3L, 1L, 4L), ids(ListPrefs(sort = SortKey.SIZE, activeFirst = false)))
     }
 
+    @Test fun activeTabPutsActiveRowsFirstWithoutSiteOrder() {
+        val queuedThenRunning = listOf(
+            job(1, "one", JobStatus.QUEUED, 0, 0),
+            job(2, "two", JobStatus.RUNNING, 0, 0)
+        )
+        assertEquals(listOf(2L, 1L), JobList.activeTabOrder(queuedThenRunning, emptyList(), activeFirst = true).map { it.id })
+    }
+
+    @Test fun activeTabKeepsSitePriorityAsSecondaryKey() {
+        val mixed = listOf(
+            job(1, "a-run", JobStatus.RUNNING, 0, 0, "https://a.test/1"),
+            job(2, "b-queue", JobStatus.QUEUED, 0, 0, "https://b.test/2"),
+            job(3, "b-run", JobStatus.RUNNING, 0, 0, "https://b.test/3"),
+            job(4, "a-queue", JobStatus.QUEUED, 0, 0, "https://a.test/4")
+        )
+        val order = listOf("b.test", "a.test")
+        assertEquals(listOf(3L, 1L, 2L, 4L), JobList.activeTabOrder(mixed, order, activeFirst = true).map { it.id })
+        assertEquals(listOf(2L, 3L, 1L, 4L), JobList.activeTabOrder(mixed, order, activeFirst = false).map { it.id })
+    }
+
     @Test fun headingsFollowTheSort() {
         fun headings(prefs: ListPrefs) = JobList.sections(JobList.visible(jobs, prefs, ""), prefs, now, ZoneOffset.UTC)
             .map { it.first to it.second.size }
