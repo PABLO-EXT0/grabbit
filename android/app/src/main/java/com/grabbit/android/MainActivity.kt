@@ -289,6 +289,7 @@ class MainActivity : ComponentActivity() {
                                     open = viewModel::openFile,
                                     redownload = viewModel::redownload,
                                     changeQueuedQuality = viewModel::changeQueuedQuality,
+                                    editSettings = viewModel::editDownloadSettings,
                                     redownloadWithQuality = viewModel::redownloadWithQuality,
                                     linkCopied = viewModel::onLinkCopied,
                                     openPage = { url ->
