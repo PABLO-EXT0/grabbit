@@ -3,25 +3,156 @@
   const buttons = new Map(); // video element -> button host
   let timer;
   let hiddenSites = [];
-  // Design tokens — Smoked Obsidian Gold (dark mode only); content scripts cannot import modules, so a copy lives here.
+  // Design tokens — Big screen (dark only); content scripts cannot import modules, so a copy lives here.
   const TOKENS = {
-    bg: "#0F1013",
-    surface: "#18191D",
-    elevated: "#22242A",
-    border: "#2C2F36",
-    text: "#F5F2EB",
-    textMuted: "#B6B2AA",
-    accent: "#FFC847",
-    hover: "#FFD56B",
-    accentSoft: "#3A2F14",
-    onAccent: "#17130A",
-    accent2: "#67D5E8",
-    success: "#69D39A",
-    warning: "#FFD166",
-    danger: "#FF8585",
+    bg: "#0B090E",
+    surface: "#1A171F",
+    elevated: "#2A2631",
+    border: "#4A4454",
+    text: "#FFFFFF",
+    textMuted: "#B9B3C2",
+    accent: "#FF4A8D",
+    hover: "#FF6CA3",
+    onAccent: "#23000F",
+    danger: "#FF8A70",
+    warning: "#FFD58A",
+    paper: "#FFFFFF",
+    paperDanger: "#B3200A",
   };
   /** Custom properties for a shadow host: the UI inside reads var(--gb-*). */
   const vars = () => Object.entries(TOKENS).map(([k, v]) => `--gb-${k}:${v};`).join("");
+  // the page's own styles must not reach a host, and pages get the system font: the extension's are not exposed to them
+  const HOST_CSS = "all:initial;position:fixed;z-index:2147483647;margin:0;padding:0;";
+  const FONT = "700 15px/1.2 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif";
+  const GLYPHS = {
+    download: "M12 3v12m0 0-5-5m5 5 5-5M5 21h14",
+    check: "M4 12.5l5 5L20 6.5",
+    down: "M6 9l6 6 6-6",
+  };
+
+  function glyph(name) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    svg.style.cssText =
+      "width:19px;height:19px;flex:none;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;pointer-events:none;";
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", GLYPHS[name]);
+    svg.append(path);
+    return svg;
+  }
+
+  /** A square dark button that turns pink under the pointer (inline styles only, so no page CSP can block them). */
+  function square(extra = "") {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.style.cssText =
+      `display:inline-flex;align-items:center;justify-content:center;gap:9px;box-sizing:border-box;min-height:44px;margin:0;border:0;` +
+      `border-radius:4px;font:${FONT};white-space:nowrap;cursor:pointer;` + extra;
+    let over = false;
+    const paint = () => {
+      const hot = over || button.dataset?.got === "true";
+      button.style.background = hot ? "var(--gb-accent)" : "var(--gb-bg)";
+      button.style.color = hot ? "var(--gb-onAccent)" : "var(--gb-text)";
+    };
+    button.addEventListener("pointerenter", () => ((over = true), paint()));
+    button.addEventListener("pointerleave", () => ((over = false), paint()));
+    // a ring that shows on any video, for the keyboard only
+    button.addEventListener("focus", () => {
+      if (button.matches(":focus-visible")) button.style.boxShadow = "0 0 0 2px var(--gb-bg),0 0 0 4px var(--gb-paper)";
+    });
+    button.addEventListener("blur", () => (button.style.boxShadow = "none"));
+    paint();
+    button.paint = paint;
+    return button;
+  }
+
+  /** Icon and words; `got` keeps the button pink. */
+  function label(button, icon, text, got = false) {
+    button.replaceChildren(glyph(icon), text);
+    button.dataset.got = String(got);
+    button.paint();
+  }
+
+  /** The on-video control: Download, and a small menu beside it. */
+  function makeControl() {
+    const host = document.createElement("div");
+    host.style.cssText = HOST_CSS + vars();
+    // closed shadow root: page styles and scripts cannot reach the button
+    const root = host.attachShadow({ mode: "closed" });
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;gap:2px;";
+    const button = square("padding:0 18px 0 14px;border-radius:4px 0 0 4px;");
+    button.title = "Download with Grabbit";
+    label(button, "download", "Download");
+    const more = square("width:40px;padding:0;border-radius:0 4px 4px 0;");
+    more.title = "More";
+    more.setAttribute("aria-label", "More");
+    more.setAttribute("aria-expanded", "false");
+    more.append(glyph("down"));
+    const menu = document.createElement("div");
+    menu.style.cssText =
+      "display:none;position:absolute;width:236px;box-sizing:border-box;padding:6px;border-radius:4px;background:var(--gb-paper);";
+    const hide = document.createElement("button");
+    hide.type = "button";
+    hide.textContent = "Hide on this site";
+    hide.title = "Hide the download button on this site";
+    hide.style.cssText =
+      `display:block;width:100%;min-height:40px;margin:0;padding:0 14px;border:0;border-radius:3px;text-align:left;cursor:pointer;` +
+      `background:var(--gb-paper);color:var(--gb-bg);font:${FONT};`;
+    hide.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (!event.isTrusted) return;
+      chrome.storage.local.set({ hiddenSites: [...new Set([...hiddenSites, location.hostname])] }).catch(() => {});
+    });
+    menu.append(hide);
+
+    let open = false;
+    const outside = (event) => event.target !== host && toggle(false);
+    function toggle(next) {
+      open = next;
+      more.setAttribute("aria-expanded", String(open));
+      menu.style.display = open ? "block" : "none";
+      if (!open) return removeEventListener("pointerdown", outside, true);
+      addEventListener("pointerdown", outside, true);
+      // the menu hangs off the control without moving anything, on the side that has room
+      const box = host.getBoundingClientRect();
+      const up = box.bottom + 60 > innerHeight;
+      menu.style.top = up ? "" : "48px";
+      menu.style.bottom = up ? "48px" : "";
+      const leftward = box.right >= 236;
+      menu.style.right = leftward ? "0" : "";
+      menu.style.left = leftward ? "" : "0";
+    }
+    more.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      toggle(!open);
+    });
+    root.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || !open) return;
+      event.stopPropagation();
+      toggle(false);
+      more.focus();
+    });
+    root.addEventListener("focusout", (event) => {
+      if (open && event.relatedTarget && !menu.contains(event.relatedTarget) && event.relatedTarget !== more) toggle(false);
+    });
+    row.append(button, more);
+    root.append(row, menu);
+
+    let back;
+    /** idle, sending, sent: what the main button says. */
+    function state(name) {
+      clearTimeout(back);
+      if (name === "sending") return label(button, "download", "Sending…");
+      if (name !== "sent") return label(button, "download", "Download");
+      label(button, "check", "On its way", true);
+      back = setTimeout(() => state("idle"), 4000);
+    }
+    return { host, button, state };
+  }
+
   let pos = { top: 8, right: 8 }; // the same on every site
   const clamp = (v, max) => Math.min(Math.max(v, 0), Math.max(max, 0));
   const load = () =>
@@ -37,14 +168,13 @@
   function showToast(ok, text) {
     toast?.remove();
     const host = (toast = document.createElement("div"));
-    host.style.cssText = "position:fixed;z-index:2147483647;right:16px;bottom:16px;" + vars();
+    host.style.cssText = HOST_CSS + "right:16px;bottom:72px;" + vars();
     const box = document.createElement("div");
     box.setAttribute("role", ok ? "status" : "alert");
     box.textContent = text;
     box.style.cssText =
-      "font:13px system-ui,sans-serif;color:var(--gb-text);background:var(--gb-surface);border:1px solid var(--gb-border);" +
-      `border-left:4px solid ${ok ? "var(--gb-success)" : "var(--gb-danger)"};border-radius:6px;padding:10px 14px;` +
-      "max-width:320px;overflow-wrap:anywhere;";
+      `font:${FONT};color:${ok ? "var(--gb-bg)" : "var(--gb-paperDanger)"};background:var(--gb-paper);` +
+      "border-radius:4px;padding:12px 18px;max-width:320px;overflow-wrap:anywhere;";
     // closed shadow root: the page cannot read the message
     host.attachShadow({ mode: "closed" }).append(box);
     document.documentElement.append(host);
@@ -170,20 +300,17 @@
   function makeAllControl() {
     const K = globalThis.GrabbitKVS;
     const host = document.createElement("div");
-    host.style.cssText = "position:fixed;z-index:2147483647;margin:0;padding:0;left:16px;bottom:16px;" + vars();
+    host.style.cssText = HOST_CSS + "left:16px;bottom:16px;" + vars();
     const root = host.attachShadow({ mode: "closed" });
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = "Download all videos";
+    const button = square("padding:0 18px 0 14px;");
     button.title = "Send every video on this list to Grabbit";
-    button.style.cssText =
-      "font:600 13px system-ui,sans-serif;color:var(--gb-onAccent);background:var(--gb-accent);border:1px solid var(--gb-onAccent);" +
-      "border-radius:4px;padding:6px 12px;cursor:pointer;";
+    const name = (text) => label(button, "download", text);
+    name("Download all videos");
     const status = document.createElement("div");
     status.setAttribute("role", "status");
     status.style.cssText =
-      "font:12px system-ui,sans-serif;color:var(--gb-text);background:var(--gb-surface);border:1px solid var(--gb-border);" +
-      "border-radius:4px;padding:4px 8px;margin-top:4px;max-width:300px;overflow-wrap:anywhere;display:none;";
+      `font:${FONT};font-weight:400;color:var(--gb-text);background:var(--gb-surface);border-radius:4px;` +
+      "padding:8px 12px;margin-top:4px;max-width:320px;overflow-wrap:anywhere;display:none;";
     const say = (text) => {
       status.textContent = text;
       status.style.display = text ? "block" : "none";
@@ -285,14 +412,14 @@
         links = null;
         stopping = false;
         button.disabled = true;
-        stop.style.display = "inline-block";
+        stop.style.display = "inline-flex";
         try {
           await download(list);
         } catch (error) {
           say(error?.message || "Not sent.");
         }
         stop.style.display = "none";
-        button.textContent = "Download all videos";
+        name("Download all videos");
         button.disabled = false;
         return;
       }
@@ -302,19 +429,16 @@
         if (!list.length) throw new Error("No videos could be read from this list.");
         links = list;
         say(`Found ${list.length} video${list.length === 1 ? "" : "s"}.`);
-        button.textContent = `Download ${list.length} video${list.length === 1 ? "" : "s"}`;
+        name(`Download ${list.length} video${list.length === 1 ? "" : "s"}`);
       } catch (error) {
         say(error?.message || "Not sent.");
       }
       button.disabled = false;
     });
-    const stop = document.createElement("button");
-    stop.type = "button";
+    const stop = square("padding:0 14px;margin-left:2px;");
     stop.textContent = "Stop";
     stop.title = "Stop after the current video";
-    stop.style.cssText =
-      "display:none;font:600 13px system-ui,sans-serif;color:var(--gb-text);background:var(--gb-surface);border:1px solid var(--gb-border);" +
-      "border-radius:4px;padding:6px 8px;margin-left:4px;cursor:pointer;";
+    stop.style.display = "none";
     stop.addEventListener("click", (event) => {
       event.stopPropagation();
       if (!event.isTrusted) return;
@@ -351,24 +475,14 @@
   if (window === top) [500, 2000, 5000].forEach((ms) => setTimeout(placeAll, ms));
 
   function makeButton(video) {
-    const host = document.createElement("div");
-    host.style.cssText = "position:fixed;z-index:2147483647;margin:0;padding:0;" + vars();
-    // closed shadow root: page styles and scripts cannot reach the button
-    const root = host.attachShadow({ mode: "closed" });
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = "Download";
-    button.title = "Download with Grabbit";
-    button.style.cssText =
-      "font:600 13px system-ui,sans-serif;color:var(--gb-onAccent);background:var(--gb-accent);border:1px solid var(--gb-onAccent);" +
-      "border-radius:4px;padding:6px 12px;cursor:pointer;";
+    const { host, button, state } = makeControl();
     button.addEventListener("click", async (event) => {
       event.preventDefault();
       event.stopPropagation();
       if (moved) return (moved = false); // that was a drag
       if (!event.isTrusted) return; // downloads are user-initiated only
       button.disabled = true; // starting the app takes a moment: no double downloads
-      button.textContent = "Sending…";
+      state("sending");
       let reply;
       try {
         let kvs = kvsVideo();
@@ -382,21 +496,8 @@
         reply = { ok: false, error: "Reload the page and try again." };
       }
       button.disabled = false;
-      button.textContent = "Download";
+      state(reply?.ok ? "sent" : "idle");
       showToast(!!reply?.ok, reply?.ok ? "Sent to Grabbit." : `Not sent. ${reply?.error ?? ""}`);
-    });
-    const hide = document.createElement("button");
-    hide.type = "button";
-    hide.textContent = "×";
-    hide.title = "Hide the download button on this site";
-    hide.setAttribute("aria-label", hide.title);
-    hide.style.cssText =
-      "font:600 13px system-ui,sans-serif;color:var(--gb-text);background:var(--gb-surface);border:1px solid var(--gb-border);" +
-      "border-radius:4px;padding:6px 8px;margin-left:4px;cursor:pointer;";
-    hide.addEventListener("click", (event) => {
-      event.stopPropagation();
-      if (!event.isTrusted) return;
-      chrome.storage.local.set({ hiddenSites: [...new Set([...hiddenSites, location.hostname])] }).catch(() => {});
     });
     // drag the button to move it: one spot for every site; a drag never counts as a click
     let drag;
@@ -424,7 +525,6 @@
       if (drag && moved) chrome.storage.local.set({ buttonPos: pos }).catch(() => {});
       drag = null;
     });
-    root.append(button, hide);
     return host;
   }
 
@@ -478,22 +578,13 @@
   }
 
   function makeFallbackButton() {
-    const host = document.createElement("div");
-    host.style.cssText = "position:fixed;z-index:2147483647;margin:0;padding:0;" + vars();
-    const root = host.attachShadow({ mode: "closed" });
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = "Download";
-    button.title = "Download with Grabbit";
-    button.style.cssText =
-      "font:600 13px system-ui,sans-serif;color:var(--gb-onAccent);background:var(--gb-accent);border:1px solid var(--gb-onAccent);" +
-      "border-radius:4px;padding:6px 12px;cursor:pointer;";
+    const { host, button, state } = makeControl();
     button.addEventListener("click", async (event) => {
       event.preventDefault();
       event.stopPropagation();
       if (!event.isTrusted) return;
       button.disabled = true;
-      button.textContent = "Sending…";
+      state("sending");
       let reply;
       try {
         let kvs = kvsVideo();
@@ -503,23 +594,9 @@
         reply = { ok: false, error: "Reload the page and try again." };
       }
       button.disabled = false;
-      button.textContent = "Download";
+      state(reply?.ok ? "sent" : "idle");
       showToast(!!reply?.ok, reply?.ok ? "Sent to Grabbit." : `Not sent. ${reply?.error ?? ""}`);
     });
-    const hide = document.createElement("button");
-    hide.type = "button";
-    hide.textContent = "×";
-    hide.title = "Hide the download button on this site";
-    hide.setAttribute("aria-label", hide.title);
-    hide.style.cssText =
-      "font:600 13px system-ui,sans-serif;color:var(--gb-text);background:var(--gb-surface);border:1px solid var(--gb-border);" +
-      "border-radius:4px;padding:6px 8px;margin-left:4px;cursor:pointer;";
-    hide.addEventListener("click", (event) => {
-      event.stopPropagation();
-      if (!event.isTrusted) return;
-      chrome.storage.local.set({ hiddenSites: [...new Set([...hiddenSites, location.hostname])] }).catch(() => {});
-    });
-    root.append(button, hide);
     return host;
   }
 
