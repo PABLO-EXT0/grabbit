@@ -229,10 +229,11 @@ fun DownloadsScreen(
         siteOrder.map { SiteQueueOps.normalizeSiteHost(it) }.filter { it.isNotEmpty() }.distinct()
     }
     val allFiltered = remember(jobs, prefs, query) { JobList.visible(jobs, prefs, query) }
-    val activeJobs = remember(allFiltered, siteOrder) {
-        SiteQueueOps.sortBySitePriority(
+    val activeJobs = remember(allFiltered, siteOrder, prefs.activeFirst) {
+        JobList.activeTabOrder(
             allFiltered.filter { it.status != JobStatus.DONE },
-            siteOrder
+            siteOrder,
+            prefs.activeFirst
         )
     }
     val libraryJobs = remember(allFiltered) {
