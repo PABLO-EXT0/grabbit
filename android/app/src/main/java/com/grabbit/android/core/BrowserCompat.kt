@@ -88,7 +88,8 @@ object BrowserCompat {
         permalink: String? = null,
         candidates: List<String> = emptyList(),
         recorded: List<String> = emptyList(),
-        kvsPage: Boolean = false
+        kvsPage: Boolean = false,
+        sizes: Map<String, Long> = emptyMap()
     ): TapDecision {
         if (pageUrl == null || !NavigationPolicy.isWebUrl(pageUrl)) {
             return TapDecision('d', VideoTapPlan.Reject("no web page loaded"), "no web page loaded")
@@ -97,6 +98,13 @@ object BrowserCompat {
         val cleaned = VideoBridge.cleanSrc(src)
         val facebook = isFacebookFamilyHost(pageHost) || isFacebookFamilyHost(hostOf(cleaned))
         val kvsMode = kvsPage || isKvsVideoPage(pageUrl)
+        // The element the button is on: its own http(s) src wins on any page, unless it is ad media or a preview.
+        if (!facebook && cleaned != null && NavigationPolicy.isWebUrl(cleaned) &&
+            !SniffFilter.isAdHost(cleaned) && !SniffFilter.isTeaser(cleaned) && !SniffFilter.isPiece(cleaned) &&
+            (!kvsMode || permalink?.takeIf { isKvsVideoPage(it) && it.substringBefore('#') != pageUrl.substringBefore('#') } == null)
+        ) {
+            return TapDecision('b', VideoTapPlan.Direct(cleaned), "video src ${BrowserDiagnostics.hostPath(cleaned)}")
+        }
         if (!facebook && !kvsMode) {
             val kvs = listOfNotNull(permalink, pageUrl).firstOrNull { isKvsVideoPage(it) }
             if (kvs != null) return TapDecision('d', VideoTapPlan.Page(kvs, "kvs video page download"), "kvs video page download")
@@ -109,7 +117,7 @@ object BrowserCompat {
                 if (cleaned != null && NavigationPolicy.isWebUrl(cleaned) && !SniffFilter.isTeaser(cleaned) && !SniffFilter.isPiece(cleaned) && !SniffFilter.isAdHost(cleaned)) {
                     return TapDecision('b', VideoTapPlan.Direct(cleaned), "video src ${BrowserDiagnostics.hostPath(cleaned)}")
                 }
-                val rec = chooseRecorded(recorded, cleaned, pageUrl)
+                val rec = chooseRecorded(recorded, cleaned, pageUrl, sizes)
                 if (rec != null) {
                     return TapDecision('c', VideoTapPlan.Direct(rec), "recorded request ${BrowserDiagnostics.hostPath(rec)} of ${recorded.size}")
                 }
@@ -145,7 +153,7 @@ object BrowserCompat {
      * Best recorded media request (newest first in [recorded]): never a preview/trailer or stream piece; the
      * exact tapped [src] first, else a progressive file over a manifest, higher quality first, then newest.
      */
-    fun chooseRecorded(recorded: List<String>, src: String? = null, pageUrl: String? = null): String? {
+    fun chooseRecorded(recorded: List<String>, src: String? = null, pageUrl: String? = null, sizes: Map<String, Long> = emptyMap()): String? {
         val usable = SniffFilter.mainCandidates(
             recorded.asSequence().filter { SniffFilter.isMediaUrl(it) && !SniffFilter.isTeaser(it) && !SniffFilter.isPiece(it) }
                 .distinct().toList(),
@@ -161,6 +169,14 @@ object BrowserCompat {
                 "" -> 1_500_000 + quality // KVS /get_file/ without an extension
                 else -> quality
             }
+        }
+        // Largest known progressive file first (a short ad is small); manifests and unknown sizes skip this rule.
+        fun progressive(url: String) = SniffFilter.extOf(url) !in setOf("m3u8", "mpd")
+        val bySize = usable.filter { progressive(it) && (sizes[it] ?: 0L) > 0L }
+        if (bySize.isNotEmpty()) {
+            val top = bySize.maxOf { sizes.getValue(it) }
+            val tied = usable.filter { it in bySize && sizes.getValue(it) == top }
+            return tied.maxByOrNull { score(it) }
         }
         // maxByOrNull keeps the first of equal scores, which is the newest.
         return usable.maxByOrNull { score(it) }

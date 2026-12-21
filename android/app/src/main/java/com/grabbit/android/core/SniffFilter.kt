@@ -42,7 +42,7 @@ object SniffFilter {
     }
 
     private val AD_HOST = Regex(
-        """(^|\.)(vesexihutunujo\.com|magsrv\.com|pemsrv\.com|tsyndicate\.com|happyleafmotion\.com|medfoodsafety\.com|doubleclick\.net|exoclick\.com|juicyads\.com|trafficjunky\.net|popads\.net|adsterra\.com)$""",
+        """(^|\.)(vesexihutunujo\.com|magsrv\.com|pemsrv\.com|tsyndicate\.com|happyleafmotion\.com|medfoodsafety\.com|doubleclick\.net|exoclick\.com|juicyads\.com|trafficjunky\.net|popads\.net|adsterra\.com|video\.saawsedge\.com)$""",
         RegexOption.IGNORE_CASE
     )
     private val SECOND_LEVEL = setOf("co", "com", "org", "net", "gov", "edu", "ac")
