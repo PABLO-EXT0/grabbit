@@ -11,7 +11,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
@@ -21,40 +20,23 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-/** Radial gold obsidian light behind a screen. Paint it under transparent containers. */
+/** The plain dark ground behind a screen. */
 @Composable
 @ReadOnlyComposable
-fun glowBackground(): Brush = Brush.radialGradient(
-    colorStops = arrayOf(
-        0.0f to GrabbitColors.Glow,
-        0.45f to Color(0x0DFFC847),
-        1.0f to Color.Transparent
-    ),
-    radius = 1200f
-)
+fun glowBackground(): Brush = SolidColor(GrabbitColors.Bg)
 
-/** Glass panel: translucent fill with a crisp specular 1dp rim. Use on cards and headers. */
+/** A flat panel. [rim] is kept for callers and not drawn when transparent. */
 fun Modifier.glassPanel(shape: Shape, fill: Color, rim: Color): Modifier =
-    this.clip(shape)
-        .background(fill)
-        .border(
-            width = 1.dp,
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    rim,
-                    rim.copy(alpha = rim.alpha * 0.35f),
-                    Color.Transparent
-                )
-            ),
-            shape = shape
-        )
+    clip(shape).background(fill).then(if (rim.alpha > 0f) Modifier.border(1.dp, rim, shape) else Modifier)
 
 /**
- * Smoked Obsidian Gold progress bar (`#FFC847` -> `#67D5E8`) with a moving sheen.
+ * Flat, square progress bar with a moving sheen.
  * The fill eases to the new value, and the sheen runs only while [active] is true.
  */
 @Composable
@@ -81,7 +63,7 @@ fun GlowProgress(
     } else {
         -1f
     }
-    Canvas(modifier = modifier.height(barHeight).clip(RoundedCornerShape(barHeight / 2))) {
+    Canvas(modifier = modifier.height(barHeight).clip(RectangleShape)) {
         drawRect(color = track, size = size)
         val w = size.width * eased
         if (w > 0f) {
