@@ -21,6 +21,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -161,8 +163,7 @@ object SegmentedDownloader {
         var ranged = probe.supportsRanges && probe.totalBytes > 0
 
         var segments = dao.getSegments(job.id)
-        val usable = ranged && tempFile.length() == probe.totalBytes &&
-            segments.lastOrNull()?.stopByte == probe.totalBytes
+        val usable = ranged && tempFile.length() == probe.totalBytes && coversFile(segments, probe.totalBytes)
         if (!usable) {
             dao.deleteSegments(job.id)
             tempFile.delete()
@@ -210,6 +211,17 @@ object SegmentedDownloader {
         }
     }
 
+    /** A byte range being downloaded. [stop] shrinks when a finished connection takes over its tail. */
+    private class LiveSegment(val idx: Int, val start: Long, stopAt: Long?, doneAt: Long) {
+        @Volatile var stop: Long? = stopAt   // exclusive; null if the size is unknown
+        @Volatile var done: Long = doneAt    // bytes that reached the file, from [start]
+
+        /** Bytes still owed to this range (0 when the size is unknown). */
+        fun unfinished(): Long = stop?.let { (it - start - done).coerceAtLeast(0L) } ?: 0L
+        fun complete(): Boolean = stop?.let { done >= it - start } ?: false
+        fun entity(jobId: Long) = SegmentEntity(jobId, idx, start, stop, done)
+    }
+
     private suspend fun transfer(
         net: Net,
         dao: JobDao,
@@ -225,49 +237,74 @@ object SegmentedDownloader {
         val totalDone = AtomicLong(segments.sumOf { it.doneBytes })
         val startTimeMs = System.currentTimeMillis()
         val initialBytes = totalDone.get()
+        // Guards the range list, every range's stop, and every file write, so a takeover never overlaps a write.
+        val lock = Mutex()
+        val live = segments.mapTo(mutableListOf()) { LiveSegment(it.idx, it.startByte, it.stopByte, it.doneBytes) }
 
         coroutineScope {
-            segments.map { seg ->
+            live.toList().map { first ->
                 async(Dispatchers.IO) {
-                    var done = seg.doneBytes
-                    var attempt = 0
-                    while (seg.stopByte == null || done < seg.stopByte - seg.startByte) {
-                        try {
-                            downloadSegment(net, job.url, headers, tempFile, seg.copy(doneBytes = done), ranged, segments.size) { delta, segDone ->
-                                done = segDone
-                                val nowDone = totalDone.addAndGet(delta)
-                                dao.updateSegmentDone(job.id, seg.idx, segDone)
-                                val elapsedSec = ((System.currentTimeMillis() - startTimeMs) / 1000.0).coerceAtLeast(0.25)
-                                val speed = ((nowDone - initialBytes) / elapsedSec).toLong().coerceAtLeast(0L)
-                                val pct = if (totalBytes > 0) nowDone * 100f / totalBytes else 0f
-                                onProgress(nowDone, totalBytes, pct.coerceIn(0f, 100f), speed)
+                    var seg: LiveSegment? = first
+                    while (seg != null) {
+                        val current: LiveSegment = seg
+                        var attempt = 0
+                        while (!current.complete()) {
+                            try {
+                                downloadSegment(net, job.url, headers, tempFile, current, lock, ranged, segments.size) { delta, segDone ->
+                                    val nowDone = totalDone.addAndGet(delta)
+                                    dao.updateSegmentDone(job.id, current.idx, segDone)
+                                    val elapsedSec = ((System.currentTimeMillis() - startTimeMs) / 1000.0).coerceAtLeast(0.25)
+                                    val speed = ((nowDone - initialBytes) / elapsedSec).toLong().coerceAtLeast(0L)
+                                    val pct = if (totalBytes > 0) nowDone * 100f / totalBytes else 0f
+                                    onProgress(nowDone, totalBytes, pct.coerceIn(0f, 100f), speed)
+                                }
+                                if (current.stop == null) break
+                                if (!current.complete()) {
+                                    throw IOException("Connection closed early (${current.done} of ${current.stop!! - current.start} bytes)")
+                                }
+                            } catch (e: IOException) {
+                                if (!ranged || ++attempt >= MAX_ATTEMPTS) throw e
+                                delay(500L * attempt)
                             }
-                            if (seg.stopByte == null) break
-                            if (done < seg.stopByte - seg.startByte) {
-                                throw IOException("Connection closed early ($done of ${seg.stopByte - seg.startByte} bytes)")
-                            }
-                        } catch (e: IOException) {
-                            if (!ranged || ++attempt >= MAX_ATTEMPTS) throw e
-                            delay(500L * attempt)
                         }
+                        // A finished connection takes over part of the slowest remaining range, if there is one.
+                        seg = if (ranged) steal(lock, live, job.id, dao) else null
                     }
                 }
             }.awaitAll()
         }
     }
 
+    /**
+     * Cuts the second half of the unfinished part of the slowest range into a new range, which the caller downloads.
+     * The victim keeps the first half. Both rows are saved together, so a restart resumes every byte exactly once.
+     */
+    private suspend fun steal(lock: Mutex, live: MutableList<LiveSegment>, jobId: Long, dao: JobDao): LiveSegment? =
+        lock.withLock {
+            val victim = live.maxByOrNull { it.unfinished() } ?: return@withLock null
+            val stop = victim.stop ?: return@withLock null
+            val split = stealSplit(stop, victim.start + victim.done) ?: return@withLock null
+            val stolen = LiveSegment(live.maxOf { it.idx } + 1, split, stop, 0L)
+            victim.stop = split
+            live.add(stolen)
+            dao.insertSegments(listOf(victim.entity(jobId), stolen.entity(jobId)))
+            stolen
+        }
+
     private suspend fun downloadSegment(
         net: Net,
         url: String,
         headers: Map<String, String>,
         tempFile: File,
-        segment: SegmentEntity,
+        segment: LiveSegment,
+        lock: Mutex,
         ranged: Boolean,
         segmentCount: Int,
         onBytes: suspend (delta: Long, segTotalDone: Long) -> Unit
     ) {
-        val offset = if (ranged) segment.startByte + segment.doneBytes else 0L
-        val range = if (ranged) "bytes=$offset-${segment.stopByte!! - 1}" else null
+        val offset = if (ranged) segment.start + segment.done else 0L
+        val stopAtOpen = segment.stop
+        val range = if (ranged) "bytes=$offset-${stopAtOpen!! - 1}" else null
 
         net.open("GET", url, headers, range).use { opened ->
             val response = opened.response
@@ -281,8 +318,8 @@ object SegmentedDownloader {
                 error(refusal(response.code))
             }
             if (ranged) {
-                val wholeFile = segment.startByte == 0L && offset == 0L &&
-                    response.body?.contentLength() == segment.stopByte
+                val wholeFile = segment.start == 0L && offset == 0L &&
+                    response.body?.contentLength() == stopAtOpen
                 if (response.code != 206 && !wholeFile) throw RangeIgnored()
                 if (response.code == 206 && response.header("Content-Range")?.startsWith("bytes $offset-") != true) {
                     throw RangeIgnored()
@@ -290,34 +327,41 @@ object SegmentedDownloader {
             }
             val stream = (response.body ?: throw IOException("Empty HTTP response body")).byteStream()
             val buffer = ByteArray(128 * 1024)
-            var segDone = if (ranged) segment.doneBytes else 0L
             var pendingDelta = 0L
             var lastReportMs = System.currentTimeMillis()
-            // Never write past the segment, whatever the server sends.
-            var left = segment.stopByte?.let { it - segment.startByte - segDone } ?: Long.MAX_VALUE
 
             RandomAccessFile(tempFile, "rw").use { raf ->
                 raf.seek(offset)
                 try {
-                    while (left > 0) {
+                    while (!segment.complete()) {
                         currentCoroutineContext().ensureActive()
-                        val read = stream.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
+                        // Never read past the range's current end, which another connection may have cut short.
+                        val want = segment.stop?.let { minOf(buffer.size.toLong(), it - segment.start - segment.done).toInt() } ?: buffer.size
+                        if (want <= 0) break
+                        val read = stream.read(buffer, 0, want)
                         if (read == -1) break
-                        raf.write(buffer, 0, read)
-                        left -= read
-                        segDone += read
-                        pendingDelta += read
+                        val wrote = lock.withLock {
+                            // The end may have moved while this chunk was on the wire: write only what is still ours.
+                            val fit = segment.stop?.let { minOf(read.toLong(), it - segment.start - segment.done).toInt() } ?: read
+                            if (fit > 0) {
+                                raf.write(buffer, 0, fit)
+                                segment.done += fit
+                            }
+                            fit
+                        }
+                        pendingDelta += wrote
 
                         val now = System.currentTimeMillis()
                         if (now - lastReportMs >= 250L) {
-                            onBytes(pendingDelta, segDone)
+                            onBytes(pendingDelta, segment.done)
                             pendingDelta = 0L
                             lastReportMs = now
                         }
+                        if (wrote < read) break
                     }
                 } finally {
                     // Record what reached disk even when the connection drops, so the retry resumes there.
-                    if (pendingDelta > 0L) withContext(NonCancellable) { onBytes(pendingDelta, segDone) }
+                    if (pendingDelta > 0L) withContext(NonCancellable) { onBytes(pendingDelta, segment.done) }
                 }
             }
         }
@@ -501,6 +545,30 @@ object SegmentedDownloader {
         "video/mp2t" to "ts", "audio/mpeg" to "mp3", "audio/mp4" to "m4a", "audio/aac" to "aac",
         "audio/ogg" to "ogg", "application/pdf" to "pdf", "application/zip" to "zip"
     )
+
+    /** The smallest range a takeover may create, in bytes (same as the desktop engine). */
+    internal const val MIN_SEGMENT = 64L * 1024
+
+    /**
+     * Where a takeover splits a range ending at [stop] whose bytes up to [claimedEnd] are already taken:
+     * the second half of what is left, or null when that half is smaller than [MIN_SEGMENT].
+     */
+    internal fun stealSplit(stop: Long, claimedEnd: Long): Long? {
+        val half = (stop - claimedEnd) / 2
+        return if (half < MIN_SEGMENT) null else stop - half
+    }
+
+    /** True when the saved ranges are contiguous from byte 0 and end at [total], in any order of idx. */
+    internal fun coversFile(segments: List<SegmentEntity>, total: Long): Boolean {
+        if (segments.isEmpty()) return false
+        var at = 0L
+        for (s in segments.sortedBy { it.startByte }) {
+            val stop = s.stopByte ?: return false
+            if (s.startByte != at) return false
+            at = stop
+        }
+        return at == total
+    }
 
     private fun buildSegments(jobId: Long, totalBytes: Long, count: Int): List<SegmentEntity> {
         if (totalBytes <= 0 || count <= 1) {
