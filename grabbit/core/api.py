@@ -125,6 +125,12 @@ class Manager:
             raise ValueError("pick a compression preset")
         return self._compress.enqueue(list(job_ids), preset)
 
+    def set_compress_preset(self, job_ids: list[int], preset: str) -> list[int]:
+        """Change the preset of queued (not running) compress jobs; returns the changed ids."""
+        if preset not in COMPRESS or preset == "off":
+            raise ValueError("pick a compression preset")
+        return self._compress.set_preset(list(job_ids), preset)
+
     async def cancel_compress(self) -> None:
         """Stop the running compression (the file stays as it was) and clear the queue."""
         await self._compress.cancel()
@@ -283,6 +289,16 @@ class Manager:
         if max_height is not None and max_height <= 0:
             raise ValueError("choose a video quality")
         self._queue.change_quality(job_id, max_height)
+
+    def can_change_segments(self, job: Job) -> bool:
+        """Whether `job` is queued or paused and has not started splitting into connections."""
+        return job.status in {"queued", "paused"} and not job.path and not job.downloaded
+
+    def set_segments(self, job_id: int, segments: int) -> None:
+        """Set how many connections a queued or paused job splits into (1..MAX_SEGMENTS)."""
+        if not 1 <= segments <= MAX_SEGMENTS:
+            raise ValueError(f"segments must be between 1 and {MAX_SEGMENTS}")
+        self._queue.set_segments(job_id, segments)
 
     def redownload_quality(self, job_id: int, max_height: int | None) -> int:
         """Add a distinct, same-destination copy of a completed video at another quality."""

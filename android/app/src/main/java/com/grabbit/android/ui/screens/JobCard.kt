@@ -95,6 +95,8 @@ class JobActions(
     val open: (DownloadJob) -> Unit,
     val redownload: (DownloadJob) -> Unit,
     val changeQueuedQuality: (List<DownloadJob>, Int, Boolean) -> Unit,
+    /** Connections per file and, when the Int is non-null, video quality for queued or paused jobs. */
+    val editSettings: (List<DownloadJob>, Int, Int?) -> Unit,
     val redownloadWithQuality: (DownloadJob, Int) -> Unit,
     val linkCopied: (String) -> Unit,
     val openPage: (String) -> Unit,
@@ -184,6 +186,7 @@ fun JobCard(
     onShare: () -> Unit,
     onRename: () -> Unit,
     onChooseQuality: () -> Unit,
+    onEditSettings: () -> Unit,
     onDelete: () -> Unit,
     priorityRank: Int? = null,
     expanded: Boolean = false,
@@ -275,7 +278,7 @@ fun JobCard(
                 }
 
                 if (!selecting) {
-                    JobMenu(job, actions, onShare, onRename, onDelete, onToggleSelected, onChooseQuality)
+                    JobMenu(job, actions, onShare, onRename, onDelete, onToggleSelected, onChooseQuality, onEditSettings)
                 }
             }
 
@@ -664,7 +667,8 @@ private fun JobMenu(
     onRename: () -> Unit,
     onDelete: () -> Unit,
     onSelect: () -> Unit,
-    onChooseQuality: () -> Unit
+    onChooseQuality: () -> Unit,
+    onEditSettings: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
@@ -693,6 +697,9 @@ private fun JobMenu(
                 item("Rename", onRename)
             }
             if (active || job.status == JobStatus.PAUSED) item("Cancel download") { actions.cancel(job) }
+            if (DownloadManager.canChangeSegments(job) || DownloadManager.canRequestQualityChange(job)) {
+                item("Edit download settings", onEditSettings)
+            }
             if (DownloadManager.canRequestQualityChange(job)) item("Change quality", onChooseQuality)
             if (!active) item("Download again") {
                 if (job.status == JobStatus.DONE && DownloadManager.supportsQuality(job)) onChooseQuality()

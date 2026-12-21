@@ -95,6 +95,7 @@ fun SettingsScreen(
     onUpdateYtDlp: () -> Unit,
     onWifiOnlyChange: (Boolean) -> Unit,
     onCompressChange: (com.grabbit.android.data.prefs.CompressMode) -> Unit,
+    onCompressTabChange: (com.grabbit.android.data.prefs.CompressMode?) -> Unit,
     onPlaylistLimitChange: (Int) -> Unit,
     update: UpdateState,
     onCheckUpdate: () -> Unit,
@@ -300,12 +301,12 @@ fun SettingsScreen(
             }
 
             SettingCard(
-                title = "Compress after download",
+                title = "Auto-compress preset",
                 visible = show("compress", "encode", "size", "shrink", "video")
             ) {
                 var expanded by remember { mutableStateOf(false) }
                 Text(
-                    "Off = compress later only (Downloads menu → Compress videos). Otherwise re-encodes right after each download. Uses battery.",
+                    "Used for auto-compress after download only. Off = compress later only (Downloads menu → Compress videos). Otherwise re-encodes right after each download. Uses battery.",
                     style = MaterialTheme.typography.labelSmall,
                     color = GrabbitColors.Muted
                 )
@@ -331,6 +332,51 @@ fun SettingsScreen(
                                 }
                             )
                         }
+                    }
+                }
+            }
+
+            SettingCard(
+                title = "Compress tab preset",
+                visible = show("compress", "encode", "size", "shrink", "video")
+            ) {
+                var tabExpanded by remember { mutableStateOf(false) }
+                Text(
+                    "Used for the Compress tab only. Same as auto-compress preset until you pick one.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = GrabbitColors.Muted
+                )
+                Spacer(Modifier.height(8.dp))
+                Box {
+                    OutlinedButton(
+                        onClick = { tabExpanded = true },
+                        border = outlinedButtonBorder,
+                        colors = outlinedButtonColors,
+                        shape = RoundedCornerShape(10.dp)
+                    ) { Text(settings.compressTab?.label ?: "Same as auto-compress") }
+                    DropdownMenu(
+                        expanded = tabExpanded,
+                        onDismissRequest = { tabExpanded = false },
+                        containerColor = GrabbitColors.Elevated
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Same as auto-compress", color = GrabbitColors.Text) },
+                            onClick = {
+                                onCompressTabChange(null)
+                                tabExpanded = false
+                            }
+                        )
+                        com.grabbit.android.data.prefs.CompressMode.entries
+                            .filter { it != com.grabbit.android.data.prefs.CompressMode.OFF }
+                            .forEach { mode ->
+                                DropdownMenuItem(
+                                    text = { Text(mode.label, color = GrabbitColors.Text) },
+                                    onClick = {
+                                        onCompressTabChange(mode)
+                                        tabExpanded = false
+                                    }
+                                )
+                            }
                     }
                 }
             }

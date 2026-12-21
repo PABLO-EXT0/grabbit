@@ -51,4 +51,11 @@ class PageMediaLogTest {
         // #fragment is the same page
         assertEquals(1, log.forTap("https://s.test/p5/#top").size)
     }
+
+    @Test
+    fun adHostMediaIsNotRecorded() {
+        val log = PageMediaLog()
+        assertFalse(log.record("https://p.example/v", "https://a.doubleclick.net/x.mp4"))
+        assertTrue(log.record("https://p.example/v", "https://c.example.com/x.mp4"))
+    }
 }

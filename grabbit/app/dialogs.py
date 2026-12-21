@@ -85,6 +85,36 @@ class QualityDialog(QDialog):
         layout.addRow(buttons)
 
 
+class DownloadSettingsDialog(QDialog):
+    """Connections (and optionally video quality) for the selected queued or paused downloads."""
+
+    def __init__(
+        self, segments: int, height: int | None, *, quality: bool, count: int, parent=None
+    ):
+        super().__init__(parent)
+        self.setWindowTitle(f"Edit download settings ({count})")
+        layout = QFormLayout(self)
+        self.segments = _spin(segments, MAX_SEGMENTS)
+        layout.addRow("&Connections per file", self.segments)
+        self.change_quality = QCheckBox("Change &video quality")
+        self.quality = quality_box(height)
+        audio = self.quality.findData(0)
+        if audio >= 0:
+            self.quality.removeItem(audio)
+        self.change_quality.setVisible(quality)
+        self.quality.setEnabled(False)
+        self.quality.setVisible(quality)
+        self.change_quality.toggled.connect(self.quality.setEnabled)
+        layout.addRow(self.change_quality)
+        layout.addRow("Video quality", self.quality)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addRow(buttons)
+
+
 def _spin(value: int, maximum: int) -> QSpinBox:
     spin = QSpinBox()
     spin.setRange(1, maximum)
@@ -354,13 +384,25 @@ class GeneralForm(_Folders, QWidget):
         self.compress.setCurrentIndex(
             max(0, self.compress.findData(service.manager.settings.compress))
         )
-        self.compress.setAccessibleName("Default compression preset")
+        self.compress.setAccessibleName("Auto-compress preset")
         self.compress.setToolTip(
-            "The preset the Compress tab starts with, and the one used when compressing"
-            " right after download. Re-encodes to H.265; the original is kept if the result"
-            " isn't smaller. Runs at low priority. Needs ffmpeg."
+            "Used for auto-compress after download only. Re-encodes to H.265; the original"
+            " is kept if the result isn't smaller. Runs at low priority. Needs ffmpeg."
         )
-        self.form.addRow("Default compression &preset", self.compress)
+        self.form.addRow("Auto-compress &preset", self.compress)
+        self.form.addRow("", QLabel("Used for auto-compress after download"))
+        self.compress_tab = QComboBox()
+        self.compress_tab.addItem("Same as auto-compress preset", "")
+        for value, label in COMPRESS_LABELS.items():
+            if value != "off":
+                self.compress_tab.addItem(label, value)
+        self.compress_tab.setCurrentIndex(
+            max(0, self.compress_tab.findData(service.manager.settings.compress_tab))
+        )
+        self.compress_tab.setAccessibleName("Compress tab preset")
+        self.compress_tab.setToolTip("The preset the Compress tab starts with.")
+        self.form.addRow("Compress &tab preset", self.compress_tab)
+        self.form.addRow("", QLabel("Used for the Compress tab"))
         self.compress_after = QCheckBox("Compress right after &download")
         self.compress_after.setToolTip(
             "Off by default: compress later from the Compress tab instead, when you choose."
@@ -437,10 +479,12 @@ class GeneralForm(_Folders, QWidget):
         wanted = (
             self.theme.currentData(),
             self.compress.currentData(),
+            self.compress_tab.currentData(),
             self.compress_after.isChecked(),
         )
-        if (core.theme, core.compress, core.compress_after_download) != wanted:
-            core.theme, core.compress, core.compress_after_download = wanted
+        current = (core.theme, core.compress, core.compress_tab, core.compress_after_download)
+        if current != wanted:
+            core.theme, core.compress, core.compress_tab, core.compress_after_download = wanted
             manager.save_settings(core)
 
 

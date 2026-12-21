@@ -39,6 +39,7 @@ from .streams.download import download_stream
 from .streams.ytdlp import download_link, download_ytdlp, usable
 
 DEFAULT_MAX_JOBS = 3
+MAX_CONNECTIONS = 32  # the most segments one file is split into
 POLL = 0.25  # how quickly changes made by other processes are noticed
 SITE_JOBS = 2  # page downloads (yt-dlp) at once: more soon meets a site's request limit
 FINISHED = {"done", "cancelled"}
@@ -48,6 +49,7 @@ LINK_ASK_TIMEOUT = 120.0  # seconds before a link nobody delivered is asked for 
 LINK_TRIES = 3
 EXPIRED = (401, 403, 404, 410)  # a signed link that stopped working
 LIMITED = (429, 503)  # the site asks us to slow down
+COMPRESS_FAILED = "Auto-compress failed, kept the original: "  # shown on a done job
 COOL_START = 30.0  # seconds a site is left alone after its first limit
 COOL_MAX = 600.0
 GENTLE_FOR = 120.0  # after a cooldown, starts are spaced this long...
@@ -454,6 +456,24 @@ class JobQueue:
         self.emit(job_id)
         self._wake.set()
 
+    def set_segments(self, job_id: int, segments: int) -> None:
+        """Change the connection count of a queued or paused job that has not started.
+
+        Same guard as change_quality: once any byte, file or split exists, the count is fixed.
+        """
+        lock = self._lock(job_id)
+        if lock is None:
+            raise ValueError(f"job {job_id} is busy")
+        with lock, self.db.transaction():
+            job = self.db.get(job_id)
+            if job.status not in {"queued", "paused"} or job.path or job.downloaded:
+                raise ValueError("connections can't be changed after this job has started")
+            if self.db.segments(job_id):
+                raise ValueError("connections can't be changed after this job has started")
+            self.db.update(job_id, segments=max(1, min(int(segments), MAX_CONNECTIONS)))
+        self.emit(job_id)
+        self._wake.set()
+
     def rename(self, job_id: int, name: str) -> None:
         """Give a finished download's file a new name in the same folder, keeping its type."""
         job = self.db.get(job_id)
@@ -852,8 +872,10 @@ class JobQueue:
                     report=partial(self._progress, job.id, job.kind),
                     **extra,
                 )
-            await self._compress(job.id)
+            note = await self._compress(job.id)
             self._complete(job.id)
+            if note:  # shown in the job's status line, like any other job message
+                self.db.update(job.id, only_if="done", error=note)
         except Exception as error:
             self._drop_compressed(job.id)  # whatever went wrong, the job must not stay 'running'
             expected = isinstance(error, (httpx.HTTPError, FetchError, StreamError, OSError))
@@ -872,35 +894,41 @@ class JobQueue:
         if self.db.get(job.id).status in ("done", "failed"):
             lock.close()
 
-    async def _compress(self, job_id: int) -> None:
-        """Shrink the finished file before it is renamed; never fails the download."""
+    async def _compress(self, job_id: int) -> str:
+        """Shrink the finished file before it is renamed; never fails the download.
+
+        Returns a message for the user when compression failed (the original is kept), else "".
+        """
         preset = self.settings.compress
         if preset == "off" or not self.settings.compress_after_download:
-            return
+            return ""
         try:
             job = self.db.get(job_id)
             if job.status != "running" or not job.path:
-                return
+                return ""
             ffmpeg = find_tool(os.environ.get("GRABBIT_FFMPEG", "ffmpeg"))
             if not ffmpeg:
-                return
+                log.warning("job %s: compression failed, ffmpeg is not installed", job_id)
+                return COMPRESS_FAILED + "ffmpeg is not installed"
             src = part_path(job.path)
             if not src.is_file():
-                return
+                return ""
             log.info("job %s compressing (%s): %s", job_id, preset, job.path)
             result = await compress_video(src, preset, ffmpeg)
             if result.status == "failed":
                 log.warning(
                     "job %s: compression failed, kept the original: %s", job_id, result.reason
                 )
-            else:
-                log.info("job %s compression %s: %s", job_id, result.status, result)
-                if result.output:
-                    self._compressed[job_id] = result.output
+                return COMPRESS_FAILED + result.reason
+            log.info("job %s compression %s: %s", job_id, result.status, result)
+            if result.output:
+                self._compressed[job_id] = result.output
+            return ""
         except asyncio.CancelledError:
             raise
         except Exception as error:
             log.warning("job %s: compression error, kept the original: %r", job_id, error)
+            return COMPRESS_FAILED + repr(error)[:200]
 
     def _drop_compressed(self, job_id: int) -> None:
         smaller = self._compressed.pop(job_id, None)

@@ -87,12 +87,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         settingsRepo.setThemeMode(mode)
     }
 
+    fun updateCompressTab(mode: com.grabbit.android.data.prefs.CompressMode?) = viewModelScope.launch {
+        settingsRepo.setCompressTab(mode)
+    }
+
     fun updateCompress(mode: com.grabbit.android.data.prefs.CompressMode) = viewModelScope.launch {
         settingsRepo.setCompress(mode)
     }
 
     val compressStatus: StateFlow<Map<Long, String>> = downloadManager.compressStatus
     val compressedPaths: StateFlow<Set<String>> = downloadManager.memory.compressed
+
+    fun setQueuedCompressPreset(jobId: Long, mode: com.grabbit.android.data.prefs.CompressMode) =
+        downloadManager.setQueuedCompressPreset(jobId, mode)
 
     fun compressLater(jobs: List<DownloadJob>, mode: com.grabbit.android.data.prefs.CompressMode) =
         downloadManager.compressLater(jobs, mode)
@@ -233,6 +240,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (result.updated > 0) add("${result.updated} quality updated")
                 if (result.copied > 0) add("${result.copied} queued as new copies")
                 if (result.skipped > 0) add("${result.skipped} unchanged")
+            }
+            toast(summary.joinToString(" · ").ifBlank { "Nothing changed." })
+        }
+    }
+
+    /** Connections and, when [quality] is given, video quality for the jobs that have not started. */
+    fun editDownloadSettings(jobs: List<DownloadJob>, segments: Int, quality: Int?) {
+        viewModelScope.launch {
+            val ids = jobs.map { it.id }
+            val connections = downloadManager.setSegments(ids, segments)
+            val qualities = quality?.let { downloadManager.changeQueuedQuality(ids, it, copyPausedPartials = false).updated } ?: 0
+            val summary = buildList {
+                if (connections > 0) add("$connections connections updated")
+                if (qualities > 0) add("$qualities quality updated")
             }
             toast(summary.joinToString(" · ").ifBlank { "Nothing changed." })
         }
@@ -576,7 +597,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         fromPrimaryView: Boolean = true,
     ) {
         val cleanUrl = mediaUrl.trim()
-        if (SniffFilter.isJunk(cleanUrl)) return
+        if (SniffFilter.isJunk(cleanUrl) || SniffFilter.isAdHost(cleanUrl)) return
 
         val kind = mediaKind(cleanUrl)
         val headers = mediaHeaders(cookies, userAgent, pageUrl, requestHeaders)

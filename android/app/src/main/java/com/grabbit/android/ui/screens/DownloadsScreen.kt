@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.LowPriority
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
@@ -57,6 +58,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Slider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -98,6 +100,7 @@ import com.grabbit.android.core.StatusFilter
 import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.model.JobStatus
 import com.grabbit.android.service.DownloadManager
+import kotlin.math.roundToInt
 import com.grabbit.android.service.SiteQueueOps
 import com.grabbit.android.ui.theme.GlowProgress
 import com.grabbit.android.ui.theme.GrabbitColors
@@ -224,15 +227,17 @@ fun DownloadsScreen(
     var renaming by remember { mutableStateOf<DownloadJob?>(null) }
     var qualityJob by remember { mutableStateOf<DownloadJob?>(null) }
     var qualitySelection by remember { mutableStateOf<List<DownloadJob>?>(null) }
+    var settingsTargets by remember { mutableStateOf<List<DownloadJob>?>(null) }
 
     val normalizedOrder = remember(siteOrder) {
         siteOrder.map { SiteQueueOps.normalizeSiteHost(it) }.filter { it.isNotEmpty() }.distinct()
     }
     val allFiltered = remember(jobs, prefs, query) { JobList.visible(jobs, prefs, query) }
-    val activeJobs = remember(allFiltered, siteOrder) {
-        SiteQueueOps.sortBySitePriority(
+    val activeJobs = remember(allFiltered, siteOrder, prefs.activeFirst) {
+        JobList.activeTabOrder(
             allFiltered.filter { it.status != JobStatus.DONE },
-            siteOrder
+            siteOrder,
+            prefs.activeFirst
         )
     }
     val libraryJobs = remember(allFiltered) {
@@ -339,6 +344,12 @@ fun DownloadsScreen(
                                 enabled = selected.isNotEmpty()
                             ) {
                                 Icon(Icons.Default.HighQuality, contentDescription = "Change quality")
+                            }
+                            IconButton(
+                                onClick = { settingsTargets = selected },
+                                enabled = selected.isNotEmpty()
+                            ) {
+                                Icon(Icons.Default.Settings, contentDescription = "Edit download settings")
                             }
                             IconButton(
                                 onClick = { onShare(selected) },
@@ -573,6 +584,7 @@ fun DownloadsScreen(
                                     onShare = { onShare(listOf(job)) },
                                     onRename = { renaming = job },
                                     onChooseQuality = { qualityJob = job },
+                                    onEditSettings = { settingsTargets = listOf(job) },
                                     onDelete = { removal = Removal(listOf(job)) },
                                     priorityRank = rankFor(job),
                                     expanded = expandedJobId == job.id,
@@ -609,6 +621,7 @@ fun DownloadsScreen(
                                     onShare = { onShare(listOf(job)) },
                                     onRename = { renaming = job },
                                     onChooseQuality = { qualityJob = job },
+                                    onEditSettings = { settingsTargets = listOf(job) },
                                     onDelete = { removal = Removal(listOf(job)) },
                                     priorityRank = null,
                                     expanded = expandedJobId == job.id,
@@ -748,6 +761,65 @@ fun DownloadsScreen(
                         else actions.changeQueuedQuality(targets, quality, copyPausedPartials)
                     }
                 ) { Text(if (again) "Download" else "Apply") }
+            },
+            dismissButton = { TextButton(onClick = close) { Text("Cancel") } }
+        )
+    }
+
+    settingsTargets?.let { targets ->
+        val editable = targets.filter { DownloadManager.canChangeSegments(it) }
+        val qualityEditable = editable.any { DownloadManager.canChangeQueuedQuality(it) }
+        var connections by remember(targets) {
+            mutableStateOf((targets.firstOrNull()?.segments ?: 8).coerceIn(1, DownloadManager.MAX_SEGMENTS).toFloat())
+        }
+        var changeQuality by remember(targets) { mutableStateOf(false) }
+        var quality by remember(targets) { mutableStateOf(targets.singleOrNull()?.maxHeight ?: Quality.BEST) }
+        val close = { settingsTargets = null }
+        AlertDialog(
+            onDismissRequest = close,
+            containerColor = GrabbitColors.Surface,
+            title = { Text("Edit download settings") },
+            text = {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (editable.isEmpty()) {
+                        Text("None of these can change. Only queued or paused downloads that have not started can.")
+                    } else {
+                        Text("${editable.size} of ${targets.size} selected can change. Unstarted downloads keep their queue position.")
+                        Text("Connections per file: ${connections.roundToInt()}")
+                        Slider(
+                            value = connections,
+                            onValueChange = { connections = it },
+                            valueRange = 1f..DownloadManager.MAX_SEGMENTS.toFloat(),
+                            steps = DownloadManager.MAX_SEGMENTS - 2
+                        )
+                        if (qualityEditable) {
+                            Row(
+                                modifier = Modifier.clickable { changeQuality = !changeQuality },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(checked = changeQuality, onCheckedChange = { changeQuality = it })
+                                Text("Change video quality")
+                            }
+                            if (changeQuality) QualitySelector(quality = quality, onSelect = { quality = it })
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = editable.isNotEmpty(),
+                    onClick = {
+                        close()
+                        actions.editSettings(
+                            editable,
+                            connections.roundToInt(),
+                            if (qualityEditable && changeQuality) quality else null
+                        )
+                    }
+                ) { Text("Apply") }
             },
             dismissButton = { TextButton(onClick = close) { Text("Cancel") } }
         )
