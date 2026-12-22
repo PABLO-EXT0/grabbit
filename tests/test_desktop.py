@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
 from grabbit.app.dialogs import SettingsDialog
 from grabbit.app.service import AppService, Settings
-from grabbit.app.tray import Tray
+from grabbit.app.tray import Tray, app_icon
 from grabbit.app.window import MainWindow
 from grabbit.core import osutil
 from grabbit.core.api import Manager
@@ -152,3 +152,8 @@ async def test_jobs_hidden_by_older_versions_are_deleted(service, file_server, t
     await service.forget_hidden()
     assert [job.id for job in service.jobs()] == [2]
     assert not service.settings.store.contains("hidden")
+
+
+def test_app_icon_has_its_own_small_drawings(qapp):
+    sizes = {size.width() for size in app_icon().availableSizes()}
+    assert {16, 24, 32, 256} <= sizes
