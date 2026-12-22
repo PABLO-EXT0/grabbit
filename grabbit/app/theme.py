@@ -424,6 +424,9 @@ QPushButton#accentBtn:disabled {{
     background: {p.accent_soft};
     color: #B9879C;
 }}
+QPushButton[tight="true"], QToolButton[tight="true"] {{
+    padding: 0 10px;
+}}
 QPushButton#chip[tight="true"] {{
     padding: 0 6px;
     min-width: 28px;

@@ -43,9 +43,11 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QProgressBar,
+    QProxyStyle,
     QPushButton,
     QSizePolicy,
     QStackedWidget,
+    QStyle,
     QTableWidget,
     QTableWidgetItem,
     QToolButton,
@@ -87,7 +89,7 @@ from .widgets import FlowLayout, JobInspectorDrawer
 
 NAME, SIZE, PROGRESS, SPEED, ETA, STATUS, ADDED = range(7)
 HEADINGS = ("Name", "Size", "Progress", "Speed", "ETA", "Status", "Added")
-WIDTHS = (280, 90, 230, 90, 70, 160, 100)
+WIDTHS = (280, 100, 230, 100, 70, 160, 100)
 COMPACT_HIDDEN_COLUMNS = (SIZE, ETA, ADDED)
 SORT_COLUMNS = {NAME: "name", SIZE: "size", ADDED: "added"}
 CHIPS = (("all", "All"), ("active", "Active"), ("done", "Done"), ("failed", "Failed"))
@@ -95,6 +97,7 @@ RANK = Qt.ItemDataRole.UserRole + 1  # a row's place in the chosen order
 FILE_POLL = 2.0  # seconds between looks at the disk (polling: no dependency, works on any mount)
 STEPS = 1000  # progress bar resolution; byte counts would overflow its 32-bit range
 COMPACT_BREAKPOINT = 900
+DETAILS_ROOM = 1420  # below this window width, the open details leave no room for every column
 FILM_STATES = ("running", "queued", "paused", "failed")  # what the strip shows, in this order
 
 NAV_ITEMS = (
@@ -247,6 +250,15 @@ class _NameItem(QTableWidgetItem):
         return self.data(RANK) < other.data(RANK)
 
 
+class _Style(QProxyStyle):
+    """Fusion without underlined letters (they were cut off); the Alt shortcuts stay."""
+
+    def styleHint(self, hint, option=None, widget=None, returnData=None):
+        if hint == QStyle.StyleHint.SH_UnderlineShortcut:
+            return 0
+        return super().styleHint(hint, option, widget, returnData)
+
+
 def apply_palette(app: QApplication, palette: theme.Palette | None = None) -> None:
     """Style the whole application from the dark palette, the only one."""
     from PySide6.QtGui import QPalette
@@ -257,8 +269,9 @@ def apply_palette(app: QApplication, palette: theme.Palette | None = None) -> No
     if app.property("_grabbit_palette") == dark.name and app.styleSheet() == sheet:
         return
     app.setProperty("_grabbit_palette", dark.name)
-    if app.style() is None or app.style().objectName().lower() != "fusion":
-        app.setStyle("Fusion")
+    if not app.property("_grabbit_style"):  # once: replacing a style in use crashes Qt
+        app.setProperty("_grabbit_style", True)
+        app.setStyle(_Style("Fusion"))
     qt = QPalette()
     Role = QPalette.ColorRole
     for role, color in {
@@ -703,15 +716,22 @@ class MainWindow(QMainWindow):
         self.stat.setVisible(width >= 700)
         margin = 16 if compact else theme.MARGIN
         self.top_bar.layout().setContentsMargins(margin, 12, margin, 8)
-        for button in self.nav_button.values():
+        head = [self.list_row.itemAt(i).widget() for i in range(self.list_row.count())]
+        for button in (*self.nav_button.values(), *head):
             if button.property("tight") != compact:
                 button.setProperty("tight", compact)
                 _repolish(button)
         self.now.set_narrow(compact)
         self._list_layout.setContentsMargins(margin - 10, 6, margin - 10, 6)
-        for column in COMPACT_HIDDEN_COLUMNS:
-            self.table.setColumnHidden(column, compact)
+        self.inspector.setFixedWidth(270 if compact else 320)
+        self._fit_columns(width)
         self._place_toast()
+
+    def _fit_columns(self, width: int) -> None:
+        """A narrow table, also beside the open details, keeps only the columns that matter."""
+        narrow = self._compact or (not self.inspector.isHidden() and width < DETAILS_ROOM)
+        for column in COMPACT_HIDDEN_COLUMNS:
+            self.table.setColumnHidden(column, narrow)
 
     def _show_toast(self, text: str) -> None:
         self.toast.setText(text)
@@ -741,6 +761,7 @@ class MainWindow(QMainWindow):
 
     def set_inspector_visible(self, visible: bool) -> None:
         self.inspector.setVisible(visible)
+        self._fit_columns(self.width())
         if self.inspector_btn.isChecked() != visible:
             self.inspector_btn.blockSignals(True)
             self.inspector_btn.setChecked(visible)
@@ -1992,6 +2013,14 @@ class MainWindow(QMainWindow):
         menu.addActions(
             [self.toggle_selected_action, self.only_site_action, self.other_sites_action]
         )
+        if self._on_stage() and self._compact:  # no room for the buttons beside the strip
+            menu.addSeparator()
+            menu.addActions([self.list_action, self.pause_all_action, self.resume_all_action])
+            speed = menu.addMenu("Speed")
+            for preset, label in SPEED_PRESET_LABELS:
+                item = speed.addAction(label, partial(self.set_speed_preset, preset))
+                item.setCheckable(True)
+                item.setChecked(preset == self.service.speed_preset)
         menu.popup(where)
 
     def _rename(self) -> None:
