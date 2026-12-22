@@ -25,6 +25,7 @@ from . import kvs
 from .base import DRM_MESSAGE, StreamError, best, output_name, title_name
 from .facebook import LOGIN_REQUIRED, is_login_error, resolve
 from .firefox import cookie_options
+from .lifeline import tie
 from .mux import tools
 
 PROGRESS = (
@@ -97,9 +98,11 @@ async def _kvs_direct(db: Database, job: Job, client, seen: dict | None = None, 
     page = job.page_url or job.url
     if job.max_height == 0 or not kvs.worth_trying(page):
         return False
+    # The job's cookies were captured for job.url, which need not be the page's host.
+    for_page = scoped(job.headers, httpx.URL(job.url), httpx.URL(page))
     for attempt in range(2):  # the signed links can expire: ask once more
         try:
-            video = await kvs.resolve(page, client, job.headers)
+            video = await kvs.resolve(page, client, for_page)
         except kvs.Challenge:
             if seen is not None:
                 seen["challenge"] = True
@@ -114,8 +117,7 @@ async def _kvs_direct(db: Database, job: Job, client, seen: dict | None = None, 
             lambda v: v[0],
             lambda v: v[0],
         )
-        origin = httpx.URL(page)
-        headers = scoped(job.headers, origin, httpx.URL(url))
+        headers = scoped(for_page, httpx.URL(page), httpx.URL(url))
         headers = {k: v for k, v in headers.items() if k.lower() != "referer"}
         headers["Referer"] = video.url
         # a copy: the stored job stays the page, so that a retry asks for fresh links
@@ -235,7 +237,6 @@ def _titled(db: Database, job: Job, path: Path, note: Path) -> Path:
 
 async def _run(command, work: Path, db, job_id: int, interval: float, report):
     """One yt-dlp run: its exit code and the last lines it wrote to stderr."""
-    # shortcut: if Grabbit itself is killed, yt-dlp runs on; tie their lifetimes if that bites
     process = await asyncio.create_subprocess_exec(
         *command,
         cwd=work,
@@ -245,6 +246,7 @@ async def _run(command, work: Path, db, job_id: int, interval: float, report):
         **own_session(),  # so that stopping also stops the ffmpeg it starts
     )
     errors = deque(maxlen=20)
+    untie = tie(process.pid)  # if Grabbit is killed or crashes, yt-dlp goes with it
     try:
         async with asyncio.TaskGroup() as readers:  # both pipes, so neither fills up
             readers.create_task(_progress(db, job_id, process.stdout, interval, report))
@@ -254,6 +256,7 @@ async def _run(command, work: Path, db, job_id: int, interval: float, report):
         if process.returncode is None:
             kill_group(process.pid)
             await process.wait()
+        untie()
     return process.returncode, errors
 
 
