@@ -37,7 +37,13 @@ import androidx.compose.foundation.Canvas as ComposeCanvas
  * One picture at one size, cut into tiles that are blocky and dim until their bytes have arrived.
  * Composed into a cached bitmap, so a step costs only the tiles that changed.
  */
-class Mosaic(private val cols: Int, private val rows: Int, private val dim: Float, private val fit: Boolean = false) {
+class Mosaic(
+    private val cols: Int,
+    private val rows: Int,
+    private val dim: Float,
+    private val fit: Boolean = false,
+    private val centreY: Float = 0.5f,
+) {
     var image: Bitmap? = null
         private set
 
@@ -103,7 +109,7 @@ class Mosaic(private val cols: Int, private val rows: Int, private val dim: Floa
                 tiny.recycle()
                 canvas.drawColor(BLUR_DIM)
                 // The whole picture, centred on the blurred backdrop: nothing cut off, the blur where the shape differs.
-                val c = Tiles.contain(readable.width, readable.height, width, height)
+                val c = Tiles.contain(readable.width, readable.height, width, height, centreY)
                 canvas.drawBitmap(readable, null, Rect(c.left, c.top, c.left + c.width, c.top + c.height), Paint(Paint.FILTER_BITMAP_FLAG))
             } else {
                 val from = Tiles.cover(readable.width, readable.height, width, height)
@@ -136,6 +142,7 @@ fun MosaicImage(
     grey: Boolean = false,
     maxWidth: Int = 720,
     fit: Boolean = false,
+    centreY: Float = 0.5f,
 ) {
     // A whole picture needs no tiles and no copies of its own.
     if (filled == Tiles.WHOLE && !fit) {
@@ -145,7 +152,7 @@ fun MosaicImage(
     val context = LocalContext.current
     var size by remember { mutableStateOf(IntSize.Zero) }
     val cells = grid ?: Tiles.grid(size.width.coerceAtLeast(1), size.height.coerceAtLeast(1))
-    val mosaic = remember(cells, dim, fit) { Mosaic(cells.first, cells.second, dim, fit) }
+    val mosaic = remember(cells, dim, fit, centreY) { Mosaic(cells.first, cells.second, dim, fit, centreY) }
     var frame by remember { mutableIntStateOf(0) }
     val moving = remember {
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
