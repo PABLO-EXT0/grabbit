@@ -130,6 +130,7 @@ object YtDlpEngine {
                             val n = input.read(buffer)
                             if (n < 0) break
                             out.write(buffer, 0, n)
+                            SpeedLimit.shared.acquireBlocking(n.toLong())
                             done += n
                             val now = System.currentTimeMillis()
                             if (total > 0 && now - lastReport >= 500) {
@@ -290,7 +291,12 @@ object YtDlpEngine {
         return BrowserSession.cookieFile(job.url, header)
     }
 
-    internal fun buildRequest(job: DownloadJob, workDir: File, cookieFile: File? = null): YoutubeDLRequest {
+    internal fun buildRequest(
+        job: DownloadJob,
+        workDir: File,
+        cookieFile: File? = null,
+        limitBytes: Long = SpeedLimit.shared.rate
+    ): YoutubeDLRequest {
         return YoutubeDLRequest(job.url).apply {
             addOption("--no-playlist")
             addOption("--no-mtime")
@@ -318,8 +324,12 @@ object YtDlpEngine {
             }
 
             // Parallel HLS/DASH fragments using yt-dlp's native downloader
-            val fragments = job.segments.coerceIn(2, 8)
+            // --limit-rate holds per connection, so a capped download uses one.
+            // shortcut: the cap is set when yt-dlp starts and is not shared with other running downloads; put
+            // yt-dlp behind a local throttling proxy if that is not close enough.
+            val fragments = if (limitBytes > 0) 1 else job.segments.coerceIn(2, 8)
             addOption("--concurrent-fragments", fragments.toString())
+            if (limitBytes > 0) addOption("--limit-rate", limitBytes.toString())
 
             // Pass any sniffed headers (cookies, User-Agent, Referer)
             cookieFile?.let { addOption("--cookies", it.absolutePath) }

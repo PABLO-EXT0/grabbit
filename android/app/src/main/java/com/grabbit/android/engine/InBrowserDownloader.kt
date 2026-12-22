@@ -123,7 +123,8 @@ object InBrowserDownloader {
         val pageUrl = job.pageUrl ?: error("This download has no video page to open.")
         val workDir = File(StorageHelper.stagingDir(context), "job_${job.id}")
         running.incrementAndGet()
-        val finished = try {
+        // Finished earlier but not saved to Downloads: only the saving is left.
+        val finished = SegmentedDownloader.finishedFile(workDir) ?: try {
             coroutineScope {
                 // Re-assert every few seconds: the OS can re-throttle the WebView after a lock or doze.
                 val ticker = launch { while (true) { keepAwake(); delay(5_000) } }
@@ -378,9 +379,15 @@ object InBrowserDownloader {
         val nonce = ByteArray(16).also { random.nextBytes(it) }.joinToString("") { "%02x".format(it) }
         val offset = InBrowser.resumeOffset(if (part.exists()) part.length() else 0L)
         val session = InBrowser.Session(job.id, nonce, part, pageUrl, job.totalBytes, offset, handle::topUrl)
+        val acked = java.util.concurrent.atomic.AtomicLong(offset)
         session.ack = { id, ok ->
             // Fire and forget; a dead WebView just never answers and the idle limit applies.
-            ackScope.launch { runCatching { handle.eval("(window.__grabbitDl&&window.__grabbitDl.ack($id,$ok))") } }
+            ackScope.launch {
+                // The page sends on only when acked, so holding the ack back is the speed limit here.
+                val now = session.expected
+                SpeedLimit.shared.acquire(now - acked.getAndSet(now))
+                runCatching { handle.eval("(window.__grabbitDl&&window.__grabbitDl.ack($id,$ok))") }
+            }
         }
         sessions[job.id] = session
         val startMs = System.currentTimeMillis()
