@@ -25,6 +25,7 @@ import com.grabbit.android.data.prefs.SettingsRepository
 import com.grabbit.android.engine.VideoCompressor
 import com.grabbit.android.engine.InBrowserDownloader
 import com.grabbit.android.engine.SegmentedDownloader
+import com.grabbit.android.engine.SpeedLimit
 import com.grabbit.android.engine.YtDlpEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -32,6 +33,10 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,9 +65,14 @@ class DownloadManager(
 ) {
     val jobs: Flow<List<DownloadJob>> = dao.observeAll()
 
-    private val activeTasks = ConcurrentHashMap<Long, Job>()
+    private val tasks = TaskBook(scope)
     private val retries = ConcurrentHashMap<Long, Int>()
-    private val queueMutex = Mutex()
+    private var recovered = false
+    @Volatile
+    private var online = true
+    /** Set once every running job has only been waiting for a Browser tab for [TAB_WAIT_MS]. */
+    @Volatile
+    private var tabWaitExpired = false
     private var lastNotificationMs = 0L
     @Volatile
     private var siteOrder: List<String> = emptyList()
@@ -72,6 +82,24 @@ class DownloadManager(
     private var defaultSiteConcurrent: Int = 0
     @Volatile
     private var siteConcurrencySet: Boolean = false
+
+    init {
+        // Running downloads follow a change of the Speed Limit at once (yt-dlp ones from their next start).
+        scope.launch {
+            settingsRepository.settings.collect { SpeedLimit.shared.setRate(SpeedLimit.rateFor(it.speedPreset)) }
+        }
+        // Waiting for a tab is not downloading: after a while it must not hold the foreground service, whose
+        // background time Android limits. A short wait keeps it, so the process is not frozen mid-playlist.
+        scope.launch {
+            jobs.map { onlyWaitingForTab(it) }.distinctUntilChanged().collectLatest { waiting ->
+                if (waiting) delay(TAB_WAIT_MS)
+                if (tabWaitExpired != waiting) {
+                    tabWaitExpired = waiting
+                    pumpQueue()
+                }
+            }
+        }
+    }
 
     fun setSiteOrder(order: List<String>) {
         siteOrder = order
@@ -99,21 +127,48 @@ class DownloadManager(
     /** True while queued downloads wait because only Wi-Fi is allowed and the network is metered. */
     val heldForWifi: StateFlow<Boolean> = _heldForWifi.asStateFlow()
 
-    /** Holds or releases the queue when the network turns metered or back. */
+    /** Holds or releases the queue when the network comes, goes, or turns metered or back. */
     // shortcut: noticed only while the app process lives; use WorkManager if held downloads must start unattended.
     fun watchNetwork() {
         val manager = connectivity ?: return
+        online = manager.activeNetwork != null
         var metered = manager.isActiveNetworkMetered
-        fun check() {
+        fun check(connected: Boolean) {
+            val back = connected && !online
+            online = connected
             val now = manager.isActiveNetworkMetered
-            if (now == metered) return
+            val changed = now != metered
             metered = now
-            scope.launch { if (settingsRepository.settings.first().wifiOnly) pumpQueue() }
+            if (back) pumpQueue()
+            else if (changed) scope.launch { if (settingsRepository.settings.first().wifiOnly) pumpQueue() }
         }
         manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = check()
-            override fun onLost(network: Network) = check()
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = check(true)
+            override fun onLost(network: Network) = check(false)
         })
+    }
+
+    /** Removes staging folders left by removed jobs and killed compressions. */
+    suspend fun sweepStaging() = compressMutex.withLock {
+        runCatching { sweepStagingDir(StorageHelper.stagingDir(context)) { dao.getById(it) != null } }
+        Unit
+    }
+
+    /** Android's background time for the service ran out: everything stops, resumable. */
+    fun onBackgroundTimeout() {
+        runCatching { Alerts.stopped(context) }
+        scope.launch {
+            tasks.mutex.withLock {
+                for (jobId in tasks.ids) {
+                    tasks.stop(jobId)
+                    YtDlpEngine.cancel(jobId)
+                }
+                dao.pauseAllActive()
+            }
+            // Only after the pause: ending the last compression pumps the queue.
+            for (id in compressJobs.keys.toList()) cancelCompress(id)
+            pumpQueue()
+        }
     }
 
     suspend fun enqueue(
@@ -167,11 +222,19 @@ class DownloadManager(
         pumpQueue()
     }
 
+    /** Call with [tasks]' mutex held. */
+    private suspend fun halt(jobId: Long, status: JobStatus) {
+        tasks.stop(jobId)
+        YtDlpEngine.cancel(jobId)
+        dao.updateStatus(jobId, status, null)
+    }
+
     fun pause(jobId: Long) {
         scope.launch {
-            activeTasks.remove(jobId)?.cancel()
-            YtDlpEngine.cancel(jobId)
-            dao.updateStatus(jobId, JobStatus.PAUSED, null)
+            tasks.mutex.withLock {
+                // It may have finished a moment ago: a saved file must not turn Paused and be fetched again.
+                if (dao.getById(jobId)?.status != JobStatus.DONE) halt(jobId, JobStatus.PAUSED)
+            }
             pumpQueue()
         }
     }
@@ -185,12 +248,13 @@ class DownloadManager(
 
     fun pauseAll() {
         scope.launch {
-            val ids = activeTasks.keys.toList()
-            for (jobId in ids) {
-                activeTasks.remove(jobId)?.cancel()
-                YtDlpEngine.cancel(jobId)
+            tasks.mutex.withLock {
+                for (jobId in tasks.ids) {
+                    tasks.stop(jobId)
+                    YtDlpEngine.cancel(jobId)
+                }
+                dao.pauseAllActive()
             }
-            dao.pauseAllActive()
             pumpQueue()
         }
     }
@@ -205,12 +269,10 @@ class DownloadManager(
     fun pauseJobs(ids: Set<Long>) {
         if (ids.isEmpty()) return
         scope.launch {
-            for (jobId in ids) {
-                val job = dao.getById(jobId) ?: continue
-                if (job.status == JobStatus.RUNNING || job.status == JobStatus.QUEUED) {
-                    activeTasks.remove(jobId)?.cancel()
-                    YtDlpEngine.cancel(jobId)
-                    dao.updateStatus(jobId, JobStatus.PAUSED, null)
+            tasks.mutex.withLock {
+                for (jobId in ids) {
+                    val job = dao.getById(jobId) ?: continue
+                    if (job.status == JobStatus.RUNNING || job.status == JobStatus.QUEUED) halt(jobId, JobStatus.PAUSED)
                 }
             }
             pumpQueue()
@@ -235,15 +297,15 @@ class DownloadManager(
         val target = SiteQueueOps.normalizeSiteHost(site)
         if (target.isEmpty()) return
         scope.launch {
-            for (job in dao.getAll()) {
-                val host = SiteQueueOps.hostOf(job)
-                if (host == target && job.status == JobStatus.PAUSED) {
-                    retries.remove(job.id)
-                    dao.updateStatus(job.id, JobStatus.QUEUED, null)
-                } else if (host != target && (job.status == JobStatus.RUNNING || job.status == JobStatus.QUEUED)) {
-                    activeTasks.remove(job.id)?.cancel()
-                    YtDlpEngine.cancel(job.id)
-                    dao.updateStatus(job.id, JobStatus.PAUSED, null)
+            tasks.mutex.withLock {
+                for (job in dao.getAll()) {
+                    val host = SiteQueueOps.hostOf(job)
+                    if (host == target && job.status == JobStatus.PAUSED) {
+                        retries.remove(job.id)
+                        dao.updateStatus(job.id, JobStatus.QUEUED, null)
+                    } else if (host != target && (job.status == JobStatus.RUNNING || job.status == JobStatus.QUEUED)) {
+                        halt(job.id, JobStatus.PAUSED)
+                    }
                 }
             }
             pumpQueue()
@@ -254,12 +316,12 @@ class DownloadManager(
         val target = SiteQueueOps.normalizeSiteHost(site)
         if (target.isEmpty()) return
         scope.launch {
-            for (job in dao.getAll()) {
-                val host = SiteQueueOps.hostOf(job)
-                if (host != target && (job.status == JobStatus.RUNNING || job.status == JobStatus.QUEUED)) {
-                    activeTasks.remove(job.id)?.cancel()
-                    YtDlpEngine.cancel(job.id)
-                    dao.updateStatus(job.id, JobStatus.PAUSED, null)
+            tasks.mutex.withLock {
+                for (job in dao.getAll()) {
+                    val host = SiteQueueOps.hostOf(job)
+                    if (host != target && (job.status == JobStatus.RUNNING || job.status == JobStatus.QUEUED)) {
+                        halt(job.id, JobStatus.PAUSED)
+                    }
                 }
             }
             pumpQueue()
@@ -280,20 +342,27 @@ class DownloadManager(
 
     fun cancel(jobId: Long) {
         scope.launch {
-            activeTasks.remove(jobId)?.cancel()
-            YtDlpEngine.cancel(jobId)
-            dao.updateStatus(jobId, JobStatus.CANCELLED, null)
+            tasks.mutex.withLock {
+                if (dao.getById(jobId)?.status != JobStatus.DONE) halt(jobId, JobStatus.CANCELLED)
+            }
             pumpQueue()
         }
     }
 
     fun removeAll(jobIds: List<Long>) {
         scope.launch {
+            tasks.mutex.withLock {
+                for (jobId in jobIds) {
+                    tasks.stop(jobId)
+                    YtDlpEngine.cancel(jobId)
+                    dao.getById(jobId)?.takeIf { it.status == JobStatus.DONE }?.let { memory.addFinished(it.url, it.filePath) }
+                    dao.deleteById(jobId)
+                }
+            }
             for (jobId in jobIds) {
-                activeTasks.remove(jobId)?.cancel()
-                YtDlpEngine.cancel(jobId)
-                dao.getById(jobId)?.takeIf { it.status == JobStatus.DONE }?.let { memory.addFinished(it.url, it.filePath) }
-                dao.deleteById(jobId)
+                if (compressJobs.containsKey(jobId)) cancelCompress(jobId)
+                // After the stopped task has ended, so it cannot write the partial file back.
+                launch { tasks.turn(jobId) { YtDlpEngine.discardPartial(context, jobId) } }
             }
             pumpQueue()
         }
@@ -307,12 +376,12 @@ class DownloadManager(
         val ids = jobIds.distinct()
         if (Quality.options.none { it.first == choice }) return QualityChangeResult(0, 0, ids.size)
         val height = Quality.resolve(choice, null)
-        val result = queueMutex.withLock {
+        val result = tasks.mutex.withLock {
             var updated = 0
             var copied = 0
             for (id in ids) {
                 val job = dao.getById(id) ?: continue
-                if (!canRequestQualityChange(job) || activeTasks.containsKey(id)) continue
+                if (!canRequestQualityChange(job) || tasks.isActive(id)) continue
                 val hasStaging = YtDlpEngine.hasStagedDownload(context, id)
                 if (canChangeQueuedQuality(job) && !hasStaging) {
                     updated += dao.updateQueuedQuality(id, height)
@@ -332,11 +401,11 @@ class DownloadManager(
     suspend fun setSegments(jobIds: List<Long>, segments: Int): Int {
         val ids = jobIds.distinct()
         val count = clampSegments(segments)
-        return queueMutex.withLock {
+        return tasks.mutex.withLock {
             var updated = 0
             for (id in ids) {
                 val job = dao.getById(id) ?: continue
-                if (activeTasks.containsKey(id)) continue
+                if (tasks.isActive(id)) continue
                 if (!canChangeSegments(job, hasSegmentRows = dao.getSegments(id).isNotEmpty())) continue
                 updated += dao.updateQueuedSegments(id, count)
             }
@@ -386,13 +455,17 @@ class DownloadManager(
     }
 
     /** Compresses finished videos one at a time in the background; the file is swapped only when the result is smaller. */
-    fun compressLater(jobs: List<DownloadJob>, mode: CompressMode) {
+    fun compressLater(jobs: List<DownloadJob>, mode: CompressMode) = queueCompress(jobs, mode, auto = false)
+
+    /** [auto]: asked for by the setting right after the download, so its outcome also goes on the job card. */
+    private fun queueCompress(jobs: List<DownloadJob>, mode: CompressMode, auto: Boolean) {
         if (!DownloadRules.shouldCompressAfterDownload(mode)) return
         val todo = jobs.filter { _compressStatus.value[it.id] == null || _compressStatus.value[it.id] !in BUSY }
         if (todo.isEmpty()) return
         _compressStatus.update { m -> m + todo.associate { it.id to "Waiting…" } }
         for (job in todo) {
             val task = scope.launch(start = CoroutineStart.LAZY) {
+                var savedAt = job.filePath
                 try {
                     runCatching { dao.setCompressPreset(job.id, mode.name) }
                     compressMutex.withLock {
@@ -405,7 +478,7 @@ class DownloadManager(
                                 setCompress(job.id, "Failed: File missing"); return@withLock
                             }
                             setCompress(job.id, "Compressing…")
-                            runCatching { DownloadService.update(context, activeTasks.size.coerceAtLeast(1), 100, "Compressing… ${fresh.title}") }
+                            runCatching { DownloadService.update(context, tasks.size.coerceAtLeast(1), 100, "Compressing… ${fresh.title}") }
                             // Read the preset now: the user may have changed it while the job was waiting.
                             val chosen = dao.getById(job.id)?.compressPreset
                                 ?.let { name -> CompressMode.entries.firstOrNull { it.name == name } }
@@ -420,29 +493,40 @@ class DownloadManager(
                                 setCompress(job.id, "Failed: File missing"); return@withLock
                             }
                             val beforeBytes = workFile.length()
-                            val result = VideoCompressor.compress(context, workFile.absolutePath, chosen ?: mode)
+                            var failure: String? = null
+                            val result = VideoCompressor.compress(context, workFile.absolutePath, chosen ?: mode) { failure = it }
                             val afterBytes = File(result).length()
-                            if (result == workFile.absolutePath || (beforeBytes > 0L && afterBytes >= beforeBytes)) {
+                            if (failure != null) {
+                                compressFailed(job.id, failure!!, auto)
+                            } else if (result == workFile.absolutePath || (beforeBytes > 0L && afterBytes >= beforeBytes)) {
                                 setCompress(job.id, "Not smaller — kept original")
                             } else if (isMediaStore) {
                                 val outFile = File(result).also { stagedOutput = it }
-                                val newPath = Files.replaceFromStaging(context, path, outFile)
+                                // Not cancellable: the swap and the record of where the video is belong together.
+                                val newPath = withContext(NonCancellable) {
+                                    Files.replaceFromStaging(context, path, outFile) { moved ->
+                                        savedAt = moved
+                                        dao.updateFileInfo(job.id, moved, moved.substringAfterLast('/'))
+                                    }
+                                }
                                 if (newPath == null) {
-                                    setCompress(job.id, "Failed: Could not replace file")
+                                    compressFailed(job.id, "Could not replace file", auto)
                                 } else {
-                                    dao.updateFileInfo(job.id, newPath, newPath.substringAfterLast('/').ifBlank { fresh.title })
                                     memory.addCompressed(newPath)
+                                    memory.addFinished(fresh.url, newPath)
                                     setCompress(job.id, formatCompressedStatus(beforeBytes, afterBytes))
                                 }
                             } else {
+                                savedAt = result
                                 dao.updateFileInfo(job.id, result, result.substringAfterLast('/').ifBlank { fresh.title })
                                 memory.addCompressed(result)
+                                memory.addFinished(fresh.url, result)
                                 setCompress(job.id, formatCompressedStatus(beforeBytes, afterBytes))
                             }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Throwable) {
-                            setCompress(job.id, formatCompressFailure(e))
+                            compressFailed(job.id, formatCompressFailure(e).removePrefix("Failed: "), auto)
                         } finally {
                             stagedOutput?.delete()
                             stagedInput?.let { file ->
@@ -457,12 +541,23 @@ class DownloadManager(
                         }
                     }
                 } finally {
+                    // Only now, so that tapping the notification opens the file that stayed.
+                    val path = savedAt
+                    if (auto && path != null) {
+                        runCatching { Alerts.finished(context, job.id, path.substringAfterLast('/'), path) }
+                    }
                     currentCoroutineContext()[Job]?.let { compressJobs.remove(job.id, it) }
                 }
             }
             compressJobs[job.id] = task
             task.start()
         }
+    }
+
+    private suspend fun compressFailed(jobId: Long, reason: String, auto: Boolean) {
+        setCompress(jobId, "Failed: ${reason.take(60)}")
+        // The job card shows this message.
+        if (auto) dao.updateStatus(jobId, JobStatus.DONE, "Auto-compress failed, kept the original: $reason")
     }
 
     private fun formatCompressedStatus(beforeBytes: Long, afterBytes: Long): String {
@@ -492,27 +587,32 @@ class DownloadManager(
 
     fun pumpQueue() {
         scope.launch {
-            queueMutex.withLock {
+            tasks.mutex.withLock {
+                // Before the first start, so that no job this process runs is mistaken for an interrupted one.
+                if (!recovered) {
+                    dao.requeueInterrupted()
+                    recovered = true
+                }
                 val settings = settingsRepository.settings.first()
                 val held = settings.wifiOnly && connectivity?.isActiveNetworkMetered == true
                 if (held) {
-                    for (id in activeTasks.keys.toList()) {
-                        val task = activeTasks.remove(id) ?: continue
-                        task.cancel()
+                    for (id in tasks.ids) {
+                        tasks.stop(id)
                         YtDlpEngine.cancel(id)
                         dao.updateStatus(id, JobStatus.QUEUED, null)
                     }
                 }
+                val offline = !online
                 val pending = dao.getPendingJobs()
                 val orderedPending = SiteQueueOps.sortBySitePriority(pending, siteOrder)
                 _heldForWifi.value = held && pending.isNotEmpty()
-                val availableSlots = if (held) 0 else (settings.maxConcurrent - activeTasks.size).coerceAtLeast(0)
+                val availableSlots = if (held || offline) 0 else (settings.maxConcurrent - tasks.size).coerceAtLeast(0)
 
                 val effectiveSiteConcurrency = if (siteConcurrencySet) siteConcurrency else settings.siteConcurrency
                 val effectiveDefaultSiteConcurrent = if (siteConcurrencySet) defaultSiteConcurrent else settings.defaultSiteConcurrent
                 val toStart = pickStarts(
                     orderedPending,
-                    activeTasks.keys.toSet(),
+                    tasks.ids,
                     availableSlots,
                     siteConcurrency = effectiveSiteConcurrency,
                     defaultSiteConcurrent = effectiveDefaultSiteConcurrent
@@ -520,14 +620,11 @@ class DownloadManager(
 
                 for (job in toStart) {
                     dao.updateStatus(job.id, JobStatus.RUNNING, null)
-                    val task = scope.launch(start = CoroutineStart.LAZY) {
-                        runJob(job)
-                    }
-                    activeTasks[job.id] = task
-                    task.start()
+                    tasks.start(job.id) { runJob(job) }
                 }
 
-                if (activeTasks.isEmpty() && !keepServiceFor(pending, held)) {
+                val compressing = _compressStatus.value.values.any { it in BUSY }
+                if (!needsService(pending, tasks.ids, held, offline, compressing, tabWaitExpired)) {
                     runCatching { DownloadService.stop(context) }
                 } else {
                     val first = toStart.firstOrNull() ?: pending.firstOrNull()
@@ -535,7 +632,7 @@ class DownloadManager(
                         runCatching {
                             DownloadService.update(
                                 context,
-                                activeTasks.size.coerceAtLeast(1),
+                                tasks.size.coerceAtLeast(1),
                                 first.progressPercent.toInt(),
                                 first.title
                             )
@@ -548,6 +645,11 @@ class DownloadManager(
 
     private suspend fun runJob(job: DownloadJob) {
         try {
+            // Stopped while it waited for its earlier task to end.
+            currentCoroutineContext().ensureActive()
+            // ... and that earlier task may have saved the file after all.
+            if (dao.getById(job.id)?.status == JobStatus.DONE) return
+            var streamSize: Long? = null
             val exportedPath = when (job.kind) {
                 JobKind.FILE -> {
                     // No extra spacing normally; waits out a host that is being backed off (429/403, Retry-After).
@@ -584,47 +686,35 @@ class DownloadManager(
                         host = host
                     ) {
                         Pacing.pass(host, if (job.kind == JobKind.YTDLP) Pacing.PAGE_GAP_MS else 0L)
-                        YtDlpEngine.download(
-                            context = context,
-                            job = job,
-                            onProgress = { percent, _, line ->
-                                val report = Progress.parse(line)
-                                val now = System.currentTimeMillis()
-                                if (report.totalBytes != null && now - lastWriteMs >= 500L) {
-                                    lastWriteMs = now
-                                    // Written on yt-dlp's own thread, so reports stay in order.
-                                    val done = (report.totalBytes * (percent / 100.0)).toLong()
-                                    runBlocking {
-                                        dao.updateProgress(job.id, done, report.totalBytes, percent, report.speed ?: 0L)
+                        YtDlpEngine.stoppable(kill = { YtDlpEngine.cancel(job.id) }) { stopped ->
+                            YtDlpEngine.download(
+                                context = context,
+                                job = job,
+                                stopped = stopped,
+                                onProgress = { percent, _, line ->
+                                    val report = Progress.parse(line)
+                                    val now = System.currentTimeMillis()
+                                    if (report.totalBytes != null && now - lastWriteMs >= 500L) {
+                                        lastWriteMs = now
+                                        // Written on yt-dlp's own thread, so reports stay in order.
+                                        val done = (report.totalBytes * (percent / 100.0)).toLong()
+                                        runBlocking {
+                                            dao.updateProgress(job.id, done, report.totalBytes, percent, report.speed ?: 0L)
+                                        }
                                     }
+                                    maybeNotify(job.title, percent.toInt())
                                 }
-                                maybeNotify(job.title, percent.toInt())
-                            }
-                        )
+                            )
+                        }
                     }
-                    dao.updateProgress(job.id, size, size, 100f, 0L)
+                    streamSize = size
                     path
                 }
             }
-
-            val compressMode = settingsRepository.settings.first().compress
-            var compressFailure: String? = null
-            val finalPath = if (DownloadRules.shouldCompressAfterDownload(compressMode)) {
-                runCatching { DownloadService.update(context, activeTasks.size.coerceAtLeast(1), 100, "Compressing… ${job.title}") }
-                VideoCompressor.compress(context, exportedPath, compressMode) {
-                    compressFailure = "Auto-compress failed, kept the original: $it"
-                }.also { if (it != exportedPath) memory.addCompressed(it) }
-            } else exportedPath
-
-            val finalName = finalPath.substringAfterLast('/')
-            dao.updateFileInfo(job.id, finalPath, finalName.ifBlank { job.title })
-            val size = (dao.getById(job.id)?.totalBytes ?: job.totalBytes).coerceAtLeast(1L)
-            dao.updateProgress(job.id, size, size, 100f, 0L)
-            retries.remove(job.id)
-            dao.updateStatus(job.id, JobStatus.DONE, compressFailure) // the job card shows this message
-            memory.addFinished(job.url, finalPath)
-            Pacing.succeeded(Pacing.hostFor(job.url, job.pageUrl))
-            runCatching { Alerts.finished(context, job.id, finalName.ifBlank { job.title }, finalPath) }
+            // The file is saved: record it even if a pause arrived just now, or resuming would fetch a second copy.
+            withContext(NonCancellable) {
+                tasks.mutex.withLock { recordDone(job, exportedPath, streamSize) }
+            }
         } catch (_: CancellationException) {
             // Pause or cancel already updated status
         } catch (e: Throwable) {
@@ -633,20 +723,51 @@ class DownloadManager(
             // Interrupted (screen off, network dropped): wait and queue it again instead of failing it.
             Pacing.report(Pacing.hostFor(job.url, job.pageUrl), e.message)
             val tried = retries[job.id] ?: 0
-            if (RetryPolicy.shouldRetry(e, tried)) {
-                retries[job.id] = tried + 1
-                delay(RetryPolicy.backoffMs(tried + 1))
-                dao.updateStatus(job.id, JobStatus.QUEUED, null)
-                return
+            when (RetryPolicy.next(e, tried, online)) {
+                RetryPolicy.Next.WAIT_FOR_NETWORK -> record { dao.updateStatus(job.id, JobStatus.QUEUED, WAITING_FOR_NETWORK) }
+                RetryPolicy.Next.RETRY -> {
+                    retries[job.id] = tried + 1
+                    delay(RetryPolicy.backoffMs(tried + 1))
+                    record { dao.updateStatus(job.id, JobStatus.QUEUED, null) }
+                }
+                RetryPolicy.Next.FAIL -> {
+                    retries.remove(job.id)
+                    val reason = YtDlpEngine.errorMessage(e.message)
+                    record { dao.updateStatus(job.id, JobStatus.FAILED, reason) }
+                    runCatching { Alerts.failed(context, job.id, job.title, reason) }
+                }
             }
-            retries.remove(job.id)
-            val reason = YtDlpEngine.errorMessage(e.message)
-            dao.updateStatus(job.id, JobStatus.FAILED, reason)
-            runCatching { Alerts.failed(context, job.id, job.title, reason) }
         } finally {
-            // A resumed job may already have a newer task under this id; only remove our own.
-            currentCoroutineContext()[Job]?.let { activeTasks.remove(job.id, it) }
+            currentCoroutineContext()[Job]?.let { tasks.done(job.id, it) }
             pumpQueue()
+        }
+    }
+
+    /** Writes how a task ended, unless the job was paused or cancelled meanwhile. */
+    private suspend fun record(write: suspend () -> Unit) = tasks.mutex.withLock {
+        currentCoroutineContext().ensureActive()
+        write()
+    }
+
+    private suspend fun recordDone(job: DownloadJob, path: String, streamSize: Long?) {
+        retries.remove(job.id)
+        Pacing.succeeded(Pacing.hostFor(job.url, job.pageUrl))
+        // Removed meanwhile: there is no entry to finish.
+        val stored = dao.getById(job.id) ?: return
+        val name = path.substringAfterLast('/').ifBlank { job.title }
+        dao.updateFileInfo(job.id, path, name)
+        // updateProgress only takes a running job.
+        dao.updateStatus(job.id, JobStatus.RUNNING, null)
+        val size = (streamSize ?: stored.totalBytes.takeIf { it > 0 } ?: job.totalBytes).coerceAtLeast(1L)
+        dao.updateProgress(job.id, size, size, 100f, 0L)
+        dao.updateStatus(job.id, JobStatus.DONE, null)
+        memory.addFinished(job.url, path)
+        // Compression runs after the job is done, on the saved file: pausing or a kill cannot cost the download.
+        val mode = settingsRepository.settings.first().compress
+        if (DownloadRules.shouldCompressAfterDownload(mode) && VideoCompressor.isVideo(path)) {
+            queueCompress(listOf(job.copy(filePath = path, title = name, compressPreset = null)), mode, auto = true)
+        } else {
+            runCatching { Alerts.finished(context, job.id, name, path) }
         }
     }
 
@@ -655,7 +776,7 @@ class DownloadManager(
         if (now - lastNotificationMs >= 750L) {
             lastNotificationMs = now
             runCatching {
-                DownloadService.update(context, activeTasks.size.coerceAtLeast(1), percent, title)
+                DownloadService.update(context, tasks.size.coerceAtLeast(1), percent, title)
             }
         }
     }
@@ -664,6 +785,33 @@ class DownloadManager(
         // Sites refuse a burst of page requests, which is what a big playlist looks like.
         // shortcut: fixed limits for every site; make them settings if one still refuses.
         private val BUSY = setOf("Waiting…", "Compressing…")
+        internal const val WAITING_FOR_NETWORK = "Waiting for a connection"
+        private const val TAB_WAIT_MS = 10 * 60_000L
+        private val TAB_WAIT_PREFIX = InBrowser.waitingText("")
+
+        /** True when downloads are running and every one of them is only waiting for a Browser tab. */
+        internal fun onlyWaitingForTab(jobs: List<DownloadJob>): Boolean {
+            val running = jobs.filter { it.status == JobStatus.RUNNING }
+            val prefix = TAB_WAIT_PREFIX.trimEnd()
+            return running.isNotEmpty() &&
+                running.all { it.kind == JobKind.WEBVIEW && it.error?.startsWith(prefix) == true }
+        }
+
+        /** Whether the foreground service has work to protect. */
+        internal fun needsService(
+            pending: List<DownloadJob>,
+            active: Set<Long>,
+            held: Boolean,
+            offline: Boolean,
+            compressing: Boolean,
+            tabWaitExpired: Boolean
+        ): Boolean = when {
+            compressing -> true
+            // Stay, so the queue can go on when the connection returns.
+            offline && !held && pending.isNotEmpty() -> true
+            tabWaitExpired -> false
+            else -> active.isNotEmpty() || keepServiceFor(pending, held)
+        }
         const val MAX_SEGMENTS = 16
 
         internal fun clampSegments(segments: Int): Int = segments.coerceIn(1, MAX_SEGMENTS)

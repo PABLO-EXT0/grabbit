@@ -29,8 +29,9 @@ import httpx
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QImage
 
+from grabbit.core import media
 from grabbit.core.api import Job
-from grabbit.core.osutil import data_dir, find_tool, kill_group, own_session
+from grabbit.core.osutil import data_dir
 
 from . import art, joblist
 
@@ -41,12 +42,10 @@ SMALL_W, SMALL_H = 384, 216  # what lists show
 KEEP_LARGE, KEEP_SMALL = 6, 400  # pictures held in memory
 OFF_SWITCH = "GRABBIT_NO_PICTURE_LOOKUPS"  # set to anything: never ask a site for a picture
 PAGE_BYTES, PICTURE_BYTES = 600_000, 8_000_000
-FRAME_SECONDS = 25.0
 YOUTUBE = re.compile(r"(?:^|\.)(?:youtube\.com|youtube-nocookie\.com)$")
 META = re.compile(r"<meta\s[^>]*>", re.I)
 ATTRIBUTE = re.compile(r"""([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
 WANTED = ("og:image:secure_url", "og:image", "twitter:image", "twitter:image:src")
-IMAGES = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}
 
 
 def youtube_picture(url: str) -> str | None:
@@ -237,34 +236,8 @@ class Pictures(QObject):
 
     async def _frame(self, path: Path) -> QImage | None:
         """A frame of a finished video, or the cover inside a finished song."""
-        if path.suffix.lower() in IMAGES:
-            return QImage(str(path))
-        ffmpeg = find_tool("ffmpeg")
-        if not ffmpeg or joblist.category(path.name) not in ("Video", "Audio"):
-            return None
-        for start in ("12", "0"):  # past the opening black; short clips from the beginning
-            command = [
-                *(ffmpeg, "-nostdin", "-v", "error", "-ss", start, "-i", str(path)),
-                *("-map", "0:v:0", "-frames:v", "1", "-vf", f"scale='min({MAX_W},iw)':-2"),
-                *("-f", "image2pipe", "-c:v", "png", "-"),
-            ]
-            process = await asyncio.create_subprocess_exec(
-                *command,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
-                **own_session(),
-            )
-            try:
-                output, _ = await asyncio.wait_for(process.communicate(), FRAME_SECONDS)
-            except TimeoutError:
-                return None
-            finally:
-                if process.returncode is None:
-                    kill_group(process.pid)
-                    await process.wait()
-            if output:
-                return QImage.fromData(output)
-        return None
+        data = await media.frame(path, MAX_W)
+        return QImage.fromData(data) if data else None
 
     # --- tidying
 

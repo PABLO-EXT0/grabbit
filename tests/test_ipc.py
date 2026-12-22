@@ -9,6 +9,7 @@ import os
 import socket
 import stat
 from contextlib import suppress
+from pathlib import Path
 
 import pytest
 
@@ -486,3 +487,50 @@ async def test_links_wanted_peek_asks_for_nothing_and_counts_the_waiting(server,
     assert peek == {"ok": True, "waiting": 2, "jobs": []}
     assert service.manager.get(1).link_state == "need"
     assert (await send({"type": "links_wanted"}))["waiting"] == 2
+
+
+@pytest.mark.parametrize("quality", [None, 480])
+async def test_the_default_quality_applies_to_extension_streams_and_pages(
+    server, service, monkeypatch, quality
+):
+    for module in ("grabbit.app.ipc_server", "grabbit.core.api"):
+        monkeypatch.setattr(f"{module}.find_tool", lambda name: f"/usr/bin/{name}")
+    service.settings.quality = quality
+    stream = await send(add(url="http://127.0.0.1:1/v/a.m3u8", kind="hls"))
+    page = await send({"type": "add", "kind": "page", "url": "http://site.test/watch?v=1"})
+    file = await send(add())
+    get = service.manager.get
+    assert [get(r["id"]).max_height for r in (stream, page, file)] == [quality, quality, None]
+
+
+async def test_audio_only_quality_names_an_extension_stream_as_audio(server, service, monkeypatch):
+    for module in ("grabbit.app.ipc_server", "grabbit.core.api"):
+        monkeypatch.setattr(f"{module}.find_tool", lambda name: f"/usr/bin/{name}")
+    service.settings.quality = 0
+    reply = await send(add(url="http://127.0.0.1:1/v/a.m3u8", kind="hls", title="Song"))
+    job = service.manager.get(reply["id"])
+    assert (job.kind, job.max_height, Path(job.dest).name) == ("ytdlp", 0, "Song.m4a")
+
+
+async def test_prioritize_site_and_queue_status_reach_the_desktop_queue(server, service):
+    await send(add(page_url="http://www.site.test/watch"))
+    ask = {"type": "queue_status", "host": "www.site.test"}
+    assert await send(ask) == {"ok": True, "active": 0, "queued": 1, "prioritized": False}
+    service.set_site_order(["other.test"])
+    on = {"type": "prioritize_site", "host": "WWW.Site.test", "prioritized": True}
+    assert await send(on) == {"ok": True}
+    assert service.site_order == ["site.test", "other.test"]
+    assert (await send(ask))["prioritized"] is True
+    assert await send(on | {"prioritized": False}) == {"ok": True}
+    assert service.site_order == ["other.test"]
+    assert (await send(on | {"host": ""}))["ok"] is False
+
+
+async def test_an_abandoned_takeover_is_removed_unless_bytes_arrived(server, service):
+    first, second = [(await send(add()))["id"] for _ in range(2)]
+    assert await send({"type": "abandon", "id": first}) == {"ok": True, "downloaded": 0}
+    await until(lambda: [j.id for j in service.manager.list()] == [second])
+    service.manager._db.update(second, downloaded=10)
+    assert await send({"type": "abandon", "id": second}) == {"ok": True, "downloaded": 10}
+    assert service.manager.get(second).status == "queued"
+    assert await send({"type": "abandon", "id": 999}) == {"ok": True, "downloaded": 0}

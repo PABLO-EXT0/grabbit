@@ -1,0 +1,103 @@
+// The real content.js against a tiny fake page: what it costs when nothing happens, and what wakes it.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import vm from "node:vm";
+
+function page() {
+  const intervals = new Map();
+  const timeouts = [];
+  const sent = [];
+  let observer;
+  let walks = 0;
+  const videos = [];
+  const element = (tagName = "div") => ({
+    tagName,
+    nodeType: 1,
+    style: {},
+    dataset: {},
+    children: [],
+    isConnected: false,
+    offsetWidth: 150,
+    offsetHeight: 44,
+    attachShadow: () => element("shadow"),
+    setAttribute() {},
+    addEventListener() {},
+    append(...nodes) {
+      for (const node of nodes) node.isConnected = true;
+      this.children.push(...nodes);
+    },
+    replaceChildren() {},
+    remove() {},
+    querySelectorAll: () => [],
+    getBoundingClientRect: () => ({ top: 10, left: 0, right: 640, bottom: 370, width: 640, height: 360 }),
+  });
+  const document = {
+    documentElement: Object.assign(element("html"), { clientWidth: 1000 }),
+    scripts: [],
+    addEventListener() {},
+    createElement: element,
+    createElementNS: (ns, name) => element(name),
+    getElementById: () => null,
+    querySelector: () => null,
+    querySelectorAll: (selector) => (selector === "video" ? videos : selector === "*" ? (walks++, []) : []),
+  };
+  const context = {
+    document,
+    location: { href: "https://s.test/a", pathname: "/a", hostname: "s.test", origin: "https://s.test" },
+    innerHeight: 800,
+    getComputedStyle: () => ({ display: "block", visibility: "visible" }),
+    addEventListener() {},
+    removeEventListener() {},
+    setTimeout: (fn, ms) => timeouts.push({ fn, ms }),
+    clearTimeout() {},
+    setInterval: (fn, ms) => (intervals.set(ms, fn), ms),
+    clearInterval: (ms) => void intervals.delete(ms),
+    MutationObserver: class {
+      constructor(fn) {
+        observer = fn;
+      }
+      observe() {}
+    },
+    chrome: {
+      runtime: {
+        onMessage: { addListener() {} },
+        sendMessage: async (message) => (sent.push(message), { count: 0 }),
+      },
+      storage: { local: { get: async () => ({}) }, onChanged: { addListener() {} } },
+    },
+  };
+  context.window = context.top = context;
+  vm.runInNewContext(readFileSync(new URL("../content.js", import.meta.url), "utf8"), context);
+  return {
+    intervals,
+    sent,
+    videos,
+    element,
+    walks: () => walks,
+    buttons: () => document.documentElement.children.length,
+    mutate: (node) => observer([{ type: "childList", target: document.documentElement, addedNodes: [node], removedNodes: [] }]),
+    runSoon: () => timeouts.splice(0).forEach((t) => t.ms === 300 && t.fn()),
+  };
+}
+
+test("an idle page has no timer and asks the background only once", () => {
+  const p = page();
+  assert.equal(p.intervals.size, 0);
+  assert.deepEqual(p.sent.map((m) => m.type), ["count"]);
+});
+
+test("a video added later gets its button through the observer, without walking the whole page", () => {
+  const p = page();
+  const walks = p.walks();
+  const video = p.element("video");
+  p.videos.push(video);
+  p.mutate(video);
+  p.runSoon();
+  assert.equal(p.buttons(), 1);
+  assert.equal(p.walks(), walks, "only the new node is searched for shadow roots");
+  assert.equal(p.intervals.size, 1, "a slow tick while there is a video");
+  p.videos.length = 0;
+  p.intervals.get(1000)();
+  assert.equal(p.intervals.size, 0, "and none once it is gone");
+});
