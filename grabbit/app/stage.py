@@ -516,6 +516,7 @@ class NowPage(QWidget):
         self.side_layout.setSpacing(8)
         strip.addWidget(self.paste)
         strip.addWidget(self.scroll, 1)
+        strip.addStretch(0)  # takes the room while the strip is empty and hidden
         strip.addWidget(self.side)
         outer.addWidget(self.film_row)
 
