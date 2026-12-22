@@ -3,6 +3,7 @@ package com.grabbit.android.ui
 import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.model.JobStatus
 import com.grabbit.android.data.model.SegmentEntity
+import com.grabbit.android.ui.stage.Cell
 import com.grabbit.android.ui.stage.Run
 import com.grabbit.android.ui.stage.Tiles
 import org.junit.Assert.assertArrayEquals
