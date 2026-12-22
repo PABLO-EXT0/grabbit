@@ -91,8 +91,18 @@ class Mosaic(private val cols: Int, private val rows: Int, private val dim: Floa
         sharp = sized(sharp).also {
             val canvas = Canvas(it)
             if (fit) {
-                // The whole picture, centred on the backdrop: nothing cut off, bars where the shape differs.
-                it.eraseColor(BACKDROP)
+                // A blurred copy of the picture fills the space around it. A tiny copy, stretched back up with
+                // smoothing, reads as a blur on every Android version (Modifier.blur needs Android 12).
+                val tiny = Bitmap.createScaledBitmap(
+                    readable,
+                    (width / BLUR_SHRINK).coerceAtLeast(1),
+                    (height / BLUR_SHRINK).coerceAtLeast(1),
+                    true,
+                )
+                canvas.drawBitmap(tiny, null, whole, Paint(Paint.FILTER_BITMAP_FLAG))
+                tiny.recycle()
+                canvas.drawColor(BLUR_DIM)
+                // The whole picture, centred on the blurred backdrop: nothing cut off, the blur where the shape differs.
                 val c = Tiles.contain(readable.width, readable.height, width, height)
                 canvas.drawBitmap(readable, null, Rect(c.left, c.top, c.left + c.width, c.top + c.height), Paint(Paint.FILTER_BITMAP_FLAG))
             } else {
@@ -178,8 +188,11 @@ fun MosaicImage(
 
 private val greyFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
 
-/** The dark behind a picture that is shown whole, the same as the screens' own background. */
-private const val BACKDROP = 0xFF0B090E.toInt()
+/** How far the backdrop picture is shrunk before it is stretched back up: the bigger, the softer. */
+private const val BLUR_SHRINK = 24
+
+/** The dark laid over the blurred backdrop, so the sharp picture stands out. Same dark as the screens' background. */
+private const val BLUR_DIM = (0xB3 shl 24) or 0x0B090E
 
 /** [picture] filling this space, cropped rather than stretched. */
 @Composable
