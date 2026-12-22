@@ -12,23 +12,28 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
+    QVBoxLayout,
     QWidget,
 )
 
 from grabbit import __version__
 from grabbit.core import playlist
 from grabbit.core.api import MAX_SEGMENTS, link_kind
-from grabbit.core.settings import THEMES
 from grabbit.core.streams.ytdlp import BROWSERS
 
 from .joblist import extract_links
+from .pageui import Switch, no_wheel
 from .service import AppService
 
 log = logging.getLogger(__name__)
@@ -64,13 +69,40 @@ def chosen_height(box: QComboBox) -> int | None:
     return None if box.currentData() < 0 else box.currentData()
 
 
+def heading(text: str) -> QLabel:
+    made = QLabel(text)
+    made.setObjectName("section")
+    made.setWordWrap(True)
+    made.setContentsMargins(0, 0, 0, 6)
+    return made
+
+
+def _form_layout(dialog: QDialog) -> QFormLayout:
+    """A dialog's rows, roomy, under its name."""
+    layout = QFormLayout(dialog)
+    layout.setContentsMargins(26, 22, 26, 22)
+    layout.setHorizontalSpacing(16)
+    layout.setVerticalSpacing(12)
+    layout.setLabelAlignment(Qt.AlignmentFlag.AlignVCenter)
+    layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+    layout.addRow(heading(dialog.windowTitle()))
+    return layout
+
+
+def _accent(buttons: QDialogButtonBox) -> None:
+    for role in (QDialogButtonBox.StandardButton.Ok, QDialogButtonBox.StandardButton.Save):
+        if made := buttons.button(role):
+            made.setObjectName("accentBtn")
+
+
 class QualityDialog(QDialog):
     """Choose video quality without starting a nested Qt event loop."""
 
     def __init__(self, height: int | None, *, redownload: bool, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Download again" if redownload else "Change quality")
-        layout = QFormLayout(self)
+        self.setMinimumWidth(420)
+        layout = _form_layout(self)
         self.quality = quality_box(height)
         # Audio-only is not a video quality and is deliberately not offered here.
         audio = self.quality.findData(0)
@@ -82,6 +114,7 @@ class QualityDialog(QDialog):
         )
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
+        _accent(buttons)
         layout.addRow(buttons)
 
 
@@ -93,7 +126,8 @@ class DownloadSettingsDialog(QDialog):
     ):
         super().__init__(parent)
         self.setWindowTitle(f"Edit download settings ({count})")
-        layout = QFormLayout(self)
+        self.setMinimumWidth(440)
+        layout = _form_layout(self)
         self.segments = _spin(segments, MAX_SEGMENTS)
         layout.addRow("&Connections per file", self.segments)
         self.change_quality = QCheckBox("Change &video quality")
@@ -112,6 +146,7 @@ class DownloadSettingsDialog(QDialog):
         )
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
+        _accent(buttons)
         layout.addRow(buttons)
 
 
@@ -129,6 +164,7 @@ class _Folders:
 
     def folder_row(self, label: str, folder: str) -> QLineEdit:
         edit = QLineEdit(folder)
+        edit.setCursorPosition(0)  # the start of a long path says more than its end
         browse = QPushButton("Browse…")
         browse.setAutoDefault(False)
         self._folder = edit  # one folder row per form
@@ -154,12 +190,13 @@ class _Form(_Folders, QDialog):
     def __init__(self, title: str, parent=None):
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.setMinimumWidth(480)
-        self.form = QFormLayout(self)
+        self.setMinimumWidth(560)
+        self.form = _form_layout(self)
         Button = QDialogButtonBox.StandardButton
         self.buttons = QDialogButtonBox(Button.Ok | Button.Cancel)
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
+        _accent(self.buttons)
 
 
 class AddDialog(_Form):
@@ -167,9 +204,9 @@ class AddDialog(_Form):
         super().__init__("Add download", parent)
         self.service = service
         self.url = QPlainTextEdit()
-        self.url.setPlaceholderText("https://… (paste one link or many)")
+        self.url.setPlaceholderText("Paste one link or many")
         self.url.setTabChangesFocus(True)
-        self.url.setFixedHeight(64)
+        self.url.setFixedHeight(72)
         self.headers = QPlainTextEdit()
         self.headers.setPlaceholderText("Optional, one per line: Name: value")
         self.headers.setTabChangesFocus(True)
@@ -196,7 +233,9 @@ class AddDialog(_Form):
         quality_row = QHBoxLayout()
         quality_row.addWidget(self.quality, 1)
         quality_row.addWidget(self.preview)
-        self.form.addRow("&Quality", quality_row)
+        caption = QLabel("&Quality")
+        caption.setBuddy(self.quality)
+        self.form.addRow(caption, quality_row)
         self.form.addRow(self.info)
         self.form.addRow("File &name", self.filename)
         self.form.addRow("&Connections", self.segments)
@@ -275,7 +314,7 @@ class AddDialog(_Form):
             for height in heights:
                 if self.quality.findData(height) < 0:
                     self.quality.addItem(f"{height}p", height)
-        self.info.setText(" · ".join(parts))  # no thumbnail: the core does not return one
+        self.info.setText(", ".join(parts))  # no thumbnail: the core does not return one
 
     def _submit(self, check_duplicates: bool = False, skip: tuple[str, ...] = ()) -> None:
         headers = {}
@@ -355,29 +394,106 @@ class AddDialog(_Form):
         self._submit()
 
 
-class GeneralForm(_Folders, QWidget):
+class _Fields(QWidget):
+    """Settings rows: the name on the left half, the control on the right half."""
+
+    def __init__(self):
+        super().__init__()
+        self.grid = QGridLayout(self)
+        self.grid.setHorizontalSpacing(28)
+        self.grid.setVerticalSpacing(12)
+        self.grid.setColumnStretch(0, 1)
+        self.grid.setColumnStretch(1, 1)
+
+    def group(self, text: str) -> None:
+        made = heading(text)
+        made.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        made.setContentsMargins(0, 24 if self.grid.count() else 0, 0, 2)
+        self.grid.addWidget(made, self.grid.rowCount(), 0, 1, 2)
+
+    def addRow(self, label, field=None, hint: str = "") -> None:
+        row = self.grid.rowCount()
+        caption = label if isinstance(label, QLabel) else QLabel(label)
+        if field is not None and isinstance(field, QWidget) and caption.buddy() is None:
+            caption.setBuddy(field)
+        caption.setObjectName("meta")
+        caption.setWordWrap(True)
+        caption.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        caption.setMinimumHeight(40)
+        holder = QVBoxLayout()
+        holder.setSpacing(4)
+        line = QHBoxLayout()
+        line.setSpacing(8)
+        if isinstance(field, QWidget):
+            line.addWidget(field)
+        else:
+            line.addLayout(field)
+        if not isinstance(field, QLayout):
+            line.addStretch(1)
+        holder.addLayout(line)
+        if hint:
+            note = QLabel(hint)
+            note.setObjectName("meta")
+            note.setWordWrap(True)
+            holder.addWidget(note)
+        self.grid.addWidget(caption, row, 0, Qt.AlignmentFlag.AlignTop)
+        self.grid.addLayout(holder, row, 1)
+
+
+class GeneralForm(_Folders, _Fields):
     """The general settings; shown in the Settings page and in the Ctrl+, dialog."""
 
     def __init__(self, service: AppService, parent=None):
-        super().__init__(parent)
+        super().__init__()
         self.service = service
-        self.form = QFormLayout(self)
-        self.folder = self.folder_row("Default &folder", str(service.settings.folder))
-        self.segments = _spin(service.settings.segments, MAX_SEGMENTS)
-        self.max_jobs = _spin(service.manager.max_jobs, 99)
-        self.form.addRow("&Connections per file", self.segments)
-        self.form.addRow("&Downloads at once", self.max_jobs)
-        self.categorize = QCheckBox("&Sort into Video, Audio, Archives, Documents and Other")
+        self.form = self
+
+        self.group("Downloads")
+        self.folder = self.folder_row("Default folder", str(service.settings.folder))
+        self.categorize = Switch("Sort into folders by type")
         self.categorize.setChecked(service.settings.categorize)
-        self.form.addRow("Subfolders", self.categorize)
+        self.addRow(
+            "Sort into folders by type",
+            self.categorize,
+            "Video, Audio, Archives, Documents, Other",
+        )
+        self.max_jobs = _spin(service.manager.max_jobs, 99)
+        self.addRow("Downloads at once", self.max_jobs)
+        self.default_site_jobs = QSpinBox()
+        self.default_site_jobs.setRange(0, 10)
+        self.default_site_jobs.setSpecialValueText("No limit")
+        self.default_site_jobs.setAccessibleName("Default per-site limit")
+        self.default_site_jobs.setToolTip("No limit follows Downloads at once.")
+        self.default_site_jobs.setValue(int(getattr(service, "default_site_jobs", 0) or 0))
+        self.addRow("At once from one site", self.default_site_jobs)
+        self.segments = _spin(service.settings.segments, MAX_SEGMENTS)
+        self.addRow("Connections per file", self.segments)
+        for spin in (self.max_jobs, self.default_site_jobs, self.segments):
+            spin.setFixedWidth(130)
+        self.clipboard = Switch("Offer links I copy")
+        self.clipboard.setChecked(service.settings.clipboard_watch)
+        self.addRow("Offer links I copy", self.clipboard)
+        self.pause_metered = Switch("Wait on metered connections")
+        self.pause_metered.setChecked(service.settings.pause_metered)
+        self.addRow(
+            "Wait on metered connections",
+            self.pause_metered,
+            "Such as a phone hotspot, if the system marks it so.",
+        )
+
+        self.group("Quality")
         self.quality = quality_box(service.settings.quality)
-        self.form.addRow("Default &quality", self.quality)
-        self.theme = QComboBox()
-        for mode in THEMES:
-            self.theme.addItem(mode.capitalize(), mode)
-        self.theme.setCurrentIndex(max(0, self.theme.findData(service.manager.settings.theme)))
-        self.theme.setAccessibleName("Theme")
-        self.form.addRow("&Theme", self.theme)
+        self.quality.setMinimumWidth(180)
+        self.addRow("Usual quality", self.quality)
+
+        self.group("Compression")
+        self.compress_after = Switch("Compress right after download")
+        self.compress_after.setChecked(service.manager.settings.compress_after_download)
+        self.addRow(
+            "Compress right after download",
+            self.compress_after,
+            "Off: compress later on the Compress page, when you choose.",
+        )
         self.compress = QComboBox()
         for value, label in COMPRESS_LABELS.items():
             self.compress.addItem(label, value)
@@ -385,14 +501,14 @@ class GeneralForm(_Folders, QWidget):
             max(0, self.compress.findData(service.manager.settings.compress))
         )
         self.compress.setAccessibleName("Auto-compress preset")
-        self.compress.setToolTip(
-            "Used for auto-compress after download only. Re-encodes to H.265; the original"
-            " is kept if the result isn't smaller. Runs at low priority. Needs ffmpeg."
+        self.compress.setMinimumWidth(240)
+        self.addRow(
+            "How much, after downloading",
+            self.compress,
+            "H.265. The original is kept if the result is not smaller. Needs ffmpeg.",
         )
-        self.form.addRow("Auto-compress &preset", self.compress)
-        self.form.addRow("", QLabel("Used for auto-compress after download"))
         self.compress_tab = QComboBox()
-        self.compress_tab.addItem("Same as auto-compress preset", "")
+        self.compress_tab.addItem("Same as after downloading", "")
         for value, label in COMPRESS_LABELS.items():
             if value != "off":
                 self.compress_tab.addItem(label, value)
@@ -400,22 +516,10 @@ class GeneralForm(_Folders, QWidget):
             max(0, self.compress_tab.findData(service.manager.settings.compress_tab))
         )
         self.compress_tab.setAccessibleName("Compress tab preset")
-        self.compress_tab.setToolTip("The preset the Compress tab starts with.")
-        self.form.addRow("Compress &tab preset", self.compress_tab)
-        self.form.addRow("", QLabel("Used for the Compress tab"))
-        self.compress_after = QCheckBox("Compress right after &download")
-        self.compress_after.setToolTip(
-            "Off by default: compress later from the Compress tab instead, when you choose."
-        )
-        self.compress_after.setChecked(service.manager.settings.compress_after_download)
-        self.form.addRow("Compression", self.compress_after)
-        self.clipboard = QCheckBox("&Offer links I copy (clipboard watch)")
-        self.clipboard.setChecked(service.settings.clipboard_watch)
-        self.form.addRow("Clipboard", self.clipboard)
-        self.pause_metered = QCheckBox("Wait while the connection is &metered")
-        self.pause_metered.setToolTip("For example a phone's hotspot, if the system marks it so.")
-        self.pause_metered.setChecked(service.settings.pause_metered)
-        self.form.addRow("Network", self.pause_metered)
+        self.compress_tab.setMinimumWidth(240)
+        self.addRow("How much, on the Compress page", self.compress_tab)
+
+        self.group("Sign-in")
         self.sign_in = QComboBox()
         self.sign_in.addItem("Off", "")
         for name in BROWSERS:
@@ -423,13 +527,14 @@ class GeneralForm(_Folders, QWidget):
         self.sign_in.setCurrentIndex(
             max(0, self.sign_in.findData(service.manager.cookies_from_browser))
         )
+        self.sign_in.setMinimumWidth(180)
         self.sign_in.setToolTip(
             "For sites that ask you to sign in or prove you are not a robot, such as YouTube."
             " yt-dlp reads that browser's cookies on this computer and sends them only to the"
             " site they belong to. In Firefox, use a normal tab to sign in, not a container or"
             " private one. YouTube can restrict accounts used for downloading."
         )
-        self.form.addRow("Use &browser's sign-in", self.sign_in)
+        self.addRow("Use a browser's sign-in", self.sign_in, "For sites that ask you to sign in.")
         self.cookies_file = QLineEdit(service.manager.cookies_file)
         self.cookies_file.setPlaceholderText("Off")
         self.cookies_file.setToolTip(
@@ -441,14 +546,18 @@ class GeneralForm(_Folders, QWidget):
         pick.setAutoDefault(False)
         pick.clicked.connect(self._browse_cookies)  # no lambda: see MainWindow
         cookie_row = QHBoxLayout()
-        cookie_row.addWidget(self.cookies_file)
+        cookie_row.addWidget(self.cookies_file, 1)
         cookie_row.addWidget(pick)
-        self.form.addRow("Sign-in &cookies.txt", cookie_row)
-        self.auto_update = QCheckBox("Check for &updates at startup and once a day")
+        self.addRow("Sign-in cookies.txt", cookie_row)
+
+        self.group("Updates")
+        self.auto_update = Switch("Check for updates every day")
         self.auto_update.setChecked(service.settings.auto_update)
-        self.form.addRow("Updates", self.auto_update)
+        self.addRow("Check for updates every day", self.auto_update)
         self.version = QLabel(f"Grabbit {__version__}")
-        self.form.addRow("Version", self.version)
+        self.version.setMinimumHeight(40)
+        self.addRow("Version", self.version)
+        no_wheel(self)
 
     def _browse_cookies(self) -> None:
         chooser = QFileDialog(self, "Choose a cookies.txt", self.cookies_file.text())
@@ -470,6 +579,8 @@ class GeneralForm(_Folders, QWidget):
         settings.store.sync()
         manager = self.service.manager
         manager.max_jobs = self.max_jobs.value()
+        if setter := getattr(self.service, "set_default_site_jobs", None):
+            setter(self.default_site_jobs.value())
         manager.cookies_from_browser = self.sign_in.currentData()
         try:
             manager.cookies_file = self.cookies_file.text()
@@ -477,14 +588,13 @@ class GeneralForm(_Folders, QWidget):
             self.cookies_file.setText(manager.cookies_file)
         core = manager.settings
         wanted = (
-            self.theme.currentData(),
             self.compress.currentData(),
             self.compress_tab.currentData(),
             self.compress_after.isChecked(),
         )
-        current = (core.theme, core.compress, core.compress_tab, core.compress_after_download)
+        current = (core.compress, core.compress_tab, core.compress_after_download)
         if current != wanted:
-            core.theme, core.compress, core.compress_tab, core.compress_after_download = wanted
+            core.compress, core.compress_tab, core.compress_after_download = wanted
             manager.save_settings(core)
 
 
@@ -493,13 +603,21 @@ class SettingsDialog(_Form):
         super().__init__("Settings", parent)
         self.service = service
         self.general = GeneralForm(service)
-        self.form.addRow(self.general)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(self.general)
+        scroll.setMinimumHeight(360)
+        self.form.addRow(scroll)
         for name in (
-            "folder segments max_jobs categorize quality theme compress clipboard pause_metered"
+            "folder segments max_jobs categorize quality compress clipboard pause_metered"
             " sign_in auto_update version"
         ).split():
             setattr(self, name, getattr(self.general, name))
         self.form.addRow(self.buttons)
+        height = parent.height() - 40 if parent else 700
+        self.resize(760, max(480, min(760, height)))
 
     def accept(self) -> None:
         self.general.apply()

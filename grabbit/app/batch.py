@@ -19,7 +19,7 @@ class BatchDialog(_Form):
         self.text = QPlainTextEdit()
         self.text.setPlaceholderText("Paste links, or any text that contains them")
         self.text.setTabChangesFocus(True)
-        self.text.setMinimumHeight(160)
+        self.text.setMinimumHeight(220)
         self.paste = QPushButton("Paste from clipboard")
         self.paste.setAutoDefault(False)
         self.paste.clicked.connect(self._paste)

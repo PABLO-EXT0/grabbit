@@ -446,6 +446,54 @@ QFrame#tray QLabel, QFrame#tray QCheckBox {{
 QDialog#palette {{
     background: {p.surface};
 }}
+QDialog QLabel, QMessageBox QLabel {{
+    font-size: 15px;
+}}
+QDialog QLabel#section {{
+    font-size: 23px;
+}}
+QMessageBox QLabel {{
+    font-size: 16px;
+}}
+QMessageBox QPushButton, QDialogButtonBox QPushButton {{
+    min-width: 92px;
+}}
+QDialog#palette QListWidget::item:selected {{
+    background: {p.paper};
+    color: {p.on_paper};
+}}
+QPushButton#accentBtn:disabled {{
+    background: {p.accent_soft};
+    color: #B9879C;
+}}
+QPushButton#chip[tight="true"] {{
+    padding: 0 6px;
+    min-width: 28px;
+}}
+QFrame#tray QPushButton {{
+    background: #ECE8F0;
+    color: {p.on_paper};
+}}
+QFrame#tray QPushButton:hover {{
+    background: #DCD6E2;
+}}
+QFrame#tray QPushButton#accentBtn, QFrame#tray QPushButton:default {{
+    background: {p.accent};
+    color: {p.on_accent};
+}}
+QFrame#tray QPushButton:disabled {{
+    background: #ECE8F0;
+    color: #8A8393;
+}}
+QFrame#tray QComboBox {{
+    background: {p.paper};
+    color: {p.on_paper};
+    border: 1px solid #8A8393;
+}}
+QFrame#tray QLabel#total {{
+    font-size: 19px;
+    font-weight: 700;
+}}
 
 QMenu {{
     background: {p.paper};
