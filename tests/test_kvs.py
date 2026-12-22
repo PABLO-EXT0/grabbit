@@ -227,7 +227,7 @@ async def test_a_media_hosts_cookie_is_not_sent_to_the_page(site, tmp_path):
     page = video_page(site, 8).replace("127.0.0.1", "localhost")
     site.mp4s = {p: urlsplit(v).path for p, v in site.mp4s.items()}
     async with Manager(tmp_path / "jobs.db", backoff=0.01, interval=0.05) as manager:
-        job_id = manager.add(
+        manager.add(
             site.base + "/stream.m3u8",
             {"Cookie": "cdn=secret", "Authorization": "Bearer secret"},
             str(tmp_path / "out") + "/",
