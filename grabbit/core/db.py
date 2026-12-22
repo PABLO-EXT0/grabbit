@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -12,6 +13,8 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from .categories import category
+
+log = logging.getLogger(__name__)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -59,7 +62,20 @@ ADDED_COLUMNS = {
     # was asked for it, 'have' the browser's link is attached (it may expire: back to 'need')
     "link_state": "TEXT NOT NULL DEFAULT ''",
     "link_tries": "INTEGER NOT NULL DEFAULT 0",  # how many links of this job stopped working
+    "priority": "INTEGER NOT NULL DEFAULT 0",  # "go first": the highest starts first
+    # waiting to be compressed, also after a restart: 1 asked in the Compress tab, 2 automatic
+    "compress_queued": "INTEGER NOT NULL DEFAULT 0",
+    "site": "TEXT",  # the host of page_url, else of url (see site_of), so the queue can index it
+    "page_key": "TEXT",  # page_key(page_url), so a list of thousands is searched by index
 }
+INDEXES = """
+CREATE INDEX IF NOT EXISTS jobs_queue ON jobs (status, priority, site, kind, link_state);
+CREATE INDEX IF NOT EXISTS jobs_links ON jobs (status, link_state);
+CREATE INDEX IF NOT EXISTS jobs_page ON jobs (page_key);
+CREATE INDEX IF NOT EXISTS jobs_site ON jobs (site) WHERE site IS NULL;
+CREATE INDEX IF NOT EXISTS jobs_url ON jobs (url);
+CREATE INDEX IF NOT EXISTS jobs_path ON jobs (path);
+"""
 
 
 @dataclass
@@ -88,6 +104,10 @@ class Job:
     link_state: str = ""
     link_tries: int = 0
     compress_preset: str | None = None
+    priority: int = 0
+    compress_queued: int = 0
+    site: str | None = None
+    page_key: str | None = None
 
 
 @dataclass
@@ -127,6 +147,25 @@ class Database:
                     self._db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
             if fresh:  # finished_videos is new: remember what earlier jobs already downloaded
                 self._backfill_finished()
+        self._db.executescript(INDEXES)
+        self._fill_keys("site IS NULL")
+        self._listed: dict[int, tuple[tuple, Job]] = {}  # id -> (row, Job) of the last list()
+        self._all: tuple[tuple[int, int], list[Job]] | None = None
+
+    def _fill_keys(self, where: str, args: tuple = ()) -> None:
+        """Keep the indexed `site` and `page_key` in step with the addresses."""
+        rows = self._db.execute(
+            f"SELECT id, url, page_url FROM jobs WHERE {where}", args
+        ).fetchall()
+        if not rows:
+            return
+        values = [(host_name(p or u), page_key(p), i) for i, u, p in rows]
+        query = "UPDATE jobs SET site = ?, page_key = ? WHERE id = ?"
+        if self._db.in_transaction:
+            self._db.executemany(query, values)
+        else:
+            with self.transaction():
+                self._db.executemany(query, values)
 
     @contextmanager
     def transaction(self):
@@ -156,8 +195,8 @@ class Database:
     ) -> int:
         return self._db.execute(
             "INSERT INTO jobs (url, headers, dest, segments, kind, max_height, page_url,"
-            " categorize, title, speed_profile, dedupe, link_state)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " categorize, title, speed_profile, dedupe, link_state, site, page_key)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 url,
                 json.dumps(headers),
@@ -171,6 +210,8 @@ class Database:
                 speed_profile,
                 int(dedupe),
                 "need" if needs_link else "",
+                host_name(page_url or url),
+                page_key(page_url),
             ),
         ).lastrowid
 
@@ -181,10 +222,107 @@ class Database:
         return _job(row)
 
     def list(self, status: str | None = None) -> list[Job]:
+        """The jobs, oldest first. Treat them as read-only: an unchanged row gives the same
+        object as last time, which keeps a list of thousands quick."""
+        if status is not None:
+            rows = self._db.execute("SELECT * FROM jobs WHERE status = ? ORDER BY id", (status,))
+            return [_job(row) for row in rows]
+        # Nothing written here (total_changes) or elsewhere (data_version) since last time?
+        version = (self._db.execute("PRAGMA data_version").fetchone()[0], self._db.total_changes)
+        if self._all and self._all[0] == version:
+            return list(self._all[1])
+        cursor = self._db.cursor()
+        cursor.row_factory = None
+        cursor.execute("SELECT * FROM jobs ORDER BY id")
+        names = [column[0] for column in cursor.description]
+        listed = {}
+        for row in cursor:
+            known = self._listed.get(row[0])
+            if not known or known[0] != row:
+                known = (row, _job(dict(zip(names, row, strict=True))))
+            listed[row[0]] = known
+        self._listed = listed
+        self._all = (version, [job for _, job in listed.values()])
+        return list(self._all[1])
+
+    def waiting_groups(self) -> list[tuple[int, str, str, int]]:
+        """The oldest startable queued job of every (site, kind, priority), as
+        (id, site, kind, priority): all a scheduler needs, however long the queue is."""
         rows = self._db.execute(
-            "SELECT * FROM jobs WHERE ?1 IS NULL OR status = ?1 ORDER BY id", (status,)
+            "SELECT min(id), site, kind, priority FROM jobs WHERE status = 'queued'"
+            " AND link_state NOT IN ('need', 'asked') GROUP BY priority, site, kind"
+        )
+        return [tuple(row) for row in rows]
+
+    def next_waiting(self, after: int, site: str, kind: str, priority: int) -> int | None:
+        row = self._db.execute(
+            "SELECT min(id) FROM jobs WHERE status = 'queued' AND priority = ? AND site = ?"
+            " AND kind = ? AND link_state NOT IN ('need', 'asked') AND id > ?",
+            (priority, site, kind, after),
+        ).fetchone()
+        return row[0]
+
+    def linking(self, *states: str) -> list[Job]:
+        """Queued jobs in these link states, in the order they are to be served."""
+        marks = ",".join("?" * len(states))
+        rows = self._db.execute(
+            f"SELECT * FROM jobs WHERE status = 'queued' AND link_state IN ({marks})"
+            " ORDER BY priority DESC, id",
+            states,
         )
         return [_job(row) for row in rows]
+
+    def needing_links(self) -> list[tuple[int, str]]:
+        """(id, site) of the queued jobs waiting to be asked for a link, in serving order."""
+        rows = self._db.execute(
+            "SELECT id, coalesce(site, '') FROM jobs WHERE status = 'queued'"
+            " AND link_state = 'need' ORDER BY priority DESC, id"
+        )
+        return [tuple(row) for row in rows]
+
+    def stale_links(self) -> list[int]:
+        """Queued jobs waiting for a new link because the one they had stopped working. A listed
+        video that never had one is not among them: it waits as long as it takes."""
+        rows = self._db.execute(
+            "SELECT id FROM jobs WHERE status = 'queued' AND link_state IN ('need', 'asked')"
+            " AND (link_tries > 0 OR url != coalesce(page_url, url))"
+        )
+        return [row[0] for row in rows]
+
+    def count(self, status: str, link_states: tuple[str, ...] = ()) -> int:
+        query, args = "SELECT count(*) FROM jobs WHERE status = ?", [status]
+        if link_states:
+            query += f" AND link_state IN ({','.join('?' * len(link_states))})"
+            args += link_states
+        return self._db.execute(query, args).fetchone()[0]
+
+    def exists(self, *statuses: str) -> bool:
+        marks = ",".join("?" * len(statuses))
+        query = f"SELECT 1 FROM jobs WHERE status IN ({marks}) LIMIT 1"
+        return self._db.execute(query, statuses).fetchone() is not None
+
+    def by_url(self, url: str) -> list[Job]:
+        rows = self._db.execute("SELECT * FROM jobs WHERE url = ? ORDER BY id", (url,))
+        return [_job(row) for row in rows]
+
+    def has_page(self, page_url: str | None) -> bool:
+        """Whether an unfinished job is for the video on this page."""
+        key = page_key(page_url)
+        return bool(key) and (
+            self._db.execute(
+                "SELECT 1 FROM jobs WHERE page_key = ? AND status IN ('queued', 'running',"
+                " 'paused') LIMIT 1",
+                (key,),
+            ).fetchone()
+            is not None
+        )
+
+    def shares_path(self, job_id: int, path: Path) -> bool:
+        query = "SELECT 1 FROM jobs WHERE path = ? AND id != ? LIMIT 1"
+        return self._db.execute(query, (str(path), job_id)).fetchone() is not None
+
+    def top_priority(self) -> int:
+        return self._db.execute("SELECT coalesce(max(priority), 0) FROM jobs").fetchone()[0]
 
     def search(
         self,
@@ -248,6 +386,8 @@ class Database:
             query += " AND status = ?"
             values.append(only_if)
         self._db.execute(query, values)
+        if "url" in fields or "page_url" in fields:
+            self._fill_keys("id = ?", (job_id,))
 
     def delete(self, job_id: int) -> None:
         """Forget a job, its segments and its headers."""
@@ -327,9 +467,20 @@ def page_key(url: str | None) -> str:
     return f"{(parts.hostname or '').lower()}{path}{query}"
 
 
-def _job(row: sqlite3.Row) -> Job:
+def host_name(url: str | None) -> str:
+    try:
+        return (urlsplit(url or "").hostname or "").lower()
+    except ValueError:  # e.g. a broken IPv6 address
+        return ""
+
+
+def _job(row: sqlite3.Row | dict) -> Job:
     fields = dict(row)
-    fields["headers"] = json.loads(fields["headers"])
+    try:
+        fields["headers"] = dict(json.loads(fields["headers"]))
+    except (ValueError, TypeError):  # one damaged row must not take the whole list with it
+        log.warning("job %s: its stored headers are unreadable", fields.get("id"))
+        fields["headers"] = {}
     fields["path"] = Path(fields["path"]) if fields["path"] else None
     return Job(**fields)
 

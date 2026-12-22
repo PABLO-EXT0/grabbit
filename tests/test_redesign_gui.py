@@ -29,7 +29,7 @@ def test_theme_is_dark_and_styles():
 
 def test_theme_setting_is_applied(qapp, service):
     manager = service.manager
-    manager.save_settings(replace(manager.settings, theme="light"))
+    manager._db.set_setting("settings", '{"theme": "light"}')  # from an older version
     w = MainWindow(service)
     assert theme.current() is theme.DARK
     manager.save_settings(replace(manager.settings, theme="dark"))

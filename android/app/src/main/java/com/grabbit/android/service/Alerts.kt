@@ -21,6 +21,13 @@ object Alerts {
     fun failed(context: Context, jobId: Long, title: String, reason: String) =
         show(context, jobId, "Download failed", "$title: $reason", android.R.drawable.stat_notify_error, null)
 
+    /** Android ended the background time it allows for downloads. */
+    fun stopped(context: Context) = show(
+        context, 0, "Downloads paused",
+        "Android's limit for background downloading was reached. Open Grabbit and resume them.",
+        android.R.drawable.stat_notify_error, null
+    )
+
     private fun show(context: Context, jobId: Long, heading: String, text: String, icon: Int, tap: Intent?) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         manager.createNotificationChannel(

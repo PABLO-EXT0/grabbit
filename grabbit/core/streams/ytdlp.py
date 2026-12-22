@@ -20,11 +20,13 @@ import httpx
 from ..db import Database, Job
 from ..osutil import find_tool, kill_group, own_session, replace
 from ..probe import FetchError, probe, safe_name, scoped
+from ..ratelimit import TokenBucket
 from ..segmenter import download, part_path, parts_dir, reserve, retrying, unique_path
 from . import kvs
 from .base import DRM_MESSAGE, StreamError, best, output_name, title_name
 from .facebook import LOGIN_REQUIRED, is_login_error, resolve
 from .firefox import cookie_options
+from .lifeline import tie
 from .mux import tools
 
 PROGRESS = (
@@ -77,7 +79,7 @@ async def download_link(db: Database, job: Job, client, **options) -> None:
         )
         page = (info.content_type or "").partition(";")[0].strip().lower() == "text/html"
     except FetchError as error:
-        if error.status is None or not find_tool("yt-dlp"):
+        if error.status in (None, 429) or not find_tool("yt-dlp"):
             raise
         page = True  # sites often refuse a plain client; yt-dlp knows how to ask
     if page and find_tool("yt-dlp"):
@@ -97,9 +99,11 @@ async def _kvs_direct(db: Database, job: Job, client, seen: dict | None = None, 
     page = job.page_url or job.url
     if job.max_height == 0 or not kvs.worth_trying(page):
         return False
+    # The job's cookies were captured for job.url, which need not be the page's host.
+    for_page = scoped(job.headers, httpx.URL(job.url), httpx.URL(page))
     for attempt in range(2):  # the signed links can expire: ask once more
         try:
-            video = await kvs.resolve(page, client, job.headers)
+            video = await kvs.resolve(page, client, for_page)
         except kvs.Challenge:
             if seen is not None:
                 seen["challenge"] = True
@@ -114,8 +118,7 @@ async def _kvs_direct(db: Database, job: Job, client, seen: dict | None = None, 
             lambda v: v[0],
             lambda v: v[0],
         )
-        origin = httpx.URL(page)
-        headers = scoped(job.headers, origin, httpx.URL(url))
+        headers = scoped(for_page, httpx.URL(page), httpx.URL(url))
         headers = {k: v for k, v in headers.items() if k.lower() != "referer"}
         headers["Referer"] = video.url
         # a copy: the stored job stays the page, so that a retry asks for fresh links
@@ -133,22 +136,33 @@ async def _kvs_direct(db: Database, job: Job, client, seen: dict | None = None, 
 
 
 async def download_ytdlp(
-    db: Database, job: Job, client, *, retries: int, backoff: float, interval: float, report
+    db: Database,
+    job: Job,
+    client,
+    *,
+    retries: int,
+    backoff: float,
+    interval: float,
+    report,
+    limiters: tuple[TokenBucket, ...] = (),
 ) -> None:
     seen: dict = {}
-    if await _kvs_direct(
-        db, job, client, seen, retries=retries, backoff=backoff, interval=interval, report=report
-    ):
+    options = dict(retries=retries, backoff=backoff, interval=interval, report=report)
+    if await _kvs_direct(db, job, client, seen, limiters=limiters, **options):
         return
     try:
-        await _download_with_ytdlp(db, job, seen, interval=interval, retries=retries, report=report)
+        await _download_with_ytdlp(
+            db, job, seen, interval=interval, retries=retries, report=report, limiters=limiters
+        )
     except StreamError as error:
         if seen.get("challenge") and str(error) != DRM_MESSAGE:
             raise StreamError(kvs.CHALLENGE) from error
         raise
 
 
-async def _download_with_ytdlp(db: Database, job: Job, seen: dict, *, retries, interval, report):
+async def _download_with_ytdlp(
+    db: Database, job: Job, seen: dict, *, retries, interval, report, limiters=()
+):
     program = find_tool("yt-dlp")
     if not program:
         raise StreamError("yt-dlp is not installed.")
@@ -169,6 +183,9 @@ async def _download_with_ytdlp(db: Database, job: Job, seen: dict, *, retries, i
         # Back off: many queued videos from one site soon meet its request limit.
         *("--retry-sleep", "http:exp=1:30", "--retry-sleep", "extractor:exp=1:30"),
     ]
+    # yt-dlp can't share our buckets: the tightest cap at its start is the best it can be told.
+    if rates := [bucket.rate for bucket in limiters if bucket.rate]:
+        options += ["--limit-rate", str(min(rates))]
     if audio:
         options += ["-f", "bestaudio/best", "-x", "--audio-format", "m4a"]
     else:
@@ -235,7 +252,6 @@ def _titled(db: Database, job: Job, path: Path, note: Path) -> Path:
 
 async def _run(command, work: Path, db, job_id: int, interval: float, report):
     """One yt-dlp run: its exit code and the last lines it wrote to stderr."""
-    # shortcut: if Grabbit itself is killed, yt-dlp runs on; tie their lifetimes if that bites
     process = await asyncio.create_subprocess_exec(
         *command,
         cwd=work,
@@ -245,6 +261,7 @@ async def _run(command, work: Path, db, job_id: int, interval: float, report):
         **own_session(),  # so that stopping also stops the ffmpeg it starts
     )
     errors = deque(maxlen=20)
+    untie = tie(process.pid)  # if Grabbit is killed or crashes, yt-dlp goes with it
     try:
         async with asyncio.TaskGroup() as readers:  # both pipes, so neither fills up
             readers.create_task(_progress(db, job_id, process.stdout, interval, report))
@@ -254,6 +271,7 @@ async def _run(command, work: Path, db, job_id: int, interval: float, report):
         if process.returncode is None:
             kill_group(process.pid)
             await process.wait()
+        untie()
     return process.returncode, errors
 
 

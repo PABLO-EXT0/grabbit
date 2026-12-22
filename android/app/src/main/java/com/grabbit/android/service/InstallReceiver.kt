@@ -20,7 +20,10 @@ class InstallReceiver : BroadcastReceiver() {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 @Suppress("DEPRECATION")
                 val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
-                context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                // Android may refuse to open it from the background; that must not take the app down.
+                guarded({ context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }) {
+                    Toast.makeText(context, "Update not installed: could not open Android's installer. Try again.", Toast.LENGTH_LONG).show()
+                }
             }
             PackageInstaller.STATUS_SUCCESS, PackageInstaller.STATUS_FAILURE_ABORTED -> Unit
             else -> Toast.makeText(
@@ -32,6 +35,14 @@ class InstallReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        internal fun guarded(open: () -> Unit, onRefused: () -> Unit) {
+            try {
+                open()
+            } catch (e: Exception) {
+                onRefused()
+            }
+        }
+
         fun install(context: Context, apk: File, version: String) {
             val info = context.packageManager.getPackageArchiveInfo(apk.path, 0)
             if (info?.packageName != context.packageName || info.versionName != version) {

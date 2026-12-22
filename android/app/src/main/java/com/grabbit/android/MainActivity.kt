@@ -27,6 +27,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.awaitCancellation
 import android.content.ClipboardManager
+import kotlinx.coroutines.launch
+import com.grabbit.android.ui.clipboardText
+import com.grabbit.android.ui.ClipboardCheck
+import androidx.lifecycle.lifecycleScope
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -72,6 +76,8 @@ import com.grabbit.android.ui.theme.GrabbitColors
 import com.grabbit.android.ui.theme.GrabbitTheme
 
 class MainActivity : ComponentActivity() {
+
+    private val clipboardCheck = ClipboardCheck()
     private val viewModel: MainViewModel by viewModels()
     private val updates: UpdateViewModel by viewModels()
 
@@ -538,7 +544,12 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         com.grabbit.android.engine.InBrowserDownloader.keepAwake()
-        checkClipboardForUrl()
+        if (clipboardCheck.resumed(hasWindowFocus())) checkClipboardForUrl()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (clipboardCheck.focusChanged(hasFocus)) checkClipboardForUrl()
     }
 
     private fun handleShareIntent(intent: Intent?) {
@@ -550,13 +561,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun checkClipboardForUrl() {
-        if (!viewModel.settings.value.clipboardAutoDetect) return
-        val clipboard = getSystemService(ClipboardManager::class.java) ?: return
-        val clip = clipboard.primaryClip ?: return
-        if (clip.itemCount == 0) return
-        val text = clip.getItemAt(0).text?.toString() ?: return
-        val url = webLinks(text).firstOrNull() ?: return
-        viewModel.onClipboardUrlDetected(url)
+        lifecycleScope.launch {
+            val text = clipboardText((application as GrabbitApp).settingsRepository.settings) {
+                val clip = getSystemService(ClipboardManager::class.java)?.primaryClip
+                clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+            } ?: return@launch
+            val url = webLinks(text).firstOrNull() ?: return@launch
+            viewModel.onClipboardUrlDetected(url)
+        }
     }
 
     /** Only links written out in full: other apps' text is full of things that merely look like domains. */
