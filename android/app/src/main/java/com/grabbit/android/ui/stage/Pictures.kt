@@ -108,21 +108,36 @@ class Pictures private constructor(private val context: Context) {
         }.getOrNull()
     }
 
-    /** Asks the site for its preview, once per job and app start. */
-    fun want(job: DownloadJob, heldForWifi: Boolean, wifiOnly: Boolean) {
+    /** Downloads whose preview may be asked for right now. */
+    @Volatile private var wanted: Set<String> = emptySet()
+
+    /**
+     * Asks each running job's site for its preview, once per job and app start. An empty list, as when
+     * the Now page is hidden, stops whatever has not been asked yet.
+     */
+    fun watch(jobs: List<DownloadJob>, heldForWifi: Boolean, wifiOnly: Boolean) {
+        val askable = if (heldForWifi) emptyList() else jobs.filter { PictureAddress.askable(it) != null }
+        wanted = askable.mapTo(HashSet()) { key(it) }
+        askable.forEach { want(it, wifiOnly) }
+    }
+
+    private fun onHold(wifiOnly: Boolean) =
+        wifiOnly && context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered == true
+
+    private fun want(job: DownloadJob, wifiOnly: Boolean) {
         val page = PictureAddress.askable(job) ?: return
-        val metered = context.getSystemService(ConnectivityManager::class.java)?.isActiveNetworkMetered == true
-        if (heldForWifi || (wifiOnly && metered)) return
         val key = key(job)
-        if (!tried.add(key)) return
+        if (key in tried || onHold(wifiOnly) || !tried.add(key)) return
         scope.launch {
             try {
                 gate.withLock {
-                    if (!File(folder, "$key.jpg").exists()) ask(job, page)?.let { write(key, it) }
+                    // It waited its turn: the job, the page shown or the network may have changed.
+                    if (key !in wanted || onHold(wifiOnly)) tried.remove(key)
+                    else if (!File(folder, "$key.jpg").exists()) ask(job, page)?.let { write(key, it) }
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
+            } catch (e: Throwable) { // out of memory on a huge picture included
                 android.util.Log.d("Pictures", "no picture for job ${job.id}: ${e.javaClass.simpleName}")
             }
         }

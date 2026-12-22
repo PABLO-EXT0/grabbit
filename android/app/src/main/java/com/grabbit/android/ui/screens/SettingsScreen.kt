@@ -26,6 +26,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -41,13 +47,13 @@ import com.grabbit.android.data.prefs.GrabbitSettings
 import com.grabbit.android.data.prefs.ThemeMode
 import com.grabbit.android.ui.UpdateState
 import com.grabbit.android.ui.theme.GrabbitColors
-import com.grabbit.android.ui.widgets.BigButton
-import com.grabbit.android.ui.widgets.BigHeader
-import com.grabbit.android.ui.widgets.BigPage
-import com.grabbit.android.ui.widgets.FieldRow
-import com.grabbit.android.ui.widgets.Segmented
-import com.grabbit.android.ui.widgets.SquareSwitch
-import com.grabbit.android.ui.widgets.Stepper
+import com.grabbit.android.ui.common.FlatButton
+import com.grabbit.android.ui.common.PageTitle
+import com.grabbit.android.ui.common.BigPage
+import com.grabbit.android.ui.common.FieldRow
+import com.grabbit.android.ui.common.Segmented
+import com.grabbit.android.ui.common.SquareSwitch
+import com.grabbit.android.ui.common.Stepper
 
 private val SPEED_PRESETS = listOf(
     "full" to "Full",
@@ -89,6 +95,9 @@ fun SettingsScreen(
         if (uri != null) onImportCookies(uri)
     }
 
+    var query by rememberSaveable { mutableStateOf("") }
+    fun shows(words: String) = settingMatches(query, words)
+
     BigPage {
         Column(
             modifier = Modifier
@@ -98,87 +107,166 @@ fun SettingsScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Column(Modifier.widthIn(max = 900.dp).fillMaxWidth()) {
-                BigHeader("Settings", "Changes are saved as you make them")
+                PageTitle("Settings", "Changes are saved as you make them", Modifier.padding(top = 20.dp, bottom = 16.dp))
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search settings") },
+                    singleLine = true,
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, contentDescription = "Clear search") }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
 
-                GroupHeading("Downloads")
-                FieldRow("Speed") {
-                    Segmented(SPEED_PRESETS, speedPreset.lowercase(), onSpeedPresetChange)
-                }
-                FieldRow("Connections per file", inline = true) {
-                    Stepper(settings.segments, 1..16, onSegmentsChange, "connections")
-                }
-                FieldRow("Downloads at once", inline = true) {
-                    Stepper(settings.maxConcurrent, 1..5, onMaxConcurrentChange, "downloads at once")
-                }
-                FieldRow("At once from one site", "A limit set for a single site wins") {
-                    Segmented(SITE_LIMITS, defaultSiteConcurrent, onDefaultSiteConcurrentChange)
-                }
-                FieldRow("Quality") {
-                    Segmented(
-                        Quality.options,
-                        settings.maxHeight ?: Quality.BEST,
-                        { onMaxHeightChange(it.takeIf { chosen -> chosen != Quality.BEST }) },
-                        columns = 4
-                    )
-                }
-                FieldRow("Playlists list up to", "Videos") {
-                    Segmented(PLAYLIST_LIMITS.map { it to "$it" }, settings.playlistLimit, onPlaylistLimitChange)
-                }
-                FieldRow("Wi-Fi only", "Downloads wait while the connection is metered", inline = true) {
-                    SquareSwitch(settings.wifiOnly, onWifiOnlyChange, "Wi-Fi only")
-                }
-                FieldRow("Sort into folders", "Video, Audio, Archives, Documents, Other", inline = true) {
-                    SquareSwitch(settings.categorizeByType, onCategorizeChange, "Sort into folders")
-                }
-                FieldRow("Watch the clipboard", "Offers to download a copied link when you open Grabbit", inline = true) {
-                    SquareSwitch(settings.clipboardAutoDetect, onClipboardDetectChange, "Watch the clipboard")
-                }
-
-                GroupHeading("Compress")
-                FieldRow("After each download", "Re-encodes to make it smaller. Uses battery.") {
-                    Segmented(CompressMode.entries.map { it to it.label }, settings.compress, onCompressChange)
-                }
-                FieldRow("On the Compress page", "Same follows the choice above") {
-                    Segmented(
-                        listOf<Pair<CompressMode?, String>>(null to "Same") +
-                            CompressMode.entries.filter { it != CompressMode.OFF }.map { it to it.label },
-                        settings.compressTab,
-                        onCompressTabChange
-                    )
-                }
-
-                GroupHeading("Sign-in")
-                FieldRow(
-                    "cookies.txt",
-                    "For sites that need a sign-in, in Netscape format. Each cookie goes only to its own site, " +
-                        "and signing in on the Browser tab works too."
-                ) {
-                    if (cookieStatus.isNotBlank()) {
-                        Text(cookieStatus, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 8.dp))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        BigButton("Choose file", onClick = { pickCookies.launch(arrayOf("*/*")) })
-                        BigButton("Clear", onClick = onClearCookies)
+                if (listOf(
+                    "speed limit bandwidth quiet half full",
+                    "connections segments per file",
+                    "downloads at once concurrent parallel",
+                    "site host per concurrent at once",
+                    "quality resolution audio video",
+                    "playlist channel list size videos",
+                    "wi-fi wifi only metered network mobile data",
+                    "sort folders categorize subfolders organization",
+                    "clipboard copied link detect"
+                ).any(::shows)) GroupHeading("Downloads")
+                if (shows("speed limit bandwidth quiet half full")) {
+                    FieldRow("Speed") {
+                        Segmented(SPEED_PRESETS, speedPreset.lowercase(), onSpeedPresetChange)
                     }
                 }
+                if (shows("connections segments per file")) {
+                    FieldRow("Connections per file", inline = true) {
+                        Stepper(settings.segments, 1..16, onSegmentsChange, "connections")
+                    }
+                }
+                if (shows("downloads at once concurrent parallel")) {
+                    FieldRow("Downloads at once", inline = true) {
+                        Stepper(settings.maxConcurrent, 1..5, onMaxConcurrentChange, "downloads at once")
+                    }
+                }
+                if (shows("site host per concurrent at once")) {
+                    FieldRow("At once from one site", "A limit set for a single site wins") {
+                        Segmented(SITE_LIMITS, defaultSiteConcurrent, onDefaultSiteConcurrentChange)
+                    }
+                }
+                if (shows("quality resolution audio video")) {
+                    FieldRow("Quality") {
+                        Segmented(
+                            Quality.options,
+                            settings.maxHeight ?: Quality.BEST,
+                            { onMaxHeightChange(it.takeIf { chosen -> chosen != Quality.BEST }) },
+                            columns = 4
+                        )
+                    }
+                }
+                if (shows("playlist channel list size videos")) {
+                    FieldRow("Playlists list up to", "Videos") {
+                        Segmented(PLAYLIST_LIMITS.map { it to "$it" }, settings.playlistLimit, onPlaylistLimitChange)
+                    }
+                }
+                if (shows("wi-fi wifi only metered network mobile data")) {
+                    FieldRow("Wi-Fi only", "Downloads wait while the connection is metered", inline = true) {
+                        SquareSwitch(settings.wifiOnly, onWifiOnlyChange, "Wi-Fi only")
+                    }
+                }
+                if (shows("sort folders categorize subfolders organization")) {
+                    FieldRow("Sort into folders", "Video, Audio, Archives, Documents, Other", inline = true) {
+                        SquareSwitch(settings.categorizeByType, onCategorizeChange, "Sort into folders")
+                    }
+                }
+                if (shows("clipboard copied link detect")) {
+                    FieldRow("Watch the clipboard", "Offers to download a copied link when you open Grabbit", inline = true) {
+                        SquareSwitch(settings.clipboardAutoDetect, onClipboardDetectChange, "Watch the clipboard")
+                    }
+                }
 
-                GroupHeading("This app")
-                BackgroundField()
-                FieldRow("Check for updates at startup", "Asks GitHub for the latest release", inline = true) {
-                    SquareSwitch(settings.checkUpdates, onCheckUpdatesChange, "Check for updates at startup")
+                if (shows("compress auto re-encode smaller after download") || shows("compress page tab preset")) GroupHeading("Compress")
+                if (shows("compress auto re-encode smaller after download")) {
+                    FieldRow("After each download", "Re-encodes to make it smaller. Uses battery.") {
+                        Segmented(CompressMode.entries.map { it to it.label }, settings.compress, onCompressChange)
+                    }
                 }
-                FieldRow("Grabbit ${BuildConfig.VERSION_NAME}") {
-                    BigButton(
-                        update.release?.let { "Install ${it.version}" } ?: "Check for updates",
-                        onClick = if (update.release == null) onCheckUpdate else onInstallUpdate,
-                        enabled = !update.busy,
-                        main = update.release != null
+                if (shows("compress page tab preset")) {
+                    FieldRow("On the Compress page", "Same follows the choice above") {
+                        Segmented(
+                            listOf<Pair<CompressMode?, String>>(null to "Same") +
+                                CompressMode.entries.filter { it != CompressMode.OFF }.map { it to it.label },
+                            settings.compressTab,
+                            onCompressTabChange
+                        )
+                    }
+                }
+
+                if (shows("cookies.txt sign-in login netscape import")) GroupHeading("Sign-in")
+                if (shows("cookies.txt sign-in login netscape import")) {
+                    FieldRow(
+                        "cookies.txt",
+                        "For sites that need a sign-in, in Netscape format. Each cookie goes only to its own site, " +
+                            "and signing in on the Browser tab works too."
+                    ) {
+                        if (cookieStatus.isNotBlank()) {
+                            Text(cookieStatus, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(bottom = 8.dp))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlatButton("Choose file", onClick = { pickCookies.launch(arrayOf("*/*")) })
+                            FlatButton("Clear", onClick = onClearCookies)
+                        }
+                    }
+                }
+
+                if (shows("background battery screen off") || shows("check updates startup release github") || shows("grabbit version update install about") || shows("yt-dlp video site engine update support")) GroupHeading("This app")
+                if (shows("background battery screen off")) {
+                    BackgroundField()
+                }
+                if (shows("check updates startup release github")) {
+                    FieldRow("Check for updates at startup", "Asks GitHub for the latest release", inline = true) {
+                        SquareSwitch(settings.checkUpdates, onCheckUpdatesChange, "Check for updates at startup")
+                    }
+                }
+                if (shows("grabbit version update install about")) {
+                    FieldRow("Grabbit ${BuildConfig.VERSION_NAME}") {
+                        FlatButton(
+                            update.release?.let { "Install ${it.version}" } ?: "Check for updates",
+                            onClick = if (update.release == null) onCheckUpdate else onInstallUpdate,
+                            enabled = !update.busy,
+                            main = update.release != null
+                        )
+                        update.status?.let { StatusText(it) }
+                    }
+                }
+                if (listOf(
+                    "speed limit bandwidth quiet half full",
+                    "connections segments per file",
+                    "downloads at once concurrent parallel",
+                    "site host per concurrent at once",
+                    "quality resolution audio video",
+                    "playlist channel list size videos",
+                    "wi-fi wifi only metered network mobile data",
+                    "sort folders categorize subfolders organization",
+                    "clipboard copied link detect",
+                    "compress auto re-encode smaller after download",
+                    "compress page tab preset",
+                    "cookies.txt sign-in login netscape import",
+                    "background battery screen off",
+                    "check updates startup release github",
+                    "grabbit version update install about",
+                    "yt-dlp video site engine update support"
+                ).none(::shows)) {
+                    Text(
+                        "No settings match \"${query.trim()}\".",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = GrabbitColors.Muted,
+                        modifier = Modifier.padding(top = 24.dp)
                     )
-                    update.status?.let { StatusText(it) }
                 }
-                FieldRow("Video site support", "yt-dlp, the part that reads video pages") {
-                    BigButton("Update yt-dlp", onClick = onUpdateYtDlp)
-                    if (!ytDlpUpdateStatus.isNullOrBlank()) StatusText(ytDlpUpdateStatus)
+                if (shows("yt-dlp video site engine update support")) {
+                    FieldRow("Video site support", "yt-dlp, the part that reads video pages") {
+                        FlatButton("Update yt-dlp", onClick = onUpdateYtDlp)
+                        if (!ytDlpUpdateStatus.isNullOrBlank()) StatusText(ytDlpUpdateStatus)
+                    }
                 }
             }
         }
@@ -232,7 +320,7 @@ private fun BackgroundField() {
     ) {
         if (!ignoringBattery) {
             @SuppressLint("BatteryLife")
-            BigButton("Allow background downloads", onClick = {
+            FlatButton("Allow background downloads", onClick = {
                 val reqIntent = Intent(
                     Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                     Uri.parse("package:${context.packageName}")

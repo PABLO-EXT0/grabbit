@@ -27,7 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.grabbit.android.core.Links
 import com.grabbit.android.core.Quality
-import com.grabbit.android.ui.common.Choice
+import com.grabbit.android.ui.common.Segmented
 import com.grabbit.android.ui.common.FlatButton
 import com.grabbit.android.ui.theme.GrabbitColors
 
@@ -66,18 +66,8 @@ fun AddLinksDialog(
                         color = GrabbitColors.Warning
                     )
                 }
-                // Best and audio get a row of their own, the heights sit between.
-                val (heights, ends) = Quality.options.partition { it.first > 0 }
-                (heights.chunked(3) + listOf(ends)).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        row.forEach { (value, label) ->
-                            Choice(label, quality == value, Modifier.weight(1f)) { quality = value }
-                        }
-                        repeat((if (row.first().first > 0) 3 else row.size) - row.size) {
-                            Spacer(Modifier.weight(1f))
-                        }
-                    }
-                }
+                // Same order and wrapping as in Settings.
+                Segmented(Quality.options, quality, { quality = it }, columns = 3)
             }
         },
         confirmButton = {

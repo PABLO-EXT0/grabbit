@@ -46,3 +46,7 @@ internal fun compressStateLine(state: String?, size: String): String = when {
     state.startsWith("Not smaller") -> "Not smaller, kept the original"
     else -> state
 }
+
+/** Settings search: every word typed must appear among the setting's [words]. */
+internal fun settingMatches(query: String, words: String): Boolean =
+    query.trim().split(' ').all { words.contains(it, ignoreCase = true) }

@@ -71,6 +71,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -83,6 +84,8 @@ import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.model.JobStatus
 import com.grabbit.android.service.SiteQueueOps
 import com.grabbit.android.ui.common.Choice
+import com.grabbit.android.ui.common.Segmented
+import com.grabbit.android.ui.common.WholeWords
 import com.grabbit.android.ui.common.ClipboardBanner
 import com.grabbit.android.ui.common.FlatButton
 import com.grabbit.android.ui.common.OnPaper
@@ -108,56 +111,6 @@ private val SORT_CHOICES = listOf(
     SortChoice("Largest", SortKey.SIZE, false),
     SortChoice("Smallest", SortKey.SIZE, true)
 )
-
-private data class PlaylistGroup(
-    val key: String,
-    val title: String,
-    val subtitle: String,
-    val jobs: List<DownloadJob>
-) {
-    val activeCount: Int get() = jobs.count { it.status == JobStatus.RUNNING || it.status == JobStatus.QUEUED }
-    val doneCount: Int get() = jobs.count { it.status == JobStatus.DONE }
-    val failedJobs: List<DownloadJob> get() = jobs.filter { it.status == JobStatus.FAILED }
-    val progress: Float
-        get() = if (jobs.isEmpty()) 0f else jobs.sumOf {
-            when (it.status) {
-                JobStatus.DONE -> 100.0
-                JobStatus.RUNNING, JobStatus.PAUSED -> it.progressPercent.coerceIn(0f, 100f).toDouble()
-                else -> 0.0
-            }
-        }.toFloat() / (jobs.size * 100f)
-}
-
-private fun buildPlaylistGroups(jobs: List<DownloadJob>): List<PlaylistGroup> {
-    if (jobs.isEmpty()) return emptyList()
-    val byPageOrHost = jobs.groupBy { job ->
-        val page = job.pageUrl?.trim().orEmpty()
-        val host = SiteQueueOps.hostOf(job)
-        when {
-            page.isNotBlank() && (page.contains("list=") || page.contains("playlist", ignoreCase = true) || page.contains("album", ignoreCase = true)) ->
-                "pl:$page"
-            host.isNotBlank() -> "host:$host"
-            else -> "other"
-        }
-    }
-    return byPageOrHost.entries
-        .filter { (key, list) -> key.startsWith("pl:") || list.size >= 2 }
-        .map { (key, list) ->
-            val host = SiteQueueOps.hostOf(list.first()).ifBlank { "batch" }
-            val title = when {
-                key.startsWith("pl:") -> list.first().title.substringBefore(" - ").substringBefore(" | ").ifBlank { host }
-                key.startsWith("host:") -> host
-                else -> "Batch Downloads"
-            }
-            val subtitle = when {
-                key.startsWith("pl:") -> "Playlist from $host"
-                key.startsWith("host:") -> "${list.size} items from $host"
-                else -> "${list.size} items"
-            }
-            PlaylistGroup(key = key, title = title, subtitle = subtitle, jobs = list)
-        }
-        .sortedWith(compareByDescending<PlaylistGroup> { it.activeCount }.thenByDescending { it.failedJobs.size }.thenByDescending { it.jobs.size })
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -288,6 +241,95 @@ fun DownloadsScreen(
         if (selecting) exitSelection() else closeSearch()
     }
 
+    // In landscape the tabs and filters scroll away with the rows, or no row would fit.
+    val short = LocalConfiguration.current.screenHeightDp < 500
+    val tabs: @Composable () -> Unit = {
+        Segmented(
+            DownloadsTab.entries.map { tab ->
+                val count = when (tab) {
+                    DownloadsTab.ACTIVE -> jobs.count { it.status != JobStatus.DONE }
+                    DownloadsTab.LIBRARY -> jobs.count { it.status == JobStatus.DONE }
+                    DownloadsTab.PLAYLISTS -> playlistGroups.size
+                }
+                tab to if (count > 0) "${tab.label} $count" else tab.label
+            },
+            activeTab,
+            { tab ->
+                activeTab = tab
+                if (selecting) exitSelection()
+            },
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp)
+        )
+    }
+    val controls: @Composable () -> Unit = {
+        if (jobs.isNotEmpty() && activeTab != DownloadsTab.PLAYLISTS) {
+            if (activeTab == DownloadsTab.ACTIVE) {
+                Segmented(
+                    StatusFilter.entries.map { it to "${it.label} ${counts[it]}" },
+                    prefs.status,
+                    { onPrefsChange(prefs.copy(status = it)) },
+                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp)
+            ) {
+                Box(modifier = Modifier.weight(1f)) {
+                    val filters = listOfNotNull(prefs.type, prefs.site)
+                    FlatButton(
+                        if (filters.isEmpty()) "Filter" else filters.joinToString(", "),
+                        { showFilters = true },
+                        icon = Icons.Default.FilterList
+                    )
+                }
+                SortMenu(prefs, onPrefsChange)
+            }
+        }
+
+        val running = jobs.filter { it.status == JobStatus.RUNNING }
+        if (running.isNotEmpty() && activeTab == DownloadsTab.ACTIVE) {
+            val speed = running.sumOf { it.speedBytesPerSec }
+            Text(
+                "${running.size} downloading" +
+                    if (speed > 0) ", ${Categories.formatBytes(speed)}/s" else "",
+                style = MaterialTheme.typography.bodyMedium,
+                color = GrabbitColors.Muted,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+            )
+        }
+
+        if (heldForWifi) {
+            Text(
+                "Waiting for Wi-Fi. Turn off \"Wi-Fi only\" in Settings to download now.",
+                style = MaterialTheme.typography.labelMedium,
+                color = GrabbitColors.Warning,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+            )
+        }
+
+        if (clipboardBannerUrl != null) {
+            ClipboardBanner(
+                url = clipboardBannerUrl,
+                onDownload = {
+                    onAddLinks(listOf(clipboardBannerUrl), null)
+                    onDismissClipboard()
+                },
+                onPlaylist = {
+                    onOpenPlaylistUrl(clipboardBannerUrl)
+                    onDismissClipboard()
+                },
+                onDismiss = onDismissClipboard,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+            )
+        }
+    }
+
     Scaffold(
         containerColor = GrabbitColors.Bg,
         contentWindowInsets = WindowInsets(0),
@@ -301,12 +343,13 @@ fun DownloadsScreen(
                         IconButton(onClick = ::exitSelection) {
                             Icon(Icons.Default.Close, contentDescription = "Stop selecting")
                         }
-                        Text(
+                        WholeWords(
                             if (selected.isEmpty()) "Select items" else "${selected.size} selected",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = GrabbitColors.Text,
+                            MaterialTheme.typography.titleLarge,
+                            GrabbitColors.Text,
                             maxLines = 1,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f),
+                            smallest = 13f
                         )
                         IconButton(
                             onClick = { selectedIds = currentTabJobs.map { it.id }.toSet() },
@@ -320,22 +363,17 @@ fun DownloadsScreen(
                         IconButton(onClick = { prompts.settings = selected }, enabled = selected.isNotEmpty()) {
                             Icon(Icons.Default.Settings, contentDescription = "Edit download settings")
                         }
-                        IconButton(onClick = { onShare(selected) }, enabled = selected.isNotEmpty()) {
-                            Icon(Icons.Default.Share, contentDescription = "Share")
-                        }
-                        IconButton(onClick = { prompts.remove(selected) }, enabled = selected.isNotEmpty()) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete")
-                        }
                     } else {
                         IconButton(onClick = onBack) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Now")
                         }
-                        Text(
+                        WholeWords(
                             "Downloads",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = GrabbitColors.Text,
+                            MaterialTheme.typography.titleLarge,
+                            GrabbitColors.Text,
                             maxLines = 1,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f),
+                            smallest = 13f
                         )
                         IconButton(onClick = { if (searching) closeSearch() else searching = true }) {
                             Icon(Icons.Default.Search, contentDescription = "Search")
@@ -348,13 +386,11 @@ fun DownloadsScreen(
                                 tint = if (keepAwake) GrabbitColors.Accent else LocalContentColor.current
                             )
                         }
-                        IconButton(onClick = { onOpenPlaylistUrl("") }) {
-                            Icon(Icons.Default.PlaylistPlay, contentDescription = "Add playlist")
-                        }
                         OverflowMenu(
                             canPause = jobs.any { it.status == JobStatus.RUNNING || it.status == JobStatus.QUEUED },
                             canResume = jobs.any { it.status == JobStatus.PAUSED },
                             canClear = finished.isNotEmpty(),
+                            onAddPlaylist = { onOpenPlaylistUrl("") },
                             onCompress = onOpenCompress,
                             onPauseAll = onPauseAll,
                             onResumeAll = onResumeAll,
@@ -363,19 +399,7 @@ fun DownloadsScreen(
                     }
                 }
                 EngineLine(ytDlpReady, ytDlpInitError)
-                SegmentedTabSwitcher(
-                    activeTab = activeTab,
-                    activeCount = jobs.count { it.status != JobStatus.DONE },
-                    libraryCount = jobs.count { it.status == JobStatus.DONE },
-                    playlistsCount = playlistGroups.size,
-                    onSelect = { tab ->
-                        activeTab = tab
-                        if (selecting) exitSelection()
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                )
+                if (!short) tabs()
             }
         },
         bottomBar = {
@@ -434,79 +458,14 @@ fun DownloadsScreen(
                 )
             }
 
-            if (jobs.isNotEmpty() && activeTab != DownloadsTab.PLAYLISTS) {
-                if (activeTab == DownloadsTab.ACTIVE) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
-                    ) {
-                        StatusFilter.entries.forEach { status ->
-                            Choice("${status.label} ${counts[status]}", prefs.status == status) {
-                                onPrefsChange(prefs.copy(status = status))
-                            }
-                        }
-                    }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 2.dp)
-                ) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        val filters = listOfNotNull(prefs.type, prefs.site)
-                        FlatButton(
-                            if (filters.isEmpty()) "Filter" else filters.joinToString(", "),
-                            { showFilters = true },
-                            icon = Icons.Default.FilterList
-                        )
-                    }
-                    SortMenu(prefs, onPrefsChange)
-                }
-            }
-
-            val running = jobs.filter { it.status == JobStatus.RUNNING }
-            if (running.isNotEmpty() && activeTab == DownloadsTab.ACTIVE) {
-                val speed = running.sumOf { it.speedBytesPerSec }
-                Text(
-                    "${running.size} downloading" +
-                        if (speed > 0) ", ${Categories.formatBytes(speed)}/s" else "",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = GrabbitColors.Muted,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
-                )
-            }
-
-            if (heldForWifi) {
-                Text(
-                    "Waiting for Wi-Fi. Turn off \"Wi-Fi only\" in Settings to download now.",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = GrabbitColors.Warning,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
-                )
-            }
-
-            if (clipboardBannerUrl != null) {
-                ClipboardBanner(
-                    url = clipboardBannerUrl,
-                    onDownload = {
-                        onAddLinks(listOf(clipboardBannerUrl), null)
-                        onDismissClipboard()
-                    },
-                    onPlaylist = {
-                        onOpenPlaylistUrl(clipboardBannerUrl)
-                        onDismissClipboard()
-                    },
-                    onDismiss = onDismissClipboard,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-                )
-            }
+            if (!short) controls()
 
             when (activeTab) {
                 DownloadsTab.ACTIVE -> {
+                    if (short && activeJobs.isEmpty()) {
+                        tabs()
+                        controls()
+                    }
                     if (jobs.isEmpty()) {
                         EmptyState(
                             title = "No downloads yet",
@@ -532,6 +491,7 @@ fun DownloadsScreen(
                             contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
+                            if (short) item(key = "controls") { Column { tabs(); controls() } }
                             items(activeJobs, key = { it.id }) { job ->
                                 JobCard(
                                     job = job,
@@ -555,6 +515,10 @@ fun DownloadsScreen(
                 }
 
                 DownloadsTab.LIBRARY -> {
+                    if (short && libraryJobs.isEmpty()) {
+                        tabs()
+                        controls()
+                    }
                     if (libraryJobs.isEmpty()) {
                         EmptyState(
                             title = "No completed files",
@@ -565,6 +529,7 @@ fun DownloadsScreen(
                             contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
+                            if (short) item(key = "controls") { Column { tabs(); controls() } }
                             items(libraryJobs, key = { it.id }) { job ->
                                 JobCard(
                                     job = job,
@@ -588,6 +553,7 @@ fun DownloadsScreen(
                 }
 
                 DownloadsTab.PLAYLISTS -> {
+                    if (short && playlistGroups.isEmpty()) tabs()
                     if (playlistGroups.isEmpty()) {
                         EmptyState(
                             title = "No playlists or batches",
@@ -601,6 +567,7 @@ fun DownloadsScreen(
                             verticalArrangement = Arrangement.spacedBy(20.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
+                            if (short) item(key = "controls") { tabs() }
                             item { FlatButton("Add playlist", { onOpenPlaylistUrl("") }, icon = Icons.Default.PlaylistPlay) }
                             items(playlistGroups, key = { it.key }) { group ->
                                 PlaylistGroupCard(
@@ -659,31 +626,7 @@ fun DownloadsScreen(
     }
 }
 
-@Composable
-private fun SegmentedTabSwitcher(
-    activeTab: DownloadsTab,
-    activeCount: Int,
-    libraryCount: Int,
-    playlistsCount: Int,
-    onSelect: (DownloadsTab) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        DownloadsTab.entries.forEach { tab ->
-            val count = when (tab) {
-                DownloadsTab.ACTIVE -> activeCount
-                DownloadsTab.LIBRARY -> libraryCount
-                DownloadsTab.PLAYLISTS -> playlistsCount
-            }
-            Choice(
-                if (count > 0) "${tab.label} $count" else tab.label,
-                tab == activeTab,
-                Modifier.weight(1f)
-            ) { onSelect(tab) }
-        }
-    }
-}
-
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QuickControlBottomBar(
     failedCount: Int,
@@ -693,18 +636,19 @@ private fun QuickControlBottomBar(
     onRetryAllFailed: () -> Unit,
     onToggleMultiSelect: () -> Unit
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    // Wraps onto a second line with large text rather than squeeze a button away.
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier
             .fillMaxWidth()
             .background(GrabbitColors.Surface)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
-        FlatButton("Add", onQuickAdd, icon = Icons.Default.Add, main = true, description = "Add links")
-        FlatButton("Priority", onOpenPriority)
+        FlatButton("Add", onQuickAdd, main = true, description = "Add links", padding = 14.dp)
+        FlatButton("Site order", onOpenPriority, padding = 10.dp)
         if (failedCount > 0) {
-            FlatButton("Retry ($failedCount)", onRetryAllFailed, tint = GrabbitColors.Danger)
+            FlatButton("Retry $failedCount failed", onRetryAllFailed, tint = GrabbitColors.Danger, padding = 10.dp)
         }
         Spacer(Modifier.weight(1f))
         FlatButton(null, onToggleMultiSelect, icon = Icons.Default.CheckBox, description = "Multi-select")
@@ -845,12 +789,12 @@ private fun SitePrioritySheet(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                "Site priority",
+                "Site order",
                 style = MaterialTheme.typography.headlineSmall,
                 color = GrabbitColors.Text
             )
             Text(
-                "Reorder active sites or focus the downloader on a single host.",
+                "The site at the top goes first.",
                 style = MaterialTheme.typography.bodySmall,
                 color = GrabbitColors.Muted
             )
@@ -894,7 +838,7 @@ private fun SitePrioritySheet(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    "$runningCount running, $queuedCount queued, $pausedCount paused",
+                                    countsLine(runningCount, queuedCount, pausedCount, 0),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = GrabbitColors.Muted
                                 )
@@ -930,14 +874,15 @@ private fun SitePrioritySheet(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                "Per site:",
+                                "At once",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = GrabbitColors.Muted
                             )
-                            val currentLimit = siteConcurrency[host]
-                            listOf(null to "Auto", 1 to "1", 2 to "2", 3 to "3").forEach { (limit, label) ->
-                                Choice(label, currentLimit == limit) { onSetSiteConcurrency(host, limit) }
-                            }
+                            Segmented(
+                                listOf<Pair<Int?, String>>(null to "Auto", 1 to "1", 2 to "2", 3 to "3"),
+                                siteConcurrency[host],
+                                { onSetSiteConcurrency(host, it) }
+                            )
                         }
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -972,6 +917,7 @@ private fun OverflowMenu(
     canPause: Boolean,
     canResume: Boolean,
     canClear: Boolean,
+    onAddPlaylist: () -> Unit,
     onCompress: () -> Unit,
     onPauseAll: () -> Unit,
     onResumeAll: () -> Unit,
@@ -984,6 +930,7 @@ private fun OverflowMenu(
         }
         PaperMenu(expanded, { expanded = false }) {
             listOf(
+                Triple("Add playlist", true, onAddPlaylist),
                 Triple("Pause all", canPause, onPauseAll),
                 Triple("Resume all", canResume, onResumeAll),
                 Triple("Compress videos…", true, onCompress),

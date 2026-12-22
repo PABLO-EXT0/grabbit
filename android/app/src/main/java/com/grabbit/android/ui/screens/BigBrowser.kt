@@ -49,17 +49,18 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.grabbit.android.core.Page
 import com.grabbit.android.ui.SniffedMedia
 import com.grabbit.android.ui.theme.GrabbitColors
-import com.grabbit.android.ui.widgets.BigButton
-import com.grabbit.android.ui.widgets.FilmLeader
-import com.grabbit.android.ui.widgets.Ink
-import com.grabbit.android.ui.widgets.Paper
-import com.grabbit.android.ui.widgets.Segmented
-import com.grabbit.android.ui.widgets.Square
-import com.grabbit.android.ui.widgets.SquareButton
-import com.grabbit.android.ui.widgets.ThinBar
+import com.grabbit.android.ui.common.FlatButton
+import com.grabbit.android.ui.stage.FilmLeader
+import com.grabbit.android.ui.common.OnPaper
+import com.grabbit.android.ui.common.Paper
+import com.grabbit.android.ui.common.Segmented
+import com.grabbit.android.ui.common.Square
+import com.grabbit.android.ui.common.SquareButton
+import com.grabbit.android.ui.common.ThinBar
 
 /** The Browser tab's own controls; the WebView and everything it does stay in BrowserSnifferScreen. */
 
@@ -146,7 +147,14 @@ private fun BrowserDropdown(menu: BrowserMenu, canGoForward: Boolean, onForward:
     @Composable
     fun item(label: String, enabled: Boolean = true, onClick: () -> Unit) {
         DropdownMenuItem(
-            text = { Text(label, style = MaterialTheme.typography.bodyLarge, color = if (enabled) Ink else Ink.copy(alpha = 0.4f)) },
+            text = {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 22.sp),
+                    color = if (enabled) OnPaper else OnPaper.copy(alpha = 0.4f)
+                )
+            },
+            modifier = Modifier.heightIn(min = 48.dp),
             enabled = enabled,
             onClick = onClick
         )
@@ -186,7 +194,7 @@ private fun BrowserDropdown(menu: BrowserMenu, canGoForward: Boolean, onForward:
 /** The full-width pink button under the page. */
 @Composable
 internal fun VideosButton(count: Int, onClick: () -> Unit) {
-    BigButton(
+    FlatButton(
         "${plural(count, "video")} on this page",
         onClick = onClick,
         main = true,
@@ -228,7 +236,7 @@ internal fun VideoSheet(
         item(key = "head") {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("On this page", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
-                if (videos.isNotEmpty()) BigButton("Clear", onClick = onClear)
+                if (videos.isNotEmpty()) FlatButton("Clear", onClick = onClear)
                 SquareButton(Icons.Default.Close, "Close", onClose)
             }
         }
@@ -258,8 +266,8 @@ internal fun VideoSheet(
         }
         item(key = "page") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
-                BigButton("Choose from this playlist", onClick = onPlaylist, modifier = Modifier.fillMaxWidth())
-                BigButton("Download this page", onClick = onDownloadPage, modifier = Modifier.fillMaxWidth())
+                FlatButton("Choose from this playlist", onClick = onPlaylist, modifier = Modifier.fillMaxWidth())
+                FlatButton("Download this page", onClick = onDownloadPage, modifier = Modifier.fillMaxWidth())
             }
         }
     }

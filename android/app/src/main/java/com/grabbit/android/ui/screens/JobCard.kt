@@ -146,7 +146,7 @@ fun JobCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    Words.row(job, heldForWifi, priorityRank),
+                    Words.unbroken(Words.row(job, heldForWifi, priorityRank)),
                     style = MaterialTheme.typography.bodySmall,
                     color = if (job.status == JobStatus.FAILED) GrabbitColors.Danger else GrabbitColors.Muted,
                     maxLines = 2,

@@ -51,12 +51,16 @@ import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.prefs.CompressMode
 import com.grabbit.android.service.SiteQueueOps
 import com.grabbit.android.ui.theme.GrabbitColors
-import com.grabbit.android.ui.widgets.BigButton
-import com.grabbit.android.ui.widgets.BigHeader
-import com.grabbit.android.ui.widgets.BigPage
-import com.grabbit.android.ui.widgets.Segmented
-import com.grabbit.android.ui.widgets.VideoPicture
-import com.grabbit.android.ui.widgets.bleed
+import com.grabbit.android.ui.common.FlatButton
+import com.grabbit.android.ui.common.PageTitle
+import com.grabbit.android.ui.common.BigPage
+import com.grabbit.android.ui.common.Segmented
+import com.grabbit.android.ui.stage.PictureImage
+import com.grabbit.android.ui.stage.rememberPicture
+import com.grabbit.android.ui.stage.FilmLeader
+import androidx.compose.runtime.key
+import androidx.compose.ui.unit.IntSize
+import com.grabbit.android.ui.common.bleed
 
 private val PRESETS = CompressMode.entries.filter { it != CompressMode.OFF }.map { it to it.label }
 
@@ -99,7 +103,7 @@ fun CompressScreen(
         ) {
             item(key = "head", span = { GridItemSpan(maxLineSpan) }) {
                 Column {
-                    BigHeader("Compress", "Makes videos smaller. A file is only replaced if it shrinks.")
+                    PageTitle("Compress", "Makes videos smaller. A file is only replaced if it shrinks.", Modifier.padding(top = 20.dp, bottom = 16.dp))
                     Stage(
                         running = running,
                         idle = if (chosen.isEmpty()) "Pick videos below" else plural(chosen.size, "video") + " picked",
@@ -118,7 +122,7 @@ fun CompressScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Segmented(PRESETS, preset, { preset = it })
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        BigButton(
+                        FlatButton(
                             if (chosen.isEmpty()) "Compress" else "Compress ${chosen.size}",
                             onClick = {
                                 onCompress(chosen, preset)
@@ -129,7 +133,7 @@ fun CompressScreen(
                             modifier = Modifier.weight(1f)
                         )
                         val all = pickable.isNotEmpty() && chosen.size == pickable.size
-                        BigButton(
+                        FlatButton(
                             if (all) "Select none" else "Select all",
                             onClick = { picked = if (all) emptySet() else pickable.map { it.id }.toSet() },
                             enabled = pickable.isNotEmpty()
@@ -179,10 +183,11 @@ fun CompressScreen(
     }
 }
 
-private fun siteOf(job: DownloadJob) = SiteQueueOps.normalizeSiteHost(job.pageUrl?.takeIf { it.isNotBlank() } ?: job.url)
-
-private fun labelOf(job: DownloadJob) =
-    job.filePath?.substringAfterLast('.', "")?.uppercase()?.takeIf { it.isNotEmpty() && it.length <= 5 } ?: "VIDEO"
+/** The same picture the Library shows for this download. */
+@Composable
+private fun CompressPicture(job: DownloadJob, modifier: Modifier, small: Boolean = true) {
+    PictureImage(rememberPicture(job, small, if (small) IntSize(360, 204) else IntSize(720, 405)), modifier)
+}
 
 /** The big picture: the video being compressed with Stop, or an invitation to pick. */
 @Composable
@@ -202,12 +207,8 @@ private fun Stage(
                 .height((maxWidth * 9 / 16).coerceIn(180.dp, 300.dp))
                 .clipToBounds()
         ) {
-            VideoPicture(
-                shown?.filePath,
-                shown?.let(::siteOf).orEmpty(),
-                shown?.let(::labelOf) ?: "MP4",
-                Modifier.fillMaxSize()
-            )
+            if (shown == null) FilmLeader("", "MP4", Modifier.fillMaxSize())
+            else key(shown.id) { CompressPicture(shown, Modifier.fillMaxSize(), small = false) }
             Box(
                 Modifier
                     .fillMaxSize()
@@ -236,7 +237,7 @@ private fun Stage(
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.weight(1f)
                         )
-                        BigButton("Stop", onClick = { onStop(running.id) })
+                        FlatButton("Stop", onClick = { onStop(running.id) })
                     }
                     MovingBar()
                 } else {
@@ -250,15 +251,16 @@ private fun Stage(
 /** The compressor reports no percentage, so the bar only says that work is going on. */
 @Composable
 private fun MovingBar() {
+    // Always left to right: in from the left edge, out at the right.
     val position by rememberInfiniteTransition(label = "compressing").animateFloat(
         initialValue = 0f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1600, easing = LinearEasing), RepeatMode.Reverse),
+        animationSpec = infiniteRepeatable(tween(1600, easing = LinearEasing), RepeatMode.Restart),
         label = "position"
     )
-    BoxWithConstraints(Modifier.fillMaxWidth().height(6.dp).background(Color.White.copy(alpha = 0.18f))) {
+    BoxWithConstraints(Modifier.fillMaxWidth().height(6.dp).clipToBounds().background(Color.White.copy(alpha = 0.18f))) {
         val piece = maxWidth * 0.3f
-        Box(Modifier.offset(x = (maxWidth - piece) * position).width(piece).height(6.dp).background(GrabbitColors.Accent))
+        Box(Modifier.offset(x = (maxWidth + piece) * position - piece).width(piece).height(6.dp).background(GrabbitColors.Accent))
     }
 }
 
@@ -275,7 +277,7 @@ private fun PickTile(job: DownloadJob, line: String, bad: Boolean, picked: Boole
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
         ) {
-            VideoPicture(job.filePath, siteOf(job), labelOf(job), Modifier.fillMaxSize())
+            CompressPicture(job, Modifier.fillMaxSize())
             if (picked) Box(Modifier.fillMaxSize().border(4.dp, GrabbitColors.Accent))
             else Box(Modifier.fillMaxSize().background(GrabbitColors.Bg.copy(alpha = 0.25f)))
         }
@@ -307,12 +309,12 @@ private fun QueuedRow(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            VideoPicture(job.filePath, siteOf(job), labelOf(job), Modifier.width(96.dp).aspectRatio(16f / 9f))
+            CompressPicture(job, Modifier.width(96.dp).aspectRatio(16f / 9f))
             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                 Text(job.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(line, style = MaterialTheme.typography.bodySmall, color = GrabbitColors.Muted)
             }
-            BigButton("Cancel", onClick = onCancel)
+            FlatButton("Cancel", onClick = onCancel)
         }
         // A waiting video keeps its own preset; the choice is saved to this job.
         if (waiting) Segmented(PRESETS, preset, onPreset)
