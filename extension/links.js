@@ -5,7 +5,8 @@
  *   ask(message) -> {ok, jobs?, waiting?, error?}   (the native host's reply)
  *   resolve(job) -> {url, ...item} | null           (throws to fail the job)
  *   deliver(id, item) -> {ok, error?}               (sends the link to the app)
- *   sleep(ms), onIdle() -> called when the loop ends.
+ *   sleep(ms), onIdle({waiting}) -> called when the loop ends; `waiting`: the app went away with jobs
+ *     it last reported (or was assumed) to have queued, so it is worth asking again later.
  *   pacers (optional, from GrabbitKVS.createPacers): per-site spacing with jitter that widens on limits
  *   and slow replies, so each site is asked for links at its own pace.
  */
@@ -66,11 +67,13 @@ export function createLinkLoop({ ask, resolve, deliver, sleep, onIdle, pollMs = 
     if (running) return;
     running = true;
     let errors = 0;
+    let waiting = true; // the loop is only started for queued jobs
     try {
       for (;;) {
         const reply = await ask({ type: "links_wanted" });
         if (!reply?.ok) {
           // an old app, or one that is gone for good, ends it; a hiccup is retried
+          if (reply?.error === "Unknown request.") waiting = false;
           if (reply?.error === "Unknown request." || ++errors >= maxErrors) break;
         } else {
           errors = 0;
@@ -79,13 +82,14 @@ export function createLinkLoop({ ask, resolve, deliver, sleep, onIdle, pollMs = 
             inflight.add(job.id);
             work(job);
           }
-          if (!reply.waiting && !inflight.size) break;
+          waiting = reply.waiting > 0;
+          if (!waiting && !inflight.size) break;
         }
         await sleep(pollMs);
       }
     } finally {
       running = false;
-      await onIdle?.();
+      await onIdle?.({ waiting });
     }
   }
 

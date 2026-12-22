@@ -9,8 +9,6 @@
     "tabs",
     "storage",
     "cookies",
-    "activeTab",
-    "scripting",
     "nativeMessaging",
     "downloads",
     "alarms"
