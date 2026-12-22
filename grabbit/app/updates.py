@@ -39,11 +39,11 @@ class Updater(QObject):
         self.button = QPushButton()
         self.button.clicked.connect(self._clicked)
         window.statusBar().addPermanentWidget(self.button)
-        window.statusBar().show()  # a new one stays hidden in a window already shown
         self.button.hide()
         self.action = QAction("Check for updates", self)
         self.action.triggered.connect(self._asked)
-        window.toolbar.insertAction(window.settings_action, self.action)
+        window.more.addAction(self.action)
+        window.settings_page.add_update_action(self.action)
 
     async def watch(self, every: float = DAY, tick: float = 60) -> None:
         """Report a failed update, then check now and every `every` seconds until cancelled."""
@@ -73,6 +73,8 @@ class Updater(QObject):
             return
         self.release = release
         self.button.setVisible(release is not None)
+        # The window keeps its status bar hidden (news shows as a toast): only this needs it.
+        self.window.statusBar().setVisible(release is not None)
         if release is None:
             if asked:
                 self._say(f"Grabbit {self.version} is up to date.")

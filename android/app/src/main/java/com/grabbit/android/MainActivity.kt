@@ -1,6 +1,31 @@
 package com.grabbit.android
 
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import com.grabbit.android.data.model.DownloadJob
+import com.grabbit.android.data.model.JobStatus
+import com.grabbit.android.ui.BottomBar
+import com.grabbit.android.ui.screens.DownloadsTab
+import com.grabbit.android.ui.screens.JobDialogs
+import com.grabbit.android.ui.screens.LibraryScreen
+import com.grabbit.android.ui.screens.MorePage
+import com.grabbit.android.ui.screens.NowScreen
+import com.grabbit.android.ui.screens.rememberJobPrompts
+import com.grabbit.android.ui.stage.Pictures
 import android.Manifest
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.awaitCancellation
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,25 +35,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Compress
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Insights
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,14 +50,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.grabbit.android.core.Links
 import com.grabbit.android.core.StorageHelper
@@ -62,7 +70,6 @@ import com.grabbit.android.ui.screens.PlaylistDialog
 import com.grabbit.android.ui.screens.SettingsScreen
 import com.grabbit.android.ui.theme.GrabbitColors
 import com.grabbit.android.ui.theme.GrabbitTheme
-import com.grabbit.android.ui.theme.glowBackground
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
@@ -79,6 +86,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Now draws its picture behind the status bar.
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.parseColor("#0B090E"))
+        )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
@@ -116,90 +128,125 @@ class MainActivity : ComponentActivity() {
                 val cookieStatus by viewModel.cookieStatus.collectAsState()
                 val update by updates.state.collectAsState()
 
-                var currentTab by remember { mutableStateOf("downloads") }
+                var currentTab by rememberSaveable { mutableStateOf("downloads") }
+                // Now has a list view behind a button; these say how it was asked for.
+                var listOpen by rememberSaveable { mutableStateOf(false) }
+                var listTab by remember { mutableStateOf<DownloadsTab?>(null) }
+                var listSelect by remember { mutableStateOf<Long?>(null) }
+                var focusId by rememberSaveable { mutableStateOf<Long?>(null) }
+                var compressFrom by rememberSaveable { mutableStateOf("more") }
+                // The list opened from More goes back there.
+                var listFromMore by rememberSaveable { mutableStateOf(false) }
+                val prompts = rememberJobPrompts()
+                val goNow = { listOpen = false; currentTab = "downloads" }
+                val closeList = {
+                    listOpen = false
+                    if (listFromMore) currentTab = "more"
+                }
+                val selectInList = { job: DownloadJob ->
+                    listSelect = job.id
+                    listFromMore = false
+                    listOpen = true
+                    currentTab = "downloads"
+                }
+
                 var browserNavToken by remember { mutableIntStateOf(0) }
                 var playlistDialogUrl by remember { mutableStateOf<String?>(null) }
                 var playlistFromBrowser by remember { mutableStateOf(false) }
                 val browser by viewModel.browser.collectAsState()
+                val tabs = rememberSaveableStateHolder()
 
-                val activeCount = jobs.count { it.status == com.grabbit.android.data.model.JobStatus.RUNNING }
+                val activeCount = jobs.count { it.status == JobStatus.RUNNING }
                 val keepOn = com.grabbit.android.core.shouldKeepScreenOn(settings.keepAwake, activeCount)
                 androidx.compose.runtime.DisposableEffect(keepOn) {
                     if (keepOn) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     onDispose { window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
                 }
 
-                Scaffold(
-                    modifier = Modifier.background(glowBackground()),
-                    containerColor = Color.Transparent,
-                    bottomBar = {
-                        val navItemColors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = GrabbitColors.Accent,
-                            selectedTextColor = GrabbitColors.AccentInk,
-                            indicatorColor = GrabbitColors.AccentSoft,
-                            unselectedIconColor = GrabbitColors.Muted,
-                            unselectedTextColor = GrabbitColors.Muted
-                        )
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(1.dp)
-                                    .background(GrabbitColors.Edge)
+                // A newly added download takes the stage.
+                var newest by rememberSaveable { mutableStateOf<Long?>(null) }
+                LaunchedEffect(jobs) {
+                    val known = newest
+                    val max = jobs.maxOfOrNull { it.id } ?: return@LaunchedEffect
+                    if (known != null && max > known) focusId = jobs.filter { it.id > known }.minOf { it.id }
+                    newest = maxOf(max, known ?: 0L)
+                }
+
+                // Pictures: ask a site only while its download runs; drop those of removed entries.
+                val pictures = remember { Pictures.of(this@MainActivity) }
+                val nowShown = currentTab == "downloads" && !listOpen
+                LaunchedEffect(jobs, heldForWifi, settings.wifiOnly, nowShown) {
+                    if (!nowShown) return@LaunchedEffect
+                    // Cancelled when the page changes, the app goes to the background or the jobs move on.
+                    repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        try {
+                            pictures.watch(
+                                jobs.filter { it.status == JobStatus.RUNNING }, heldForWifi, settings.wifiOnly
                             )
-                            NavigationBar(
-                                containerColor = GrabbitColors.Glass,
-                                tonalElevation = 0.dp
-                            ) {
-                                NavigationBarItem(
-                                    selected = currentTab == "downloads",
-                                    onClick = { currentTab = "downloads" },
-                                    icon = { Icon(Icons.Default.Download, contentDescription = null) },
-                                    label = { Text("Downloads", maxLines = 1, softWrap = false, fontSize = 11.sp) },
-                                    colors = navItemColors
-                                )
-                                NavigationBarItem(
-                                    selected = currentTab == "browser",
-                                    onClick = { currentTab = "browser" },
-                                    icon = { Icon(Icons.Default.Language, contentDescription = null) },
-                                    label = { Text("Browser", maxLines = 1, softWrap = false, fontSize = 11.sp) },
-                                    colors = navItemColors
-                                )
-                                NavigationBarItem(
-                                    selected = currentTab == "compress",
-                                    onClick = { currentTab = "compress" },
-                                    icon = { Icon(Icons.Default.Compress, contentDescription = null) },
-                                    label = { Text("Compress", maxLines = 1, softWrap = false, fontSize = 11.sp) },
-                                    colors = navItemColors
-                                )
-                                NavigationBarItem(
-                                    selected = currentTab == "activity",
-                                    onClick = { currentTab = "activity" },
-                                    icon = { Icon(Icons.Default.Insights, contentDescription = null) },
-                                    label = { Text("Activity", maxLines = 1, softWrap = false, fontSize = 11.sp) },
-                                    colors = navItemColors
-                                )
-                                NavigationBarItem(
-                                    selected = currentTab == "settings",
-                                    onClick = { currentTab = "settings" },
-                                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                                    label = { Text("Settings", maxLines = 1, softWrap = false, fontSize = 11.sp) },
-                                    colors = navItemColors
-                                )
-                            }
+                            awaitCancellation()
+                        } finally {
+                            pictures.watch(emptyList(), heldForWifi, settings.wifiOnly)
+                        }
+                    }
+                }
+                var tidied by remember { mutableStateOf(false) }
+                LaunchedEffect(jobs.isEmpty()) {
+                    if (jobs.isNotEmpty() && !tidied) {
+                        tidied = true
+                        pictures.forgetExcept(jobs)
+                    }
+                }
+
+                val actions = JobActions(
+                    pause = { viewModel.pauseJob(it.id) },
+                    resume = { viewModel.resumeJob(it.id) },
+                    cancel = { viewModel.cancelJob(it.id) },
+                    open = viewModel::openFile,
+                    redownload = viewModel::redownload,
+                    changeQueuedQuality = viewModel::changeQueuedQuality,
+                    editSettings = viewModel::editDownloadSettings,
+                    redownloadWithQuality = viewModel::redownloadWithQuality,
+                    linkCopied = viewModel::onLinkCopied,
+                    openPage = { url ->
+                        viewModel.updateBrowserPage(url)
+                        browserNavToken++
+                        currentTab = "browser"
+                    },
+                    rename = viewModel::renameFile,
+                    share = viewModel::shareFiles
+                )
+
+                // Back: list view to where it was opened (Now, or More's Playlists), More's pages to More, the rest to Now. Screens' own handlers win.
+                BackHandler(enabled = currentTab != "downloads" || listOpen) {
+                    when (currentTab) {
+                        "downloads" -> closeList()
+                        "compress" -> currentTab = compressFrom
+                        "activity", "settings" -> currentTab = "more"
+                        else -> goNow()
+                    }
+                }
+
+                Scaffold(
+                    containerColor = GrabbitColors.Bg,
+                    contentWindowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout),
+                    bottomBar = {
+                        BottomBar(currentTab) { route ->
+                            if (route == "downloads") listOpen = false
+                            currentTab = route
                         }
                     }
                 ) { innerPadding ->
-                    // Consumed, or the screens' own top bars would pad for the status bar a second time.
-                    androidx.compose.foundation.layout.Box(
-                        modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding)
-                    ) {
+                    androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
                         // The Browser tab stays composed under the others: its WebView (page, cookies, running
                         // in-browser downloads) must survive tab switches. Hidden = transparent and swallowing touches.
                         val browserVisible = currentTab == "browser"
                         androidx.compose.foundation.layout.Box(
                             modifier = Modifier
                                 .fillMaxSize()
+                                // Consumed, or the screens' own top bars would pad for the status bar a second time.
+                                .padding(innerPadding)
+                                .consumeWindowInsets(innerPadding)
+                                .imePadding()
                                 .graphicsLayer { alpha = if (browserVisible) 1f else 0f }
                                 .then(if (browserVisible) Modifier else Modifier.pointerInput(Unit) {
                                     awaitPointerEventScope {
@@ -222,11 +269,11 @@ class MainActivity : ComponentActivity() {
                                             headersJson = media.headersJson,
                                             pageUrl = media.pageUrl
                                         )
-                                        currentTab = "downloads"
+                                        goNow()
                                     },
                                     onDownloadCurrentPage = { url, title ->
                                         viewModel.downloadBrowserPage(url, title)
-                                        currentTab = "downloads"
+                                        goNow()
                                     },
                                     onDownloadVideo = { plan, pageUrl, title, ua, onResult ->
                                         viewModel.downloadVideoFromPage(plan, pageUrl, title, ua, onResult)
@@ -249,8 +296,48 @@ class MainActivity : ComponentActivity() {
                                     navToken = browserNavToken
                                 )
                         }
+                        // Now draws behind the status bar; every other page starts below it.
+                        val immersive = currentTab == "downloads" && !listOpen
+                        val pagePadding = if (immersive) {
+                            // The picture runs under the status bar and any side cutout; Now pads its own words.
+                            PaddingValues(bottom = innerPadding.calculateBottomPadding())
+                        } else innerPadding
+                        androidx.compose.foundation.layout.Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(pagePadding)
+                                .consumeWindowInsets(pagePadding)
+                                .imePadding()
+                        ) {
+                        tabs.SaveableStateProvider(if (immersive) "now" else currentTab) {
                         when (currentTab) {
-                            "downloads" -> DownloadsScreen(
+                            "downloads" -> if (!listOpen) {
+                                NowScreen(
+                                jobs = jobs,
+                                focusId = focusId,
+                                onFocus = { focusId = it },
+                                actions = actions,
+                                prompts = prompts,
+                                siteOrder = settings.siteOrder,
+                                heldForWifi = heldForWifi,
+                                engineError = ytDlpInitError,
+                                defaultQuality = settings.maxHeight,
+                                loadSegments = viewModel::segmentsOf,
+                                clipboardBannerUrl = clipboardBannerUrl,
+                                onDismissClipboard = viewModel::dismissClipboardBanner,
+                                onAddLinks = viewModel::addLinks,
+                                onOpenPlaylistUrl = { url ->
+                                    playlistFromBrowser = false
+                                    playlistDialogUrl = url
+                                },
+                                onOpenList = {
+                                    listFromMore = false
+                                    listOpen = true
+                                },
+                                onSelectJob = selectInList
+                                )
+                                JobDialogs(prompts, actions, viewModel::deleteJobs)
+                            } else DownloadsScreen(
                                 jobs = jobs,
                                 heldForWifi = heldForWifi,
                                 prefs = listPrefs,
@@ -271,10 +358,6 @@ class MainActivity : ComponentActivity() {
                                 onResumeAll = viewModel::resumeAll,
                                 onShare = viewModel::shareFiles,
                                 onDelete = viewModel::deleteJobs,
-                                compressedPaths = compressedPaths,
-                                compressStatus = compressStatus,
-                                compressPreset = settings.compressTab ?: settings.compress,
-                                onCompress = viewModel::compressLater,
                                 siteOrder = settings.siteOrder,
                                 siteConcurrency = settings.siteConcurrency,
                                 onSetSiteConcurrency = viewModel::setSiteConcurrency,
@@ -284,23 +367,41 @@ class MainActivity : ComponentActivity() {
                                 onPauseSelected = viewModel::pauseSelected,
                                 onResumeSelected = viewModel::resumeSelected,
                                 onRetryAllFailed = viewModel::retryAllFailed,
-                                actions = JobActions(
-                                    pause = { viewModel.pauseJob(it.id) },
-                                    resume = { viewModel.resumeJob(it.id) },
-                                    cancel = { viewModel.cancelJob(it.id) },
-                                    open = viewModel::openFile,
-                                    redownload = viewModel::redownload,
-                                    changeQueuedQuality = viewModel::changeQueuedQuality,
-                                    editSettings = viewModel::editDownloadSettings,
-                                    redownloadWithQuality = viewModel::redownloadWithQuality,
-                                    linkCopied = viewModel::onLinkCopied,
-                                    openPage = { url ->
-                                        viewModel.updateBrowserPage(url)
-                                        browserNavToken++
-                                        currentTab = "browser"
-                                    },
-                                    rename = viewModel::renameFile
-                                )
+                                actions = actions,
+                                prompts = prompts,
+                                onBack = closeList,
+                                onOpenCompress = {
+                                    compressFrom = "downloads"
+                                    currentTab = "compress"
+                                },
+                                startTab = listTab,
+                                startSelected = listSelect,
+                                onStartConsumed = {
+                                    listTab = null
+                                    listSelect = null
+                                }
+                            )
+                            "library" -> {
+                                LibraryScreen(jobs, actions, prompts, onSelectJob = selectInList)
+                                JobDialogs(prompts, actions, viewModel::deleteJobs)
+                            }
+                            "more" -> MorePage(
+                                onCompress = {
+                                    compressFrom = "more"
+                                    currentTab = "compress"
+                                },
+                                onSites = { currentTab = "activity" },
+                                onPlaylists = {
+                                    listTab = DownloadsTab.PLAYLISTS
+                                    listFromMore = true
+                                    listOpen = true
+                                    currentTab = "downloads"
+                                },
+                                onSettings = { currentTab = "settings" },
+                                canPause = jobs.any { it.status == JobStatus.RUNNING || it.status == JobStatus.QUEUED },
+                                canResume = jobs.any { it.status == JobStatus.PAUSED },
+                                onPauseAll = viewModel::pauseAll,
+                                onResumeAll = viewModel::resumeAll
                             )
                             "compress" -> CompressScreen(
                                 jobs = jobs,
@@ -310,7 +411,7 @@ class MainActivity : ComponentActivity() {
                                 onCompress = viewModel::compressLater,
                                 onQueuedPreset = viewModel::setQueuedCompressPreset,
                                 onCancelCompress = viewModel::cancelCompress,
-                                onBack = { currentTab = "downloads" }
+                                onBack = { currentTab = compressFrom }
                             )
                             "activity" -> ActivityScreen(
                                 jobs = jobs,
@@ -350,6 +451,8 @@ class MainActivity : ComponentActivity() {
                                 onDefaultSiteConcurrentChange = viewModel::setDefaultSiteConcurrent
                             )
                         }
+                        }
+                        }
                     }
                 }
 
@@ -379,7 +482,7 @@ class MainActivity : ComponentActivity() {
                         onDownload = { urls, quality ->
                             viewModel.setIncomingUrl(null)
                             viewModel.addLinks(urls, quality)
-                            currentTab = "downloads"
+                            goNow()
                         },
                         onFetchPlaylist = { url ->
                             viewModel.setIncomingUrl(null)
@@ -404,7 +507,7 @@ class MainActivity : ComponentActivity() {
                         onDownloadSelected = { numbered, quality ->
                             viewModel.downloadSelectedPlaylist(numbered, quality)
                             playlistDialogUrl = null
-                            currentTab = "downloads"
+                            goNow()
                         },
                         onDismiss = {
                             viewModel.clearPlaylistState()

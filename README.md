@@ -114,14 +114,27 @@ uploads page works the same way: raise **List up to** for a long one, narrow it 
 Videos already in your downloads start unchecked. Where `yt-dlp` cannot list a page, Grabbit reads
 the video links on it, which is a guess: check the selection.
 
+## The window
+
+**Now** shows the download you are watching as a full-window picture that sharpens as the file
+arrives, with everything unfinished in a strip below it and a field to paste links into. The other
+pages are along the top: Library, Playlists, Compress, Sites, Schedule and Settings. `Ctrl+K`
+searches every command. The look is dark only.
+
+The pictures are the site's own preview picture (asked for, without cookies, only while the
+download runs and never on a metered connection you are waiting out) or a frame of the finished
+file. Set `GRABBIT_NO_PICTURE_LOOKUPS=1` to never ask a site for one.
+
 ## The list
 
-Filter it with the **All**, **Active**, **Done** and **Failed** buttons, by type or site, or by
-searching; click **Name**, **Size** or **Added** to sort. Right-click a download, or use **More**,
-to rename it, copy its link, open the page it came from or download it again. **Remove** keeps
-finished files unless you tick **Also delete the downloaded files**. In **Settings** you can set
-the default quality and have downloads wait while the system calls the connection metered. At
-most two video pages download at once, and H.264/AAC is preferred so files play everywhere.
+`Ctrl+J`, or the list button beside the strip, shows every download as a table. Filter it with the
+**All**, **Active**, **Done** and **Failed** buttons, by type or site, or by searching; click
+**Name**, **Size** or **Added** to sort. Right-click a download, or use **More**, to rename it, copy
+its link, open the page it came from, download it again, or resume or pause one site only.
+**Remove** keeps finished files unless you tick **Also delete the downloaded files**. In
+**Settings** you can set the default quality and have downloads wait while the system calls the
+connection metered. At most two video pages download at once, and H.264/AAC is preferred so files
+play everywhere.
 
 ## Good to know
 

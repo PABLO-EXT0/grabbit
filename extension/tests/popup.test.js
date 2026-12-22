@@ -116,11 +116,15 @@ test("popup sends all detected items and toggles prioritize-site persistence saf
 
   const sendAll = dom.querySelector("#send-all");
   assert.equal(sendAll.hidden, false);
-  assert.match(sendAll.textContent, /Send all detected \(2\)/);
+  assert.equal(sendAll.textContent, "Download both");
+  const [lead, second] = dom.querySelector("#items").children;
+  assert.equal(lead.className, "lead");
+  assert.equal(second.className, "row");
 
   await sendAll.dispatch("click");
   const downloads = sent.filter((m) => m.type === "download");
   assert.equal(downloads.length, 2);
+  assert.equal(dom.querySelector("#queue-status").textContent, "Grabbit is running");
   assert.deepEqual(
     downloads.map((m) => m.url),
     ["https://video.example/one.mp4", "https://video.example/two.mp4"],
@@ -135,4 +139,47 @@ test("popup sends all detected items and toggles prioritize-site persistence saf
   await prioritize.dispatch("click");
   assert.equal(prioritize.getAttribute("aria-pressed"), "false");
   assert.deepEqual(local.prioritizedSites, []);
+});
+
+test("an unreachable app and a protected video are said plainly", async () => {
+  const dom = makeDom();
+  let error = "Could not reach Grabbit: Specified native messaging host not found.";
+  globalThis.document = dom;
+  globalThis.window = { close() {} };
+  globalThis.chrome = {
+    tabs: { query: async () => [{ id: 3, url: "https://v.example/x" }] },
+    storage: {
+      local: { get: async () => ({}), set: async () => {} },
+      session: {
+        get: async () => ({ "tab:3": [{ url: "https://v.example/one.mp4", kind: "video", size: 1024 * 1024, tabTitle: "One" }] }),
+        onChanged: { addListener() {} },
+      },
+    },
+    runtime: {
+      getManifest: () => ({ version: "1.0.0" }),
+      sendMessage: async (msg) => (msg.type === "download" ? { ok: false, error } : { ok: false }),
+    },
+  };
+  await import("../popup.js?case=errors");
+  assert.equal(dom.querySelector("#send-all").hidden, true);
+  const li = dom.querySelector("#items").children[0];
+  const [button] = li.children[2].children;
+  await button.dispatch("click");
+  assert.equal(dom.querySelector("#queue-bar").getAttribute("data-state"), "offline");
+  assert.equal(button.hidden, false);
+  error = "Protected (DRM) content can't be downloaded";
+  await button.dispatch("click");
+  assert.equal(button.hidden, true);
+  assert.match(li.className, /locked/);
+});
+
+test("the film leader keeps a site's tones and names the file type", async () => {
+  const { leaderLabel, mix, toneOf } = await import("../leader.js");
+  assert.deepEqual(await toneOf("a.com"), await toneOf("a.com"));
+  assert.equal(mix(["#000000", "#ffffff"], 0.5), "#808080");
+  assert.equal(leaderLabel({ kind: "video", url: "https://a/x.webm?t=1" }), "WEBM");
+  assert.equal(leaderLabel({ kind: "video", url: "https://a/videoplayback", contentType: "video/mp4" }), "MP4");
+  assert.equal(leaderLabel({ kind: "audio", url: "https://a/stream" }), "AUDIO");
+  assert.equal(leaderLabel({ kind: "hls", url: "https://a/x.m3u8" }), "HLS");
+  assert.equal(leaderLabel({ kind: "page", url: "https://a/watch" }), "VIDEO");
 });

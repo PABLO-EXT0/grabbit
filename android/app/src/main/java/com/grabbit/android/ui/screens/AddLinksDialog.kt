@@ -4,9 +4,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
@@ -25,6 +27,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.grabbit.android.core.Links
 import com.grabbit.android.core.Quality
+import com.grabbit.android.ui.common.Segmented
+import com.grabbit.android.ui.common.FlatButton
 import com.grabbit.android.ui.theme.GrabbitColors
 
 @Composable
@@ -41,16 +45,18 @@ fun AddLinksDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = GrabbitColors.Glass,
-        title = { Text("Add links", color = GrabbitColors.Text) },
+        containerColor = GrabbitColors.Surface,
+        title = {
+            Text("Add links", style = MaterialTheme.typography.headlineSmall, color = GrabbitColors.Text)
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = text,
                     onValueChange = { text = it },
                     label = { Text("One link per line") },
-                    minLines = 3,
-                    maxLines = 8,
+                    minLines = 2,
+                    maxLines = 5,
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (text.isNotBlank() && links.isEmpty()) {
@@ -60,13 +66,17 @@ fun AddLinksDialog(
                         color = GrabbitColors.Warning
                     )
                 }
-                QualitySelector(quality = quality, onSelect = { quality = it })
+                // Same order and wrapping as in Settings.
+                Segmented(Quality.options, quality, { quality = it }, columns = 3)
             }
         },
         confirmButton = {
-            Button(onClick = { onDownload(links, quality) }, enabled = links.isNotEmpty()) {
-                Text(if (links.size > 1) "Download ${links.size}" else "Download")
-            }
+            FlatButton(
+                if (links.size > 1) "Download ${links.size}" else "Download",
+                { onDownload(links, quality) },
+                main = true,
+                enabled = links.isNotEmpty()
+            )
         },
         dismissButton = {
             Row {
