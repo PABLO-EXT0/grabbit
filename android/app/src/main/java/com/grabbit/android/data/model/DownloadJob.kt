@@ -43,7 +43,9 @@ data class DownloadJob(
     val error: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     /** CompressMode name chosen for this job's Compress-tab run; null means use the Compress tab preset. */
-    val compressPreset: String? = null
+    val compressPreset: String? = null,
+    /** "validator\nlink" of the file the saved ranges came from (ETag or Last-Modified), so a resume can tell. */
+    val resumeTag: String? = null
 )
 
 @Entity(
