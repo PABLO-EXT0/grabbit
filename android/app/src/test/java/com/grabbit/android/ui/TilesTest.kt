@@ -64,4 +64,12 @@ class TilesTest {
         assertEquals(450, cell.width)
         assertEquals(900, cell.height)
     }
+
+    @Test
+    fun containKeepsTheWholeImageInsideTheArea() {
+        // A 16:9 picture on a tall phone screen: full width, centred with bars above and below.
+        assertEquals(Cell(0, 323, 450, 253), Tiles.contain(1600, 900, 450, 900))
+        // A tall picture on a wide area: full height, centred with bars at the sides.
+        assertEquals(Cell(125, 0, 50, 100), Tiles.contain(100, 200, 300, 100))
+    }
 }

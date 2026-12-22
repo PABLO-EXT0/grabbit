@@ -270,7 +270,8 @@ private fun Stage(job: DownloadJob?, segments: List<SegmentEntity>) {
     }
     key(job.id) {
         val picture = rememberPicture(job, small = false, leaderSize = IntSize(720, 1280), leaderCentre = 0.3f)
-        MosaicImage(picture, Tiles.filled(job, segments), Modifier.fillMaxSize(), flash = true)
+        // Fit, not cover: the whole thumbnail shows, desktop-shaped or not.
+        MosaicImage(picture, Tiles.filled(job, segments), Modifier.fillMaxSize(), flash = true, fit = true)
     }
 }
 
