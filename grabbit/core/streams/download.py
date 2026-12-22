@@ -334,7 +334,13 @@ class _Stream:
             url, iv = part.key
             temporary.write_bytes(_decrypt(temporary.read_bytes(), self.keys[url], iv))
         if not part.continues and not _media(_head(temporary)):
-            raise _BadPart("Unsupported segment format: not video or audio")
+            # A wrong key usually fails the padding check, but valid-looking padding can
+            # still pass it and leave junk here: for an encrypted segment, say so.
+            raise _BadPart(
+                "Could not decrypt a segment: wrong key or damaged data"
+                if part.key
+                else "Unsupported segment format: not video or audio"
+            )
         with open(temporary, "rb+") as handle:
             sync_data(handle.fileno())
         replace(temporary, file)
