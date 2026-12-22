@@ -3,6 +3,7 @@
 import gc
 import os
 import re
+import sys
 import tempfile
 import threading
 import time
@@ -12,11 +13,22 @@ from pathlib import Path
 import pytest
 
 MB = 1024 * 1024
+QEVENT_DEFERRED_DELETE = 52  # not imported: most tests run without Qt
 
 # Shiboken 6.12 queues the Qt objects a collection finds on another thread and walks that queue
 # unguarded; another one found meanwhile moves it, and Python segfaults. Tests drop whole windows as
 # garbage and serve files from threads, so collect only here, on the main thread, between tests.
 gc.disable()
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_teardown():
+    # A closed dialog waits for the event loop to delete it, and its connections may hold the last
+    # reference to its window. Finish it while the test still holds the window: later, deleting the
+    # dialog frees the window, which deletes the dialog again. The app keeps its window until exit.
+    widgets = sys.modules.get("PySide6.QtWidgets")
+    if widgets and (app := widgets.QApplication.instance()):
+        app.sendPostedEvents(None, QEVENT_DEFERRED_DELETE)
 
 
 def pytest_runtest_logfinish():
