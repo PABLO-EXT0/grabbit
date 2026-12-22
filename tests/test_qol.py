@@ -106,7 +106,8 @@ def test_schedule_rejects_bad_times(bad):
 
 def test_settings_roundtrip_and_defaults():
     settings = Settings()
-    assert settings.takeover_min_bytes == 10 * MIB
+    # a setting nothing read was removed; files written with it still load
+    assert Settings.from_json('{"takeover_min_bytes": 5, "compress": "small"}').compress == "small"
     assert settings.theme == "dark"
     assert [p.name for p in settings.profiles] == ["Unlimited", "Work", "Night"]
     settings.schedule = [ScheduleRule("22:00", "06:00", (4, 5))]
@@ -122,7 +123,6 @@ def test_settings_validation():
         {"theme": "auto"},
         {"on_queue_finish": "explode"},
         {"active_profile": "Nope"},
-        {"takeover_min_bytes": -1},
         {"site_rules": [SiteRule(profile="Nope")]},
         {"site_rules": [SiteRule(max_segments=99)]},
         {"profiles": [SpeedProfile("A", 1), SpeedProfile("A", 2)], "active_profile": "A"},

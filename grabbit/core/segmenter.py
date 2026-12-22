@@ -71,6 +71,10 @@ def split(size: int, count: int) -> list[Segment]:
     return [Segment(start, stop) for start, stop in pairwise(bounds)]
 
 
+def _asks_to_wait(error: FetchError) -> bool:
+    return error.status == 429 or (error.status == 503 and error.retry_after is not None)
+
+
 async def retrying(attempt, progress: Callable[[], int], retries: int, backoff: float):
     """Run `attempt` with exponential backoff; failures that made progress start over."""
     failures = 0
@@ -79,8 +83,8 @@ async def retrying(attempt, progress: Callable[[], int], retries: int, backoff: 
         try:
             return await attempt()
         except (httpx.TransportError, FetchError) as error:
-            if isinstance(error, FetchError) and not error.retryable:
-                raise
+            if isinstance(error, FetchError) and (not error.retryable or _asks_to_wait(error)):
+                raise  # a site asking us to slow down is left to the queue, which waits
             failures = 1 if progress() > before else failures + 1
             if failures > retries:
                 raise
