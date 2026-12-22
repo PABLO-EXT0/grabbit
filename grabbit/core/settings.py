@@ -80,7 +80,6 @@ class Settings:
     schedule: list[ScheduleRule] = field(default_factory=list)  # empty: always on
     on_queue_finish: str = "none"  # one of schedule.ON_FINISH
     site_rules: list[SiteRule] = field(default_factory=list)  # the first match wins
-    takeover_min_bytes: int = 10 * MIB  # browser downloads smaller than this are left alone
     theme: str = "dark"
     compress: str = "off"  # re-encode finished videos to H.265; one of COMPRESS: the default preset
     compress_tab: str = ""  # the Compress tab's own preset; "" follows `compress`
@@ -106,8 +105,6 @@ class Settings:
             rule.validate()
             if rule.profile and rule.profile not in names and rule.profile != UNLIMITED:
                 raise ValueError(f"no speed profile {rule.profile!r}")
-        if self.takeover_min_bytes < 0:
-            raise ValueError("takeover_min_bytes can't be negative")
         if self.theme not in THEMES:
             raise ValueError(f"theme must be one of {', '.join(THEMES)}")
         if self.compress not in COMPRESS:
