@@ -116,3 +116,59 @@ async def test_progress_is_reported(video):
     result = await compress_video(video, "balanced", FFMPEG, on_progress=seen.append)
     assert result.status == "compressed"
     assert seen and all(0 <= f <= 1 for f in seen)
+
+
+async def test_a_partly_readable_video_keeps_the_original(video, tmp_path):
+    subprocess.run(  # noqa: ASYNC221
+        ["ffmpeg", "-v", "error", "-i", str(video), "-c", "copy", "-movflags", "+faststart",
+         str(tmp_path / "fast.mp4")],
+        check=True,
+    )  # fmt: skip
+    data = (tmp_path / "fast.mp4").read_bytes()
+    broken = tmp_path / "broken.mp4"
+    broken.write_bytes(data[: len(data) // 2])
+    result = await compress_video(broken, "balanced", FFMPEG)
+    assert result.status == "failed" and "damaged" in result.reason
+    assert broken.read_bytes() == data[: len(data) // 2]
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+async def test_a_copy_that_is_too_short_is_refused(video, monkeypatch):
+    from grabbit.core import compress
+
+    real = compress._run_ffmpeg
+
+    async def short(command, on_progress, total):
+        return await real([*command[:-1], "-t", "1", command[-1]], on_progress, total)
+
+    monkeypatch.setattr(compress, "_run_ffmpeg", short)
+    result = await compress_video(video, "balanced", FFMPEG)
+    assert result.status == "failed" and "long" in result.reason
+    assert not list(video.parent.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("name", ["a.zip", "a.pdf", "a.zip.part", "a", "photo.jpg", "photo"])
+async def test_what_is_not_a_video_is_skipped(tmp_path, name):
+    path = tmp_path / name
+    if name.startswith("photo"):
+        ffmpeg(tmp_path, "-f", "lavfi", "-i", "testsrc2=size=640x480", "-frames:v", "1",
+               "-f", "image2", "-c:v", "mjpeg", str(path))  # fmt: skip
+    else:
+        path.write_bytes(b"PK\x03\x04 nothing to watch" * 100)
+    result = await compress_video(path, "balanced", FFMPEG)
+    assert (result.status, result.reason) == ("skipped", "not a video")
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["-pix_fmt", "yuv420p10le"],
+        ["-pix_fmt", "yuv420p", "-color_trc", "smpte2084"],
+    ],
+)
+async def test_ten_bit_and_hdr_video_is_left_alone(tmp_path, extra):
+    path = tmp_path / "deep.mp4"
+    ffmpeg(tmp_path, "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=15:duration=1",
+           "-c:v", "libx264", "-preset", "ultrafast", *extra, str(path))  # fmt: skip
+    result = await compress_video(path, "balanced", FFMPEG)
+    assert result.status == "skipped" and "10-bit or HDR" in result.reason

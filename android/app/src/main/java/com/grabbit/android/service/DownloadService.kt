@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import com.grabbit.android.GrabbitApp
 import com.grabbit.android.MainActivity
 
 class DownloadService : Service() {
@@ -39,18 +40,36 @@ class DownloadService : Service() {
                 val progress = intent?.getIntExtra(EXTRA_PROGRESS, 0) ?: 0
                 val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Downloading…"
                 val notification = buildNotification(activeCount, progress, title)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(
-                        NOTIFICATION_ID,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                    )
-                } else {
-                    startForeground(NOTIFICATION_ID, notification)
+                val started = runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        startForeground(
+                            NOTIFICATION_ID,
+                            notification,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                        )
+                    } else {
+                        startForeground(NOTIFICATION_ID, notification)
+                    }
                 }
+                // Refused: the background time is used up, or Android does not allow a start right now.
+                if (started.isFailure) {
+                    releaseLocks()
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                // No intent: Android brought the process back after killing it. The queue decides what goes on.
+                if (intent == null) (application as? GrabbitApp)?.downloadManager?.pumpQueue()
             }
         }
-        return START_NOT_STICKY
+        return START_STICKY
+    }
+
+    /** Android 15 allows data-sync services 6 hours a day in the background and crashes one that stays on. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        releaseLocks()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+        (application as? GrabbitApp)?.downloadManager?.onBackgroundTimeout()
     }
 
     override fun onDestroy() {
@@ -70,13 +89,7 @@ class DownloadService : Service() {
         }
         if (wifiLock?.isHeld != true) {
             val wm = applicationContext.getSystemService(WifiManager::class.java)
-            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-            } else {
-                @Suppress("DEPRECATION")
-                WifiManager.WIFI_MODE_FULL_HIGH_PERF
-            }
-            wifiLock = wm?.createWifiLock(mode, "Grabbit::DownloadWifiLock")?.apply {
+            wifiLock = wm?.createWifiLock(WIFI_LOCK_MODE, "Grabbit::DownloadWifiLock")?.apply {
                 setReferenceCounted(false)
                 acquire()
             }
@@ -133,6 +146,10 @@ class DownloadService : Service() {
     }
 
     companion object {
+        // Not low-latency: Android applies that one only while the app is on screen. (From Android 14 on the
+        // system treats this mode as low-latency too, and offers no lock that works with the screen off.)
+        @Suppress("DEPRECATION")
+        internal const val WIFI_LOCK_MODE = WifiManager.WIFI_MODE_FULL_HIGH_PERF
         private const val CHANNEL_ID = "grabbit_downloads"
         private const val NOTIFICATION_ID = 1001
         private const val ACTION_START = "com.grabbit.android.action.START"

@@ -29,11 +29,31 @@ object RetryPolicy {
     fun shouldRetry(error: Throwable, attemptsSoFar: Int): Boolean =
         attemptsSoFar < MAX_RETRIES && isInterruption(error)
 
-    fun isInterruption(error: Throwable): Boolean {
-        val chain = generateSequence(error) { it.cause?.takeIf { c -> c !== it } }.take(6).toList()
+    /** What to do with a failed download. */
+    enum class Next { RETRY, WAIT_FOR_NETWORK, FAIL }
+
+    /**
+     * With no connection there is nothing to count tries against: anything but a genuine failure waits for it.
+     * Online, an interruption gets [MAX_RETRIES] tries.
+     */
+    fun next(error: Throwable, attemptsSoFar: Int, online: Boolean): Next = when {
+        !online && !isGenuine(error) -> Next.WAIT_FOR_NETWORK
+        shouldRetry(error, attemptsSoFar) -> Next.RETRY
+        else -> Next.FAIL
+    }
+
+    private fun chain(error: Throwable) = generateSequence(error) { it.cause?.takeIf { c -> c !== it } }.take(6).toList()
+
+    private fun isGenuine(error: Throwable): Boolean {
+        val chain = chain(error)
         val text = chain.joinToString(" | ") { it.message.orEmpty() }.lowercase()
-        if (GENUINE_MARKERS.any { it in text }) return false
-        if (chain.any { it is FileNotFoundException }) return false
+        return GENUINE_MARKERS.any { it in text } || chain.any { it is FileNotFoundException }
+    }
+
+    fun isInterruption(error: Throwable): Boolean {
+        if (isGenuine(error)) return false
+        val chain = chain(error)
+        val text = chain.joinToString(" | ") { it.message.orEmpty() }.lowercase()
         if (chain.any { it is IOException }) return true
         return INTERRUPT_MARKERS.any { it in text }
     }

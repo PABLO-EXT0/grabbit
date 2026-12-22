@@ -159,10 +159,14 @@ class AppService:
 
         `filename_hint` may come from a web page: only its last path component is used.
         """
-        folder = Path(folder or self.settings.folder).expanduser()
+        # A value nobody chose (none, or just the app's own default) is left to the site's
+        # rule; anything else the user picked wins over it.
+        rule = self.manager.rule_for(url)
+        folder = self._folder(rule, folder)
         # An empty name leaves a trailing separator, which tells the engine "directory".
         dest = os.path.join(folder, safe_name(filename_hint or ""))
-        segments = self.settings.segments if segments is None else segments
+        if segments is None or (rule and rule.max_segments and segments == self.settings.segments):
+            segments = None if rule and rule.max_segments else self.settings.segments
         return self.manager.add(
             url,
             headers,
@@ -177,6 +181,15 @@ class AppService:
             needs_link=needs_link,
         )
 
+    def _folder(self, rule, folder: Path | str | None) -> Path:
+        """Where a download goes: the folder asked for, else the site rule's, else the app's."""
+        chosen = Path(folder).expanduser() if folder else None
+        if chosen is None or chosen == self.settings.folder:
+            if rule and rule.folder:
+                return Path(rule.folder).expanduser()
+            return self.settings.folder
+        return chosen
+
     def add_entry(
         self, entry: Entry, title: str | None, folder: Path | str, max_height: int | None
     ) -> int:
@@ -185,8 +198,8 @@ class AppService:
         kind = entry.kind
         if max_height == 0 and category(f"x{ext}") != "Audio":
             url, ext, kind = entry.url, ".m4a", "ytdlp"  # yt-dlp takes the sound out
-        folder = Path(folder or self.settings.folder)
         if title is not None:
+            folder = self._folder(self.manager.rule_for(url), folder)
             folder /= folder_name(title)
         return self.add_download(
             url,

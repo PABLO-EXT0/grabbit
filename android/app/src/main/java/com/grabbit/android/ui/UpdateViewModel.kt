@@ -9,6 +9,7 @@ import com.grabbit.android.core.Release
 import com.grabbit.android.core.UpdateException
 import com.grabbit.android.core.Updater
 import com.grabbit.android.service.InstallReceiver
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -68,7 +69,7 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
         if (_state.value.busy) return
         _state.update { it.copy(busy = true, prompt = false, status = "Downloading…") }
         viewModelScope.launch {
-            val status = try {
+            val status = installStatus {
                 withContext(Dispatchers.IO) {
                     folder.deleteRecursively()
                     var shown = -1L
@@ -82,15 +83,22 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                     InstallReceiver.install(getApplication(), apk, release.version)
                     folder.deleteRecursively() // the installer has its own copy
                 }
-                "Confirm the installation to finish."
-            } catch (e: UpdateException) {
-                e.message
-            } catch (e: java.io.IOException) {
-                "The update failed: ${e.message}"
             }
             _state.update { it.copy(busy = false, status = status) }
         }
     }
 
     fun dismiss() = _state.update { it.copy(prompt = false) }
+}
+
+/** Runs an update install and says how it went. The installer also throws runtime errors, which must not crash. */
+internal suspend fun installStatus(install: suspend () -> Unit): String? = try {
+    install()
+    "Confirm the installation to finish."
+} catch (e: CancellationException) {
+    throw e
+} catch (e: UpdateException) {
+    e.message
+} catch (e: Exception) {
+    "The update failed: ${e.message ?: e.javaClass.simpleName}"
 }

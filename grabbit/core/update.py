@@ -1,8 +1,9 @@
 """Updating the installed program from a GitHub release.
 
-Only the latest release's version and files are asked for. A download is installed after it
-matches the release's SHA256SUMS, unpacks inside its own folder and answers `--version`; then
-a helper script waits for Grabbit to quit and runs the release's own install script.
+Only the latest release's version and files are asked for. A download is installed after the
+release's SHA256SUMS proves to be signed with Grabbit's release key and lists it, it unpacks
+inside its own folder and answers `--version`; then a helper script waits for Grabbit to quit
+and runs the release's own install script.
 """
 
 import asyncio
@@ -22,6 +23,7 @@ from pathlib import Path, PurePosixPath
 
 import httpx
 
+from . import signature
 from .osutil import WINDOWS, data_dir, quiet, start_detached, update_marker, windows_root
 
 REPOSITORY = "PABLO-EXT0/grabbit"
@@ -29,6 +31,7 @@ LATEST = f"https://api.github.com/repos/{REPOSITORY}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{REPOSITORY}/releases/latest"
 ASSET = "Grabbit-windows-x64.zip" if WINDOWS else "grabbit-linux-x64.tar.gz"
 SUMS = "SHA256SUMS"
+SIGNATURE = "SHA256SUMS.sig"
 MAX_SIZE = 1 << 30  # far above any release
 # What a release must hold before the installed program is touched.
 NEEDED = (
@@ -96,13 +99,18 @@ async def fetch(
     work: Path,
     report: Callable[[int, int], None] = lambda done, total: None,
 ) -> Path:
-    """Download this platform's archive into `work`; it is kept only if SHA256SUMS matches."""
-    if missing := [name for name in (SUMS, ASSET) if name not in release.assets]:
+    """Download this platform's archive into `work`; it is kept only if it matches a
+    SHA256SUMS that carries the release key's signature."""
+    if missing := [name for name in (SUMS, SIGNATURE, ASSET) if name not in release.assets]:
         raise UpdateError(f"Release {release.version} has no {' or '.join(missing)}.")
     target = work / ASSET
     try:
         response = await http.get(release.assets[SUMS])
         response.raise_for_status()
+        signed = await http.get(release.assets[SIGNATURE])
+        signed.raise_for_status()
+        if not signature.verify(response.content, signed.content):
+            raise UpdateError(f"{SUMS} is not signed with Grabbit's release key: not installing.")
         sums = dict(re.findall(r"(?m)^([0-9a-fA-F]{64}) [ *](.+?)\r?$", response.text))
         wanted = next((digest for digest, name in sums.items() if name == ASSET), None)
         if wanted is None:

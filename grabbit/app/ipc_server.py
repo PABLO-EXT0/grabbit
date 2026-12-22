@@ -24,6 +24,7 @@ from grabbit.core.api import _web_url
 from grabbit.core.osutil import BINARY, find_tool, replace, try_lock
 from grabbit.core.playlist import MEDIA_SUFFIXES
 from grabbit.core.probe import safe_name
+from grabbit.core.settings import normalize_host
 from grabbit.core.streams.base import title_name
 from grabbit.host import host
 from grabbit.host.host import socket_path
@@ -33,6 +34,7 @@ from .service import AppService
 LIMIT = 8 << 20  # escaping can make a request several times the browser message's size
 READ_TIMEOUT = 10
 MAX_BATCH = 200
+_removing: set[asyncio.Task] = set()  # held so they are not collected half way
 
 
 def claim() -> IO | None:
@@ -150,6 +152,12 @@ def _answer(service: AppService, show, playlist, line: bytes) -> dict:
             return {"ok": True}
         if kind == "status":  # how a job is doing, so the extension can add the next video after it
             return _status(service, message)
+        if kind == "queue_status":
+            return _queue_status(service, _text(message, "host"))
+        if kind == "prioritize_site":
+            return _prioritize(service, message)
+        if kind == "abandon":  # the browser keeps a download it had offered us
+            return _abandon(service, message)
         if kind == "playlist":  # only opens the dialog: the user still picks and confirms
             url = _text(message, "url")
             if _web_url(url) is None:
@@ -198,13 +206,54 @@ def _status(service: AppService, message: dict) -> dict:
     return reply
 
 
+def _queue_status(service: AppService, site: str) -> dict:
+    jobs = service.manager.list()
+    target = normalize_host(site)
+    return {
+        "ok": True,
+        "active": sum(j.status == "running" for j in jobs),
+        "queued": sum(j.status == "queued" for j in jobs),
+        "prioritized": bool(target) and service.site_order[:1] == [target],
+    }
+
+
+def _prioritize(service: AppService, message: dict) -> dict:
+    site = normalize_host(_text(message, "host"))
+    if not site or len(site) > 253:
+        raise ValueError("host must be a site name")
+    if message.get("prioritized") is False:
+        service.set_site_order([entry for entry in service.site_order if entry != site])
+    else:
+        service.prioritize_site(site)
+    return {"ok": True}
+
+
+def _abandon(service: AppService, message: dict) -> dict:
+    """Drop a job that has received nothing; otherwise say how much it has."""
+    job_id = _job_id(message)
+    try:
+        job = service.manager.get(job_id)
+    except KeyError:
+        return {"ok": True, "downloaded": 0}
+    if job.downloaded or job.status == "done":
+        return {"ok": True, "downloaded": job.downloaded or 1}
+    task = asyncio.get_running_loop().create_task(service.manager.remove(job_id))
+    _removing.add(task)
+    task.add_done_callback(_removing.discard)
+    return {"ok": True, "downloaded": 0}
+
+
 def _add(service: AppService, message: dict) -> int:
     url = _text(message, "url")
     if _text(message, "kind") == "page":
         if not find_tool("yt-dlp"):
             raise ValueError("No downloadable stream found on this page. Install yt-dlp to try it.")
         return service.add_download(
-            url, kind="ytdlp", page_url=url, title=title_name(_text(message, "title")) or None
+            url,
+            kind="ytdlp",
+            page_url=url,
+            title=title_name(_text(message, "title")) or None,
+            max_height=service.settings.quality,
         )
     if message.get("needs_link") is True:  # a video page: the browser sends the file's link later
         return service.add_download(
@@ -217,6 +266,7 @@ def _add(service: AppService, message: dict) -> int:
             needs_link=True,
         )
     stream = _text(message, "kind") in ("hls", "dash")
+    quality = service.settings.quality if stream else None
     headers = message.get("headers") or {}
     if not isinstance(headers, dict) or not all(isinstance(v, str) for v in headers.values()):
         raise ValueError("headers must be an object of strings")
@@ -232,10 +282,12 @@ def _add(service: AppService, message: dict) -> int:
         url,
         headers,
         # a download taken over from the browser already has a name
-        safe_name(_text(message, "filename")) or _file_name(_text(message, "title"), url, stream),
+        safe_name(_text(message, "filename"))
+        or _file_name(_text(message, "title"), url, stream, audio=quality == 0),
         kind="stream" if stream else "file",
         page_url=_text(message, "page_url") or None,
         dedupe=message.get("dedupe") is True,
+        max_height=quality,
     )
 
 
@@ -248,9 +300,13 @@ def _text(message: dict, key: str) -> str:
     return value
 
 
-def _file_name(title: str, url: str, stream: bool) -> str | None:
+def _file_name(title: str, url: str, stream: bool, *, audio: bool = False) -> str | None:
     """The page title plus the media extension. None lets the engine pick a name."""
-    suffix = ".mp4" if stream else PurePosixPath(urlsplit(url).path).suffix.lower()
+    suffix = (
+        (".m4a" if audio else ".mp4")
+        if stream
+        else PurePosixPath(urlsplit(url).path).suffix.lower()
+    )
     if suffix not in MEDIA_SUFFIXES:
         return None
     title = title.encode(errors="replace").decode()  # lone surrogates can't be stored

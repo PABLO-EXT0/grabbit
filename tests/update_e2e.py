@@ -19,7 +19,8 @@ import threading
 from pathlib import Path
 
 from grabbit import __version__
-from grabbit.core import osutil, update
+from grabbit.core import osutil, signature, update
+from tests import signing
 from tests.conftest import FileServer
 from tests.e2e import isolate, listening, send, wait
 from tests.test_update import plain
@@ -49,7 +50,9 @@ async def run(home: Path, archive: Path) -> None:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     digest = hashlib.sha256(server.files[update.ASSET]).hexdigest()
     server.files["SHA256SUMS"] = f"{digest}  {update.ASSET}\n".encode()
-    names = (update.ASSET, "SHA256SUMS")
+    server.files["SHA256SUMS.sig"] = signing.sign(server.files["SHA256SUMS"])
+    signature.PUBLIC_KEY = signing.public_key()  # this run only: the check itself stays real
+    names = (update.ASSET, "SHA256SUMS", "SHA256SUMS.sig")
     assets = [{"name": n, "browser_download_url": server.url(n)} for n in names]
     latest = {"tag_name": f"v{__version__}", "assets": assets}
     server.files["latest"] = json.dumps(latest).encode()
