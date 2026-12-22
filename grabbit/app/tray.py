@@ -9,6 +9,14 @@ from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 ICON = Path(__file__).with_name("icon.png")
 
 
+def app_icon() -> QIcon:
+    """Window and tray icon. Small sizes have their own drawing: scaled down, the blocks blur."""
+    icon = QIcon(str(ICON))
+    for size in (16, 24, 32):
+        icon.addFile(str(ICON.with_name("icons") / f"app-{size}.png"))
+    return icon
+
+
 class Tray(QObject):
     def __init__(self, window, show):
         super().__init__(window)
@@ -21,7 +29,7 @@ class Tray(QObject):
             self.menu.addMenu(window.profile_menu(self.menu))
         self.menu.addSeparator()
         self.menu.addAction("Quit").triggered.connect(window.quit)
-        self.icon = QSystemTrayIcon(QIcon(str(ICON)), self)
+        self.icon = QSystemTrayIcon(app_icon(), self)
         self.icon.setToolTip("Grabbit")
         self.icon.setContextMenu(self.menu)
         self.icon.activated.connect(self.activated)
