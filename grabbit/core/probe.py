@@ -4,6 +4,7 @@ import re
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from urllib.parse import unquote
 
 import httpx
@@ -13,6 +14,34 @@ from .osutil import portable_name
 SECRET_HEADERS = {"cookie", "authorization", "proxy-authorization"}
 MAX_REDIRECTS = 10
 MAX_NAME_BYTES = 200  # leaves room under the usual 255 for " (n)" and ".part"
+PAGE_TYPES = {"text/html", "application/xhtml+xml"}
+# for a link whose path has no extension
+TYPE_SUFFIXES = {
+    "video/mp4": ".mp4",
+    "video/webm": ".webm",
+    "video/x-matroska": ".mkv",
+    "video/quicktime": ".mov",
+    "video/x-msvideo": ".avi",
+    "video/mp2t": ".ts",
+    "video/x-flv": ".flv",
+    "audio/mpeg": ".mp3",
+    "audio/mp4": ".m4a",
+    "audio/aac": ".aac",
+    "audio/ogg": ".ogg",
+    "audio/wav": ".wav",
+    "audio/flac": ".flac",
+    "audio/webm": ".weba",
+    "image/jpeg": ".jpg",
+    "image/png": ".png",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+    "application/pdf": ".pdf",
+    "application/zip": ".zip",
+    "application/gzip": ".gz",
+    "application/x-7z-compressed": ".7z",
+    "text/plain": ".txt",
+    "text/html": ".html",
+}
 
 
 class FetchError(Exception):
@@ -33,6 +62,25 @@ class FetchError(Exception):
         return self.status is not None and (self.status in (408, 429) or self.status >= 500)
 
 
+class TransientError(FetchError):
+    """A bad answer that may well be good the next time."""
+
+    @property
+    def retryable(self) -> bool:
+        return True
+
+
+def web_page_error() -> FetchError:
+    """A web page where a file should be: almost always an expired link, so it counts as one."""
+    return FetchError("The server answered with a web page instead of the file", 410)
+
+
+def is_web_page(response: httpx.Response) -> bool:
+    """An HTML answer that isn't offered as a file to save."""
+    mime = response.headers.get("Content-Type", "").partition(";")[0].strip().lower()
+    return mime in PAGE_TYPES and "Content-Disposition" not in response.headers
+
+
 @dataclass
 class Info:
     url: str  # after redirects
@@ -43,6 +91,7 @@ class Info:
     content_type: str | None
     etag: str | None
     last_modified: str | None
+    web_page: bool = False  # see is_web_page
 
 
 @asynccontextmanager
@@ -139,7 +188,7 @@ def looks_like_challenge(response: httpx.Response) -> bool:
 async def probe(client: httpx.AsyncClient, url: str, headers: dict[str, str]) -> Info:
     """HEAD, falling back to a one-byte ranged GET when HEAD fails or says too little."""
     async with fetch(client, "HEAD", url, headers) as (response, sent):
-        if response.status_code == 200:
+        if response.status_code == 200 and not is_web_page(response):  # HEAD may err; ask again
             info = _info(response, sent, _length(response), _accepts_bytes(response))
             if info.size is not None and info.accept_ranges:
                 return info
@@ -158,15 +207,22 @@ def _info(response: httpx.Response, sent: dict, size: int | None, ranges: bool) 
     if response.headers.get("Content-Encoding", "identity").lower() != "identity":
         size, ranges = None, False
     url = str(response.url)
+    disposition = response.headers.get("Content-Disposition")
+    name = filename_from(disposition, url)
+    mime = response.headers.get("Content-Type", "").partition(";")[0].strip().lower()
+    named = "filename" in (disposition or "").lower()
+    if not named and not PurePosixPath(name).suffix and mime in TYPE_SUFFIXES:
+        name = safe_name(name + TYPE_SUFFIXES[mime])
     return Info(
         url=url,
         headers=sent,
         size=size,
         accept_ranges=ranges,
-        filename=filename_from(response.headers.get("Content-Disposition"), url),
+        filename=name,
         content_type=response.headers.get("Content-Type"),
         etag=response.headers.get("ETag"),
         last_modified=response.headers.get("Last-Modified"),
+        web_page=is_web_page(response),
     )
 
 
