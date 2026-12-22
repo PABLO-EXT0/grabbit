@@ -369,9 +369,9 @@ def test_compress_page_populates_on_init_and_navigation(tmp_path):
     service = AppService(manager, app_settings)
     window = MainWindow(service)
     try:
-        assert window.compress_page.table.rowCount() == 1
+        assert len(window.compress_page.grid.tiles) == 1
         assert window.compress_page.count_label.text() == "1 video ready"
-        assert window.compress_page.table.item(0, 1).text() == "ready.mp4"
+        assert window.compress_page.grid.tiles[0].title == "ready"
 
         second = tmp_path / "second.mp4"
         second.write_bytes(b"1" * 32)
@@ -379,14 +379,14 @@ def test_compress_page_populates_on_init_and_navigation(tmp_path):
         manager._db.update(second_id, status="done", path=str(second), size=32)
 
         window.show_page("compress")
-        assert window.compress_page.table.rowCount() == 2
+        assert len(window.compress_page.grid.tiles) == 2
         assert window.compress_page.count_label.text() == "2 videos ready"
     finally:
         window.close()
 
 
 def test_compress_page_banner_savings_and_inline_preset(tmp_path):
-    from PySide6.QtWidgets import QApplication, QComboBox
+    from PySide6.QtWidgets import QApplication
 
     from grabbit.app.dialogs import COMPRESS_LABELS
     from grabbit.app.pages import CompressPage
@@ -422,17 +422,19 @@ def test_compress_page_banner_savings_and_inline_preset(tmp_path):
         )
 
         # 2. Live progress bar hidden when idle
-        assert page.active_label.text() == "Idle"
+        assert page.active_label.text() == "No videos yet"
         assert page.active_bar.isHidden()
 
-        # 3. Columns & savings % text when compressed_from > size
-        assert page.table.columnCount() == 5
-        page.hide_done.setChecked(False)
-        assert page.table.item(0, 3).text() == "—"
-        status_text = page.table.item(0, 4).text()
-        assert "→" in status_text and "(-43%)" in status_text
+        def tile():
+            [only] = page.grid.tiles
+            return only
 
-        # 4. Inline QComboBox for queued job updates DB preset and status column
+        # 3. What was saved, when compressed_from > size
+        page.hide_done.setChecked(False)
+        assert "→" in tile().state and "(-43%)" in tile().state
+        assert tile().chip == ""
+
+        # 4. The choice on a queued video's picture updates the database and its words
         manager._db.update(job_id, compress_preset="light")
         called = []
 
@@ -445,34 +447,35 @@ def test_compress_page_banner_savings_and_inline_preset(tmp_path):
         page.apply(CompressEvent(job_id, "queued"))
         assert page.active_label.text() == "1 queued"
         assert page.active_bar.isHidden()
-        assert page.table.item(0, 4).text() == f"Queued ({COMPRESS_LABELS['light']})"
-        combo = page.table.cellWidget(0, 3)
-        assert isinstance(combo, QComboBox)
-        assert combo.currentData() == "light"
-        combo.setCurrentIndex(combo.findData("small"))
+        assert tile().state == f"Queued ({COMPRESS_LABELS['light']})"
+        assert tile().chip == "Light"
+        menu = page.preset_menu(job_id)
+        assert [a.data() for a in menu.actions() if a.isChecked()] == ["light"]
+        next(a for a in menu.actions() if a.data() == "small").trigger()
         assert called == [([job_id], "small")]
-        assert page.table.item(0, 4).text() == f"Queued ({COMPRESS_LABELS['small']})"
+        assert tile().state == f"Queued ({COMPRESS_LABELS['small']})"
 
-        # 5. Live compressing event replaces inline combo with static label and shows progress bar
+        # 5. Compressing: no choice any more, and the progress bar shows
         page.apply(CompressEvent(job_id, "compressing", pct=42))
-        assert page.table.cellWidget(0, 3) is None
-        assert page.table.item(0, 4).text() == "Compressing 42%"
-        assert page.active_label.text() == "Compressing sample.mp4 · 42%"
+        assert tile().chip == ""
+        assert tile().state == "Compressing 42%"
+        assert page.active_label.text() == "Compressing sample.mp4"
+        assert page.stage.detail.text() == "42%"
         assert not page.active_bar.isHidden()
         assert page.active_bar.value() == 42
 
         # 6. Skipped / failed / compressed states
         page.apply(CompressEvent(job_id, "skipped", reason="not smaller"))
-        assert page.table.item(0, 4).text() == "Skipped: not smaller"
-        assert page.active_label.text() == "Idle"
+        assert tile().state == "Skipped: not smaller"
+        assert page.active_label.text() == "Pick videos below"
         assert page.active_bar.isHidden()
 
         page.apply(CompressEvent(job_id, "failed", reason="ffmpeg exited 1"))
-        assert page.table.item(0, 4).text() == "Failed: ffmpeg exited 1"
+        assert tile().state == "Failed: ffmpeg exited 1" and tile().bad
 
         page.apply(CompressEvent(job_id, "compressed", before=120, after=68))
-        assert page.active_label.text() == "Idle"
+        assert page.active_label.text() == "Pick videos below"
         assert page.active_bar.isHidden()
-        assert "→" in page.table.item(0, 4).text() and "(-43%)" in page.table.item(0, 4).text()
+        assert "→" in tile().state and "(-43%)" in tile().state
     finally:
         page.close()

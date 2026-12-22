@@ -57,10 +57,6 @@ DARK = Palette(
     veil="rgba(255, 255, 255, 36)",
     veil_hover="rgba(255, 255, 255, 62)",
 )
-LIGHT = DARK
-THEMES = ("dark",)
-SPACING = {"s1": 4, "s2": 8, "s3": 12, "s4": 16, "s5": 24, "s6": 32}
-RADIUS = {"r1": 3, "r2": 4, "r3": 6}
 ROW_HEIGHT = 40
 PROGRESS_HEIGHT = 6
 MARGIN = 32  # the side margin of every page
@@ -68,8 +64,6 @@ MARGIN = 32  # the side margin of every page
 # Backward-compatible module-level aliases for the dark palette.
 BG = DARK.bg
 SURFACE = DARK.surface
-HOVER = DARK.elevated
-BORDER = DARK.border
 TEXT = DARK.text
 MUTED = DARK.muted
 ACCENT = DARK.accent
@@ -77,16 +71,6 @@ ACCENT_TEXT = DARK.on_accent
 SUCCESS = DARK.success
 DANGER = DARK.danger
 WARNING = DARK.warning
-
-STATUS_COLORS = {
-    "done": SUCCESS,
-    "failed": DANGER,
-    "paused": WARNING,
-    "running": ACCENT,
-    "cancelled": MUTED,
-}
-
-_current = DARK
 
 
 def load_fonts() -> None:
@@ -99,14 +83,8 @@ def load_fonts() -> None:
 
 
 def current() -> Palette:
-    """The active palette (always Big screen dark mode)."""
+    """The active palette: the dark one, the only one."""
     return DARK
-
-
-def use(_palette: Palette) -> None:
-    """Keep the app locked to the Big screen dark palette."""
-    global _current
-    _current = DARK
 
 
 def status_color(status: str, palette: Palette | None = None) -> str:
@@ -119,26 +97,6 @@ def status_color(status: str, palette: Palette | None = None) -> str:
         "queued": p.muted,
         "cancelled": p.muted,
     }.get(status, p.muted)
-
-
-def system_is_dark() -> bool:
-    """Dark mode is the only supported desktop theme."""
-    return True
-
-
-def resolve(_mode: str = "dark") -> Palette:
-    """Always return the Big screen dark palette."""
-    return DARK
-
-
-def apply(app, mode: str = "dark") -> Palette:
-    """Apply the Big screen dark stylesheet to a QApplication."""
-    palette = resolve(mode)
-    use(palette)
-    sheet = stylesheet(palette)
-    if app.styleSheet() != sheet:
-        app.setStyleSheet(sheet)
-    return palette
 
 
 def stylesheet(p: Palette) -> str:
@@ -579,6 +537,3 @@ QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::su
     height: 0;
 }}
 """
-
-
-STYLESHEET = stylesheet(DARK)

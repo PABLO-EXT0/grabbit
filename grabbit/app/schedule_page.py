@@ -182,7 +182,6 @@ class SchedulerPage(Page):
         for action in ON_FINISH:
             self.finish.addItem(FINISH_LABELS[action], action)
         self.finish.setMinimumWidth(300)
-        finish.addStretch(1)
         finish.addWidget(caption)
         finish.addWidget(self.finish)
         finish.addStretch(1)
@@ -193,8 +192,9 @@ class SchedulerPage(Page):
         self.message = label("", "meta", wrap=True)
         self.save_button = button("Save schedule", "accentBtn")
         self.save_button.setDefault(True)
-        save.addWidget(self.message, 1)
+        save.setSpacing(16)
         save.addWidget(self.save_button)
+        save.addWidget(self.message, 1)
         self.head.addLayout(save)
         self.body.addStretch(1)
 

@@ -207,6 +207,8 @@ def runtime_dir(monkeypatch):
         monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
         # nor ask GitHub whether there is a newer version
         monkeypatch.setenv("GRABBIT_NO_UPDATE_CHECK", "1")
+        # nor ask a site for the picture of a download
+        monkeypatch.setenv("GRABBIT_NO_PICTURE_LOOKUPS", "1")
         yield Path(path)
 
 
@@ -214,6 +216,13 @@ def runtime_dir(monkeypatch):
 def home(tmp_path_factory, monkeypatch):
     """An empty home: no test may find the real Firefox profile and its cookies."""
     path = tmp_path_factory.mktemp("home")
-    for name in ("HOME", "USERPROFILE", "XDG_CONFIG_HOME", "APPDATA", "LOCALAPPDATA"):
+    for name in (
+        "HOME",
+        "USERPROFILE",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "APPDATA",
+        "LOCALAPPDATA",
+    ):
         monkeypatch.setenv(name, str(path))
     return path

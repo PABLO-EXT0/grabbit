@@ -6,6 +6,9 @@ has from the first moment. Pictures are a decoration: nothing here may disturb a
 every failure is quiet and ends in the stand-in.
 
 Only the interface uses this module. It reads jobs, never changes them.
+
+No site is asked for anything while a metered connection is being waited out (`hold`), or at all
+when `GRABBIT_NO_PICTURE_LOOKUPS` is set in the environment (the tests set it).
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ import os
 import re
 import weakref
 from collections import OrderedDict
+from functools import partial
 from pathlib import Path
 from urllib.parse import parse_qs, urljoin, urlsplit
 
@@ -35,6 +39,7 @@ log = logging.getLogger(__name__)
 MAX_W, MAX_H = 1280, 720  # what is kept on the disk
 SMALL_W, SMALL_H = 384, 216  # what lists show
 KEEP_LARGE, KEEP_SMALL = 6, 400  # pictures held in memory
+OFF_SWITCH = "GRABBIT_NO_PICTURE_LOOKUPS"  # set to anything: never ask a site for a picture
 PAGE_BYTES, PICTURE_BYTES = 600_000, 8_000_000
 FRAME_SECONDS = 25.0
 YOUTUBE = re.compile(r"(?:^|\.)(?:youtube\.com|youtube-nocookie\.com)$")
@@ -94,15 +99,19 @@ class Pictures(QObject):
 
     changed = Signal(int)
 
-    def __init__(self, folder: Path | None = None, *, network: bool = True):
+    def __init__(self, folder: Path | None = None, *, network: bool | None = None):
         super().__init__()
         self.folder = folder or data_dir() / "pictures"
-        self.network = network  # off: never ask a site for a picture
+        # off: never ask a site for a picture
+        self.network = not os.environ.get(OFF_SWITCH) if network is None else network
+        self.held = False  # a metered connection is being waited out
+        self._stopped = False
         self._large: OrderedDict[str, QImage] = OrderedDict()
         self._small: OrderedDict[str, QImage] = OrderedDict()
         self._missing: set[str] = set()  # looked for on the disk and not there
         self._tried: set[tuple[str, str]] = set()  # (job, source): each is asked once a session
         self._tasks: dict[str, asyncio.Task] = {}
+        self._asking: set[str] = set()  # the lookups among them that talk to a site
         self._gate = asyncio.Semaphore(1)  # one at a time: a decoration waits its turn
 
     # --- handing out
@@ -154,7 +163,7 @@ class Pictures(QObject):
     def want(self, job: Job) -> None:
         """Look for this job's picture in the background, if there is a way not tried yet."""
         key = self.key(job)
-        if key in self._tasks or self.has(job):
+        if self._stopped or key in self._tasks or self.has(job):
             return
         source = self._source(job)
         if source is None or (key, source) in self._tried:
@@ -165,7 +174,14 @@ class Pictures(QObject):
         except RuntimeError:  # no event loop: only stand-ins (for example in a test)
             return
         self._tasks[key] = task
-        task.add_done_callback(lambda _: self._tasks.pop(key, None))
+        if source == "site":
+            self._asking.add(key)
+        task.add_done_callback(partial(self._finished, key))
+
+    def _finished(self, key: str, task: asyncio.Task) -> None:
+        if self._tasks.get(key) is task:
+            del self._tasks[key]
+            self._asking.discard(key)
 
     def _source(self, job: Job) -> str | None:
         if job.status == "done" and job.path:
@@ -173,7 +189,8 @@ class Pictures(QObject):
         # Asked only while the job runs: the site is being talked to anyway, and a long queue
         # must not turn into hundreds of page visits.
         page = job.page_url or (job.url if job.kind == "ytdlp" else "")
-        if self.network and job.status == "running" and page.startswith(("http://", "https://")):
+        online = self.network and not self.held
+        if online and job.status == "running" and page.startswith(("http://", "https://")):
             return "site"
         return None
 
@@ -253,7 +270,11 @@ class Pictures(QObject):
 
     def forget_except(self, jobs: list[Job]) -> None:
         """Delete the pictures of downloads that are no longer listed."""
-        keep = {f"{self.key(job)}.jpg" for job in jobs}
+        keys = {self.key(job) for job in jobs}
+        for key, task in self._tasks.items():
+            if key not in keys:
+                task.cancel()
+        keep = {f"{key}.jpg" for key in keys}
         try:
             for file in self.folder.glob("*.jpg"):
                 if file.name not in keep:
@@ -261,10 +282,26 @@ class Pictures(QObject):
         except OSError:
             log.debug("cannot tidy the pictures", exc_info=True)
 
-    async def close(self) -> None:
-        tasks = list(self._tasks.values())
-        for task in tasks:
+    def hold(self, held: bool) -> None:
+        """While `held`, no site is asked; lookups under way are dropped and tried later."""
+        if held == self.held:
+            return
+        self.held = held
+        if held:
+            for key in self._asking:
+                self._tasks[key].cancel()
+                self._tried.discard((key, "site"))
+
+    def stop(self) -> None:
+        """Start nothing more and drop what is under way: the app is quitting."""
+        self._stopped = True
+        for task in self._tasks.values():
             task.cancel()
+
+    async def close(self) -> None:
+        """Like `stop`, and wait until the lookups (and any ffmpeg they run) have ended."""
+        tasks = list(self._tasks.values())
+        self.stop()
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
