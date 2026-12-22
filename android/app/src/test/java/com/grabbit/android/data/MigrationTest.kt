@@ -3,6 +3,7 @@ package com.grabbit.android.data
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.grabbit.android.data.db.MIGRATION_1_2
 import com.grabbit.android.data.db.MIGRATION_2_3
+import com.grabbit.android.data.db.REQUEUE_INTERRUPTED
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -65,6 +66,20 @@ class MigrationTest {
             // What Room expects of `val resumeTag: String?`: TEXT, nullable, no default.
             val column = db.rows("PRAGMA table_info(jobs)").single { it[1] == "resumeTag" }
             assertEquals(listOf("TEXT", "0", null), column.subList(2, 5))
+        }
+    }
+
+    @Test fun aJobCutOffByAProcessKillGoesBackInTheQueueAndAPausedOneStaysPaused() {
+        version1().use { db ->
+            db.exec("INSERT INTO jobs SELECT 8,url,title,headersJson,destDir,filePath,kind,'RUNNING',segments,totalBytes," +
+                "downloadedBytes,progressPercent,speedBytesPerSec,maxHeight,pageUrl,categorize,'x',createdAt FROM jobs")
+
+            db.exec(REQUEUE_INTERRUPTED)
+
+            assertEquals(
+                listOf(listOf("7", "PAUSED", null), listOf("8", "QUEUED", null)),
+                db.rows("SELECT id, status, error FROM jobs ORDER BY id")
+            )
         }
     }
 

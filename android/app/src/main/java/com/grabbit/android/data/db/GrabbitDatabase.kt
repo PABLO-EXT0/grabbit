@@ -30,6 +30,8 @@ class Converters {
     fun toJobStatus(value: String): JobStatus = JobStatus.valueOf(value)
 }
 
+internal const val REQUEUE_INTERRUPTED = "UPDATE jobs SET status = 'QUEUED', error = NULL WHERE status = 'RUNNING'"
+
 @Dao
 interface JobDao {
     @Query("SELECT * FROM jobs ORDER BY createdAt DESC")
@@ -98,8 +100,9 @@ interface JobDao {
     @Query("DELETE FROM jobs WHERE status IN ('DONE', 'CANCELLED')")
     suspend fun clearCompleted()
 
-    @Query("UPDATE jobs SET status = 'PAUSED' WHERE status = 'RUNNING'")
-    suspend fun pauseAllRunningOnStartup()
+    /** A job still marked running when the process starts was cut off, not paused: it goes back in the queue. */
+    @Query(REQUEUE_INTERRUPTED)
+    suspend fun requeueInterrupted()
 
     @Query("UPDATE jobs SET status = 'PAUSED', error = NULL WHERE status IN ('QUEUED', 'RUNNING')")
     suspend fun pauseAllActive()

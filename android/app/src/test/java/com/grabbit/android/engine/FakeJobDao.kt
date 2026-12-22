@@ -42,7 +42,7 @@ class FakeJobDao : JobDao {
     override suspend fun setCompressPreset(id: Long, preset: String?) {}
     override suspend fun deleteById(id: Long) {}
     override suspend fun clearCompleted() {}
-    override suspend fun pauseAllRunningOnStartup() {}
+    override suspend fun requeueInterrupted() {}
     override suspend fun pauseAllActive() {}
     override suspend fun resumeAllPaused() {}
 }
