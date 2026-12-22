@@ -1,42 +1,34 @@
 package com.grabbit.android.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,25 +36,31 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.grabbit.android.core.Categories
 import com.grabbit.android.core.DownloadRules
 import com.grabbit.android.core.Files
 import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.prefs.CompressMode
-import com.grabbit.android.ui.theme.GlowProgress
+import com.grabbit.android.service.SiteQueueOps
 import com.grabbit.android.ui.theme.GrabbitColors
+import com.grabbit.android.ui.widgets.BigButton
+import com.grabbit.android.ui.widgets.BigHeader
+import com.grabbit.android.ui.widgets.BigPage
+import com.grabbit.android.ui.widgets.Segmented
+import com.grabbit.android.ui.widgets.VideoPicture
+import com.grabbit.android.ui.widgets.bleed
 
-private val ObsidianCyan = Color(0xFF4FD1E8)
+private val PRESETS = CompressMode.entries.filter { it != CompressMode.OFF }.map { it to it.label }
 
 /** Compress finished videos later: pick videos and a preset; they run one at a time in the background. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CompressScreen(
     jobs: List<DownloadJob>,
@@ -81,437 +79,242 @@ fun CompressScreen(
     }
     var picked by remember { mutableStateOf(emptySet<Long>()) }
     var preset by remember { mutableStateOf(defaultPreset.takeIf { it != CompressMode.OFF } ?: CompressMode.BALANCED) }
-    val waitingCount = status.values.count { it == "Waiting…" }
-    val compressingCount = status.values.count { it == "Compressing…" }
-    val workingCount = waitingCount + compressingCount
-    val busy = workingCount > 0
-    val selectedSizeBytes = candidates.filter { it.id in picked }
-        .sumOf { it.filePath?.let { p -> Files.sizeBytes(context, p) } ?: 0L }
-    val autoCompressText = if (defaultPreset == CompressMode.OFF) {
-        "Auto-compress on download: Off (compress here manually)"
-    } else {
-        "Auto-compress on download: ${defaultPreset.label}"
+    val running = jobs.firstOrNull { status[it.id] == "Compressing…" }
+    val waiting = status.values.count { it == "Waiting…" }
+    fun busy(job: DownloadJob) = status[job.id].let { it == "Waiting…" || it == "Compressing…" }
+    val pickable = candidates.filterNot(::busy)
+    val chosen = pickable.filter { it.id in picked }
+    val sizes = remember(candidates, status) {
+        candidates.associate { job -> job.id to (job.filePath?.let { Files.sizeBytes(context, it) } ?: 0L) }
     }
-    val queueSummaryText = if (busy) "Compressing $compressingCount · $waitingCount queued" else "Idle"
+    fun sizeText(job: DownloadJob) = Categories.formatBytes(sizes[job.id] ?: 0L)
 
-    Scaffold(
-        containerColor = Color.Transparent,
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Transparent,
-                    titleContentColor = GrabbitColors.Text,
-                    navigationIconContentColor = GrabbitColors.Text
-                ),
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                title = {
-                    Text("Compress", fontWeight = FontWeight.Bold)
-                },
-                actions = {
-                    TextButton(
-                        enabled = candidates.isNotEmpty(),
-                        onClick = {
-                            picked = if (picked.size == candidates.size) emptySet()
-                            else candidates.map { it.id }.toSet()
-                        }
-                    ) {
-                        Text(
-                            if (picked.size == candidates.size && candidates.isNotEmpty()) "Select none" else "Select all",
-                            color = if (candidates.isNotEmpty()) GrabbitColors.Accent else GrabbitColors.Muted,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-            )
-        }
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+    BigPage {
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(150.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.fillMaxSize()
         ) {
-            Card(
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = GrabbitColors.Glass),
-                border = BorderStroke(1.dp, GrabbitColors.Edge),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        autoCompressText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = GrabbitColors.Text,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f).padding(end = 10.dp)
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    when {
-                                        compressingCount > 0 -> GrabbitColors.Accent
-                                        waitingCount > 0 -> GrabbitColors.Warning
-                                        else -> GrabbitColors.Muted
-                                    }
-                                )
-                        )
-                        Text(
-                            queueSummaryText,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            color = when {
-                                compressingCount > 0 -> GrabbitColors.Accent
-                                waitingCount > 0 -> GrabbitColors.Warning
-                                else -> GrabbitColors.Muted
-                            },
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-            }
-
-            Card(
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = GrabbitColors.Surface),
-                border = BorderStroke(1.dp, GrabbitColors.Edge),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text(
-                        "COMPRESSION PRESET",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = GrabbitColors.AccentInk,
-                        letterSpacing = 1.sp
-                    )
-                    Text(
-                        "Used for the Compress tab. Auto-compress after download has its own preset in Settings.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = GrabbitColors.Muted
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CompressMode.entries.filter { it != CompressMode.OFF }.forEach { mode ->
-                            val selected = preset == mode
-                            FilterChip(
-                                selected = selected,
-                                onClick = { preset = mode },
-                                label = {
-                                    Text(
-                                        mode.label,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                    )
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    containerColor = GrabbitColors.Elevated,
-                                    labelColor = GrabbitColors.Text,
-                                    selectedContainerColor = GrabbitColors.Accent,
-                                    selectedLabelColor = GrabbitColors.AccentText
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
-                                    selected = selected,
-                                    borderColor = GrabbitColors.Edge,
-                                    selectedBorderColor = GrabbitColors.Accent
-                                )
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "Re-encodes to H.265 in the background, one video at a time. A file is replaced only if the result is smaller.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = GrabbitColors.Muted
-                    )
-                    if (picked.isNotEmpty()) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            "${picked.size} selected · %.1f MB".format(selectedSizeBytes / 1_048_576.0),
-                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                            color = GrabbitColors.AccentInk,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Button(
-                        enabled = picked.isNotEmpty(),
-                        onClick = {
-                            onCompress(candidates.filter { it.id in picked }, preset)
-                            picked = emptySet()
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = GrabbitColors.Accent,
-                            contentColor = GrabbitColors.AccentText,
-                            disabledContainerColor = GrabbitColors.Elevated,
-                            disabledContentColor = GrabbitColors.Muted
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            if (picked.isEmpty()) "Compress selected" else "Compress ${picked.size} selected",
-                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    if (busy) {
-                        Spacer(Modifier.height(12.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(ObsidianCyan)
-                            )
-                            Text(
-                                if (compressingCount > 0) "Compressing $compressingCount · $waitingCount queued"
-                                else "$waitingCount queued",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = if (compressingCount > 0) GrabbitColors.Accent else GrabbitColors.Warning
-                            )
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        val progressRatio = if (candidates.isNotEmpty()) {
-                            (compressed.size.toFloat() / (compressed.size + workingCount).coerceAtLeast(1)).coerceIn(0.18f, 1f)
+            item(key = "head", span = { GridItemSpan(maxLineSpan) }) {
+                Column {
+                    BigHeader("Compress", "Makes videos smaller. A file is only replaced if it shrinks.")
+                    Stage(
+                        running = running,
+                        idle = if (chosen.isEmpty()) "Pick videos below" else plural(chosen.size, "video") + " picked",
+                        idleDetail = if (chosen.isEmpty()) {
+                            "After each download: ${if (defaultPreset == CompressMode.OFF) "off" else defaultPreset.label.lowercase()}"
                         } else {
-                            0.5f
-                        }
-                        GlowProgress(
-                            progress = progressRatio,
-                            fill = GrabbitColors.Accent,
-                            track = GrabbitColors.Elevated,
-                            active = true,
-                            barHeight = 6.dp,
-                            modifier = Modifier.fillMaxWidth()
+                            "${Categories.formatBytes(chosen.sumOf { sizes[it.id] ?: 0L })} now"
+                        },
+                        lead = chosen.lastOrNull() ?: pickable.firstOrNull(),
+                        waiting = waiting,
+                        onStop = onCancelCompress
+                    )
+                }
+            }
+            item(key = "preset", span = { GridItemSpan(maxLineSpan) }) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Segmented(PRESETS, preset, { preset = it })
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        BigButton(
+                            if (chosen.isEmpty()) "Compress" else "Compress ${chosen.size}",
+                            onClick = {
+                                onCompress(chosen, preset)
+                                picked = emptySet()
+                            },
+                            main = true,
+                            enabled = chosen.isNotEmpty(),
+                            modifier = Modifier.weight(1f)
+                        )
+                        val all = pickable.isNotEmpty() && chosen.size == pickable.size
+                        BigButton(
+                            if (all) "Select none" else "Select all",
+                            onClick = { picked = if (all) emptySet() else pickable.map { it.id }.toSet() },
+                            enabled = pickable.isNotEmpty()
                         )
                     }
                 }
             }
-
             if (candidates.isEmpty()) {
-                Card(
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = GrabbitColors.Surface),
-                    border = BorderStroke(1.dp, GrabbitColors.Edge),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
                     Text(
-                        if (busy) "Working on queued videos…" else "No finished videos waiting to be compressed.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        if (running != null || waiting > 0) "Working on the queued videos."
+                        else "No finished videos waiting to be compressed.",
+                        style = MaterialTheme.typography.bodyLarge,
                         color = GrabbitColors.Muted,
-                        modifier = Modifier.padding(18.dp)
+                        modifier = Modifier.padding(vertical = 16.dp)
                     )
                 }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(candidates, key = { it.id }) { job ->
-                        val state = status[job.id]
-                        val working = state == "Waiting…" || state == "Compressing…"
-                        val isCompressing = state == "Compressing…"
-                        val isSelected = job.id in picked
-                        Card(
-                            shape = RoundedCornerShape(12.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isSelected) GrabbitColors.AccentSoft.copy(alpha = 0.45f)
-                                else GrabbitColors.Surface
-                            ),
-                            border = BorderStroke(
-                                1.dp,
-                                when {
-                                    isCompressing -> ObsidianCyan.copy(alpha = 0.55f)
-                                    isSelected -> GrabbitColors.Accent.copy(alpha = 0.65f)
-                                    else -> GrabbitColors.Edge
-                                }
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = !working) {
-                                    picked = if (isSelected) picked - job.id else picked + job.id
-                                }
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Checkbox(
-                                        checked = isSelected,
-                                        enabled = !working,
-                                        onCheckedChange = {
-                                            picked = if (isSelected) picked - job.id else picked + job.id
-                                        },
-                                        colors = CheckboxDefaults.colors(
-                                            checkedColor = GrabbitColors.Accent,
-                                            checkmarkColor = GrabbitColors.AccentText,
-                                            uncheckedColor = GrabbitColors.Muted,
-                                            disabledCheckedColor = GrabbitColors.Muted,
-                                            disabledUncheckedColor = GrabbitColors.Border
-                                        )
-                                    )
-                                    Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
-                                        Text(
-                                            job.title,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            color = GrabbitColors.Text,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Spacer(Modifier.height(2.dp))
-                                        val size = job.filePath?.let { Files.sizeBytes(context, it) } ?: 0L
-                                        val sizeText = "%.1f MB".format(size / 1_048_576.0)
-                                        val stateColor = when {
-                                            state == "Compressing…" -> GrabbitColors.Accent
-                                            state == "Waiting…" || state?.startsWith("Not smaller") == true -> GrabbitColors.Warning
-                                            state?.startsWith("Compressed") == true -> GrabbitColors.Success
-                                            state?.startsWith("Failed") == true -> GrabbitColors.Danger
-                                            else -> GrabbitColors.Muted
-                                        }
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            if (state != null) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(6.dp))
-                                                        .background(stateColor.copy(alpha = 0.16f))
-                                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                                ) {
-                                                    Text(
-                                                        state,
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                                        color = stateColor,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                            }
-                                            Text(
-                                                sizeText,
-                                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                                                color = GrabbitColors.Muted
-                                            )
-                                        }
-                                    }
-                                    if (isCompressing) {
-                                        TextButton(onClick = { onCancelCompress(job.id) }) {
-                                            Text(
-                                                "Cancel",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = GrabbitColors.Muted
-                                            )
-                                        }
-                                    }
-                                }
-                                if (state == "Waiting…") {
-                                    // A waiting video keeps its own preset; the choice is saved to this job.
-                                    val own = job.compressPreset?.let { n -> CompressMode.entries.firstOrNull { it.name == n } } ?: preset
-                                    Spacer(Modifier.height(6.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            CompressMode.entries.filter { it != CompressMode.OFF }.forEach { mode ->
-                                                val selected = own == mode
-                                                FilterChip(
-                                                    selected = selected,
-                                                    onClick = { onQueuedPreset(job.id, mode) },
-                                                    label = {
-                                                        Text(
-                                                            mode.label,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                                        )
-                                                    },
-                                                    colors = FilterChipDefaults.filterChipColors(
-                                                        containerColor = GrabbitColors.Elevated,
-                                                        labelColor = GrabbitColors.Text,
-                                                        selectedContainerColor = GrabbitColors.Accent,
-                                                        selectedLabelColor = GrabbitColors.AccentText
-                                                    ),
-                                                    border = FilterChipDefaults.filterChipBorder(
-                                                        enabled = true,
-                                                        selected = selected,
-                                                        borderColor = GrabbitColors.Edge,
-                                                        selectedBorderColor = GrabbitColors.Accent
-                                                    )
-                                                )
-                                            }
-                                        }
-                                        TextButton(onClick = { onCancelCompress(job.id) }) {
-                                            Text(
-                                                "Cancel",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = GrabbitColors.Danger,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
-                                    }
-                                }
-                                if (working) {
-                                    Spacer(Modifier.height(8.dp))
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(4.dp)
-                                            .clip(RoundedCornerShape(2.dp))
-                                            .background(GrabbitColors.Elevated)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth(if (isCompressing) 0.65f else 0.25f)
-                                                .height(4.dp)
-                                                .clip(RoundedCornerShape(2.dp))
-                                                .background(
-                                                    Brush.horizontalGradient(
-                                                        listOf(GrabbitColors.Accent, ObsidianCyan)
-                                                    )
-                                                )
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    item { Spacer(Modifier.height(12.dp)) }
+            }
+            // Videos in the queue take a whole line, so their preset and Cancel fit.
+            items(
+                candidates.sortedByDescending(::busy),
+                key = { it.id },
+                span = { GridItemSpan(if (busy(it)) maxLineSpan else 1) }
+            ) { job ->
+                val state = status[job.id]
+                if (busy(job)) {
+                    QueuedRow(
+                        job = job,
+                        line = compressStateLine(state, sizeText(job)),
+                        waiting = state == "Waiting…",
+                        preset = job.compressPreset?.let { n -> CompressMode.entries.firstOrNull { it.name == n } } ?: preset,
+                        onPreset = { onQueuedPreset(job.id, it) },
+                        onCancel = { onCancelCompress(job.id) }
+                    )
+                } else {
+                    val on = job.id in picked
+                    PickTile(
+                        job = job,
+                        line = compressStateLine(state, sizeText(job)),
+                        bad = state?.startsWith("Failed") == true,
+                        picked = on,
+                        onClick = { picked = if (on) picked - job.id else picked + job.id }
+                    )
                 }
             }
         }
+    }
+}
+
+private fun siteOf(job: DownloadJob) = SiteQueueOps.normalizeSiteHost(job.pageUrl?.takeIf { it.isNotBlank() } ?: job.url)
+
+private fun labelOf(job: DownloadJob) =
+    job.filePath?.substringAfterLast('.', "")?.uppercase()?.takeIf { it.isNotEmpty() && it.length <= 5 } ?: "VIDEO"
+
+/** The big picture: the video being compressed with Stop, or an invitation to pick. */
+@Composable
+private fun Stage(
+    running: DownloadJob?,
+    idle: String,
+    idleDetail: String,
+    lead: DownloadJob?,
+    waiting: Int,
+    onStop: (Long) -> Unit
+) {
+    val shown = running ?: lead
+    BoxWithConstraints(Modifier.fillMaxWidth().bleed(16.dp)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height((maxWidth * 9 / 16).coerceIn(180.dp, 300.dp))
+                .clipToBounds()
+        ) {
+            VideoPicture(
+                shown?.filePath,
+                shown?.let(::siteOf).orEmpty(),
+                shown?.let(::labelOf) ?: "MP4",
+                Modifier.fillMaxSize()
+            )
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            0.35f to GrabbitColors.Bg.copy(alpha = 0.2f),
+                            1f to GrabbitColors.Bg.copy(alpha = 0.96f)
+                        )
+                    )
+            )
+            Column(
+                Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    running?.title ?: idle,
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (running != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            if (waiting > 0) "Compressing, $waiting more after this" else "Compressing",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        BigButton("Stop", onClick = { onStop(running.id) })
+                    }
+                    MovingBar()
+                } else {
+                    Text(idleDetail, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+    }
+}
+
+/** The compressor reports no percentage, so the bar only says that work is going on. */
+@Composable
+private fun MovingBar() {
+    val position by rememberInfiniteTransition(label = "compressing").animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1600, easing = LinearEasing), RepeatMode.Reverse),
+        label = "position"
+    )
+    BoxWithConstraints(Modifier.fillMaxWidth().height(6.dp).background(Color.White.copy(alpha = 0.18f))) {
+        val piece = maxWidth * 0.3f
+        Box(Modifier.offset(x = (maxWidth - piece) * position).width(piece).height(6.dp).background(GrabbitColors.Accent))
+    }
+}
+
+@Composable
+private fun PickTile(job: DownloadJob, line: String, bad: Boolean, picked: Boolean, onClick: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .semantics { stateDescription = if (picked) "Picked" else "Not picked" }
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+        ) {
+            VideoPicture(job.filePath, siteOf(job), labelOf(job), Modifier.fillMaxSize())
+            if (picked) Box(Modifier.fillMaxSize().border(4.dp, GrabbitColors.Accent))
+            else Box(Modifier.fillMaxSize().background(GrabbitColors.Bg.copy(alpha = 0.25f)))
+        }
+        Text(
+            job.title,
+            style = MaterialTheme.typography.titleSmall,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 8.dp)
+        )
+        Text(
+            line,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (bad) GrabbitColors.Danger else GrabbitColors.Muted,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun QueuedRow(
+    job: DownloadJob,
+    line: String,
+    waiting: Boolean,
+    preset: CompressMode,
+    onPreset: (CompressMode) -> Unit,
+    onCancel: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            VideoPicture(job.filePath, siteOf(job), labelOf(job), Modifier.width(96.dp).aspectRatio(16f / 9f))
+            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                Text(job.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(line, style = MaterialTheme.typography.bodySmall, color = GrabbitColors.Muted)
+            }
+            BigButton("Cancel", onClick = onCancel)
+        }
+        // A waiting video keeps its own preset; the choice is saved to this job.
+        if (waiting) Segmented(PRESETS, preset, onPreset)
     }
 }
