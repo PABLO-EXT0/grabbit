@@ -24,6 +24,10 @@ class Part:
     byterange: tuple[int, int] | None = None  # start, length
     key: tuple[str, bytes] | None = None  # AES-128 key URL, IV
     duration: float = 0
+    # one piece of a single large file, fetched by range so that it can be resumed:
+    continues: bool = False  # not the first piece, so it has no header of its own
+    total: int | None = None  # the whole file's size
+    validator: str | None = None  # its ETag or date, sent as If-Range
 
 
 # A track is a list of groups; a group is an optional init part followed by media parts that

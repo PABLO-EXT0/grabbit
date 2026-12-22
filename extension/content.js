@@ -1,7 +1,8 @@
 // Floating "Download" button over each visible <video> (whether or not media was detected).
 (() => {
   const buttons = new Map(); // video element -> button host
-  let timer;
+  const ours = new WeakSet(); // what we put on the page: its changes must not wake us
+  const roots = new Set([document]); // the document and every open shadow root
   let hiddenSites = [];
   // Design tokens — Big screen (dark only); content scripts cannot import modules, so a copy lives here.
   const TOKENS = {
@@ -78,6 +79,7 @@
   function makeControl() {
     const host = document.createElement("div");
     host.style.cssText = HOST_CSS + vars();
+    ours.add(host);
     // closed shadow root: page styles and scripts cannot reach the button
     const root = host.attachShadow({ mode: "closed" });
     const row = document.createElement("div");
@@ -169,6 +171,7 @@
     toast?.remove();
     const host = (toast = document.createElement("div"));
     host.style.cssText = HOST_CSS + "right:16px;bottom:72px;" + vars();
+    ours.add(host);
     const box = document.createElement("div");
     box.setAttribute("role", ok ? "status" : "alert");
     box.textContent = text;
@@ -301,6 +304,7 @@
     const K = globalThis.GrabbitKVS;
     const host = document.createElement("div");
     host.style.cssText = HOST_CSS + "left:16px;bottom:16px;" + vars();
+    ours.add(host);
     const root = host.attachShadow({ mode: "closed" });
     const button = square("padding:0 18px 0 14px;");
     button.title = "Send every video on this list to Grabbit";
@@ -539,11 +543,17 @@
   let lastFrameHeartbeat = 0;
   let fallbackHost;
 
-  function collectVideos(root = document, out = new Set()) {
-    if (!root?.querySelectorAll) return out;
-    for (const video of root.querySelectorAll("video")) out.add(video);
-    for (const el of root.querySelectorAll("*")) {
-      if (el.shadowRoot) collectVideos(el.shadowRoot, out);
+  // Only shadow roots need a walk over every element: it is done for new nodes, not on a timer.
+  function walk(node) {
+    if (node.shadowRoot) watch(node.shadowRoot);
+    for (const el of node.querySelectorAll?.("*") ?? []) if (el.shadowRoot) watch(el.shadowRoot);
+  }
+
+  function collectVideos() {
+    const out = new Set();
+    for (const root of roots) {
+      if (root !== document && root.host && !root.host.isConnected) roots.delete(root);
+      else for (const video of root.querySelectorAll?.("video") ?? []) out.add(video);
     }
     return out;
   }
@@ -653,23 +663,24 @@
       }
       placeFallback();
     });
-    setInterval(() => {
-      if (buttons.size === 0 && !childFrameActive) {
-        chrome.runtime.sendMessage({ type: "count" }).then((reply) => {
-          if (reply && typeof reply.count === "number") {
-            detectedCount = reply.count;
-            placeFallback();
-          }
-        }).catch(() => {});
-      }
-    }, 2000);
+    // the background pushes later changes (see showCount): ask once for what it saw before us
+    const askCount = () =>
+      chrome.runtime.sendMessage({ type: "count" }).then((reply) => {
+        if (reply && typeof reply.count === "number") {
+          detectedCount = reply.count;
+          placeFallback();
+        }
+      }).catch(() => {});
+    askCount();
+    addEventListener("pageshow", (event) => event.persisted && askCount());
   }
 
   function place() {
-    const videos = collectVideos(document);
+    const videos = collectVideos();
     // KVS players create their <video> late (or not at all before play): anchor on #kt_player meanwhile
     const kt = document.getElementById("kt_player");
     if (kt && !kt.querySelector("video")) videos.add(kt);
+    seen = videos.size;
     for (const [video, host] of buttons) {
       if (!videos.has(video)) {
         host.remove();
@@ -686,7 +697,10 @@
         continue;
       }
       visibleCount++;
-      if (!host) buttons.set(video, (host = makeButton(video)));
+      if (!host) {
+        buttons.set(video, (host = makeButton(video)));
+        sizes?.observe(video);
+      }
       if (!host.isConnected) document.documentElement.append(host);
       host.style.display = "block";
       // saved offset from the video's top-right corner, kept inside the video and the viewport
@@ -712,9 +726,71 @@
     }
   }
 
-  place();
-  // shortcut: polls for moved or new videos; use observers if this shows up in profiles
-  timer = setInterval(place, 500);
-  document.addEventListener("yt-navigate-finish", place); // YouTube swaps videos without a reload
-  addEventListener("scroll", () => (buttons.size || fallbackHost) && place(), { capture: true, passive: true });
+  // With a video (or our button) on the page, a slow tick follows what nothing announces (a CSS
+  // move) and keeps a frame's heartbeat going. Without one there is no timer at all.
+  let tick;
+  let pending;
+  let seen = 0; // videos at the last look
+  function look() {
+    place();
+    const active = seen > 0 || buttons.size > 0 || !!fallbackHost;
+    if (active && !tick) tick = setInterval(look, 1000);
+    else if (!active && tick) tick = clearInterval(tick);
+  }
+  /** Many changes in a row make one look. */
+  function schedule() {
+    pending ||= setTimeout(() => {
+      pending = 0;
+      look();
+    }, 300);
+  }
+
+  const sizes = typeof ResizeObserver === "function" ? new ResizeObserver(schedule) : null;
+  const changes = new MutationObserver((records) => {
+    let changed = false;
+    for (const record of records) {
+      if (ours.has(record.target)) continue;
+      if (record.type !== "childList") changed = true;
+      for (const node of record.addedNodes ?? []) {
+        if (node.nodeType !== 1 || ours.has(node)) continue;
+        walk(node);
+        changed = true;
+      }
+      for (const node of record.removedNodes ?? []) changed ||= node.nodeType === 1 && !ours.has(node);
+    }
+    if (changed) schedule();
+  });
+  function watch(root) {
+    if (root !== document) {
+      if (roots.has(root)) return;
+      roots.add(root);
+    }
+    changes.observe(root, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["class", "style", "src", "hidden", "width", "height", "open"],
+    });
+    // media events do not leave a shadow root: listen in each
+    for (const name of ["loadedmetadata", "playing", "emptied"]) root.addEventListener?.(name, schedule, true);
+    if (root !== document) walk(root);
+  }
+
+  // a shadow root attached to an element already there changes nothing we can observe
+  const rescan = () => {
+    walk(document);
+    schedule();
+  };
+  watch(document);
+  walk(document);
+  look();
+  sizes?.observe(document.documentElement);
+  addEventListener("load", rescan);
+  [2000, 5000].forEach((ms) => setTimeout(rescan, ms));
+  addEventListener("click", () => setTimeout(rescan, 500), { capture: true, passive: true });
+  document.addEventListener("visibilitychange", () => document.visibilityState === "visible" && rescan());
+  for (const name of ["resize", "fullscreenchange"]) addEventListener(name, schedule, { passive: true });
+  for (const name of ["transitionend", "animationend"]) document.addEventListener(name, schedule, { capture: true, passive: true });
+  document.addEventListener("yt-navigate-finish", look); // YouTube swaps videos without a reload
+  addEventListener("scroll", () => (seen || buttons.size || fallbackHost) && look(), { capture: true, passive: true });
 })();

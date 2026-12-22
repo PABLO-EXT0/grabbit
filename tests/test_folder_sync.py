@@ -51,12 +51,11 @@ async def test_file_deleted_while_downloading_stops_the_job(manager, file_server
     await manager.check_files()
     await until(lambda: not manager.active())
     job = manager.get(job_id)
-    assert (job.status, job.error) == ("cancelled", "file deleted")
+    assert job.status == "failed" and "missing" in job.error
     assert not list(tmp_path.glob("*.part"))
-    assert manager._db.segments(job_id) == []
 
 
-async def test_paused_job_with_deleted_part_is_cancelled_and_resume_is_refused(
+async def test_paused_job_with_deleted_part_fails_and_can_be_resumed(
     manager, file_server, tmp_path
 ):
     file_server.delay = 0.05
@@ -65,14 +64,37 @@ async def test_paused_job_with_deleted_part_is_cancelled_and_resume_is_refused(
     await manager.pause(job_id)
     os.unlink(str(manager.get(job_id).path) + ".part")
     await manager.check_files()
-    assert manager.get(job_id).status == "cancelled"
-    assert manager.get(job_id).error == "file deleted"
-    try:
-        manager.resume(job_id)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("a cancelled job cannot be resumed")
+    job = manager.get(job_id)
+    assert job.status == "failed" and "missing" in job.error
+    file_server.delay = 0
+    manager.resume(job_id)
+    await manager.check_files()  # must not fail it again before it gets its turn
+    assert manager.get(job_id).status != "failed"
+    await until(lambda: manager.get(job_id).status == "done")
+    assert manager.get(job_id).path.stat().st_size == len(file_server.files["50mb.bin"])
+
+
+@pytest.mark.skipif(WINDOWS, reason="an open folder can't be renamed there")
+async def test_an_unplugged_drive_keeps_partial_downloads(manager, file_server, tmp_path):
+    file_server.delay = 0.05
+    drive = tmp_path / "usb"
+    drive.mkdir()
+    job_id = manager.add(file_server.url("50mb.bin"), None, drive)
+    await until(lambda: manager.get(job_id).downloaded > 0)
+    await manager.pause(job_id)
+    kept = manager.segments(job_id)
+    drive.rename(tmp_path / "away")
+    await manager.check_files()
+    assert manager.get(job_id).status == "paused"
+    manager.resume(job_id)  # started while it is away: nothing is thrown away
+    await until(lambda: manager.get(job_id).status == "failed")
+    assert "folder is missing" in manager.get(job_id).error
+    assert not drive.exists() and manager.segments(job_id) == kept
+    (tmp_path / "away").rename(drive)
+    file_server.delay = 0
+    manager.resume(job_id)
+    await until(lambda: manager.get(job_id).status == "done")
+    assert manager.get(job_id).path.read_bytes() == file_server.files["50mb.bin"]
 
 
 async def test_find_duplicates_ignores_cancelled_jobs(manager, file_server, tmp_path):

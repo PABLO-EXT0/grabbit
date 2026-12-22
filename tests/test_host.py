@@ -302,3 +302,15 @@ def test_a_status_query_without_the_app_is_an_error_and_starts_nothing(monkeypat
     monkeypatch.setattr(host, "start_app", lambda: pytest.fail("a poll must not start the app"))
     reply = talk(frame({"type": "status", "id": 3}))[0]
     assert reply["ok"] is False
+
+
+@pytest.mark.parametrize(
+    "kind, starts",
+    [("prioritize_site", True), ("queue_status", False), ("abandon", False)],
+)
+def test_priority_status_and_abandon_reach_the_app(monkeypatch, kind, starts):
+    used = []
+    monkeypatch.setattr(host, "forward", lambda m: used.append("forward") or {"ok": True})
+    monkeypatch.setattr(host, "request", lambda m: used.append("request") or {"ok": True})
+    assert host._handle(json.dumps({"type": kind}).encode()) == {"ok": True}
+    assert used == ["forward" if starts else "request"]

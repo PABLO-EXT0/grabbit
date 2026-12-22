@@ -18,6 +18,11 @@ class FakeJobDao : JobDao {
     override suspend fun updateSegmentDone(jobId: Long, idx: Int, doneBytes: Long) {
         segments.computeIfPresent(jobId to idx) { _, s -> s.copy(doneBytes = doneBytes) }
     }
+    val resumeTags = ConcurrentHashMap<Long, String>()
+    override suspend fun getResumeTag(id: Long): String? = resumeTags[id]
+    override suspend fun setResumeTag(id: Long, tag: String?) {
+        if (tag == null) resumeTags.remove(id) else resumeTags[id] = tag
+    }
     override suspend fun deleteSegments(jobId: Long) {
         segments.keys.removeIf { it.first == jobId }
     }
@@ -37,7 +42,7 @@ class FakeJobDao : JobDao {
     override suspend fun setCompressPreset(id: Long, preset: String?) {}
     override suspend fun deleteById(id: Long) {}
     override suspend fun clearCompleted() {}
-    override suspend fun pauseAllRunningOnStartup() {}
+    override suspend fun requeueInterrupted() {}
     override suspend fun pauseAllActive() {}
     override suspend fun resumeAllPaused() {}
 }

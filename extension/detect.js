@@ -171,6 +171,41 @@ export function references(text, url, kind) {
   return [...refs].slice(0, MAX_REFS);
 }
 
+export const MAX_REF_CHARS = 500_000; // per tab: storage.session holds every tab's list
+
+/** Keeps the newest manifests' references within `budget` characters. A manifest that loses its
+ * references only means its files are listed beside it. Returns `items` itself if nothing changed. */
+export function trimRefs(items, budget = MAX_REF_CHARS) {
+  let left = budget;
+  let changed = false;
+  const out = [...items];
+  for (let i = out.length - 1; i >= 0; i--) {
+    const { refs, ...rest } = out[i];
+    if (!refs) continue;
+    const size = refs.reduce((sum, ref) => sum + ref.length, 0);
+    if (size <= left) left -= size;
+    else [out[i], changed] = [rest, true];
+  }
+  return changed ? out : items;
+}
+
+/** What names the video on a page: tracking and time parameters don't. */
+export function videoKey(url) {
+  try {
+    const { origin, pathname, searchParams } = new URL(url);
+    const ids = ["v", "id", "vid", "video", "video_id"].map((name) => searchParams.get(name) ?? "");
+    return `${origin}${pathname}?${ids.join("&")}`;
+  } catch {
+    return url;
+  }
+}
+
+/** After a page changed its address without loading: the items of the video shown now. */
+export function itemsOfPage(items, url) {
+  const keep = items.filter((i) => !i.pageUrl || videoKey(i.pageUrl) === videoKey(url));
+  return keep.length === items.length ? items : keep;
+}
+
 /** The items to show: all but the files another detected manifest names. */
 export function listed(items) {
   const parts = new Set(items.flatMap((i) => i.refs ?? []));
@@ -209,6 +244,23 @@ export function mainCandidates(items, pageUrl) {
   return same.some((i) => /\/get_(?:video|file)\//i.test(i.url)) ? same : clean;
 }
 
+const PREVIEW = /(^|[-_./])(previews?|trailers?|thumbs?|thumbnails?|sprites?)([-_./]|$)/i;
+
+/** A hover or preview clip, by its path. */
+export function isPreview(url) {
+  try {
+    return PREVIEW.test(decodeURIComponent(new URL(url).pathname));
+  } catch {
+    return PREVIEW.test(String(url));
+  }
+}
+
+const CLIP = 10 * 1024 * 1024;
+
+/** The played file is clearly not what the button means: a preview, or a tiny clip beside a far bigger file. */
+const isAdOrPreview = (item, top) =>
+  isPreview(item.url) || (item.size != null && item.size < CLIP && top?.size >= item.size * 10);
+
 /** The item a button on a <video> with source `src` stands for. */
 export function pickItem(allItems, src, pageUrl) {
   const items = mainCandidates(allItems, pageUrl);
@@ -218,9 +270,12 @@ export function pickItem(allItems, src, pageUrl) {
   const biggest = (list) => list.reduce((best, i) => (!best || i.size >= best.size ? i : best), undefined); // ties: newest
   const exact = items.find((i) => i.url === noFragment(src ?? ""));
   const top = biggest(sized);
-  if (exact && exact.size != null && (!top || exact.size >= top.size)) return exact;
+  if (exact && !isAdOrPreview(exact, top)) return exact;
   const page = items.find((i) => i.kind === "page"); // YouTube: video and audio are separate, yt-dlp merges
   if (page) return page;
+  // a streaming (MSE) player: the stream it loaded last is the one on screen
+  const stream = src?.startsWith("blob:") && shown.findLast((i) => isManifest(i) && !isPreview(i.url));
+  if (stream) return stream;
   if (top) return top;
   return exact ?? shown.find(isManifest) ?? shown[0]; // the first manifest is usually the master playlist
 }

@@ -1,18 +1,30 @@
-import { askApp, jobStatus, linkMessage, pageJob, sendMany, sendToApp } from "./bridge.js";
+import {
+  askApp,
+  jobStatus,
+  linkMessage,
+  pageJob,
+  prioritizeSite,
+  queueStatus,
+  sendMany,
+  sendToApp,
+} from "./bridge.js";
 import {
   addItem,
   classify,
   fileName,
   groupSegment,
+  isPreview,
+  itemsOfPage,
   listed,
   pickItem,
   references,
+  trimRefs,
 } from "./detect.js";
 import "./kvs.js"; // GrabbitKVS.createPacers
 import { kvsItem, sameSite } from "./kvsitem.js";
 import { createLinkLoop } from "./links.js";
 import { createLock } from "./lock.js";
-import { takeOver } from "./takeover.js";
+import { recoverTakeovers, takeOver } from "./takeover.js";
 import { backgroundCheck, dropStaleUpdate, reloadIfOutdated } from "./update.js";
 
 // Set `debug` in storage.local (from the background console) to log what is detected.
@@ -32,12 +44,31 @@ function update(tabId, change) {
   queue = queue
     .then(async () => {
       const items = await getItems(tabId);
-      const next = await change(items);
+      let next = await change(items);
       if (next === items) return;
-      await chrome.storage.session.set({ [key(tabId)]: next });
+      next = await save(tabId, trimRefs(next));
       await showCount(tabId, listed(next).length);
     })
     .catch((error) => console.warn("[grabbit]", error));
+}
+
+/** Stores a tab's list; when storage is full, gives up references first, then old items. */
+async function save(tabId, items) {
+  const put = (list) => chrome.storage.session.set({ [key(tabId)]: list }).then(() => list);
+  try {
+    return await put(items);
+  } catch (error) {
+    console.warn("[grabbit]", error);
+  }
+  // other tabs' references take room too
+  const all = await chrome.storage.session.get(null);
+  for (const [name, list] of Object.entries(all)) {
+    if (name.startsWith("tab:") && name !== key(tabId)) {
+      await chrome.storage.session.set({ [name]: trimRefs(list, 0) });
+    }
+  }
+  const slim = trimRefs(items, 0);
+  return put(slim).catch(() => put(slim.slice(-20)));
 }
 
 // The tab may be gone by now, and not every tab has a content script.
@@ -143,20 +174,24 @@ chrome.webRequest.onHeadersReceived.addListener(
   ["responseHeaders", ...extra.filter((o) => o === "extraHeaders")],
 );
 
-// YouTube changes video without loading a page: drop the old video's items when the watch id changes.
-const watching = new Map();
+// Single-page sites change video without loading a page: drop the old video's items.
+const watching = new Map(); // YouTube tabs -> the watch id
 chrome.webNavigation.onHistoryStateUpdated.addListener(({ tabId, frameId, url }) => {
   if (frameId !== 0) return;
-  const { pathname, searchParams } = new URL(url);
+  const { hostname, pathname, searchParams } = new URL(url);
+  if (!/(^|\.)youtube\.com$/.test(hostname)) return update(tabId, (items) => itemsOfPage(items, url));
   const video = `${pathname.startsWith("/shorts/") ? pathname : ""}${searchParams.get("v") ?? ""}`;
   if (watching.get(tabId) === video) return;
   watching.set(tabId, video);
   update(tabId, (items) => (items.length ? [] : items));
-}, { url: [{ hostSuffix: "youtube.com" }] });
+});
 
 chrome.downloads.onCreated.addListener((download) => {
   takeOver(download, posted).catch((error) => console.warn("[grabbit]", error));
 });
+
+// a takeover cut short by a stopped service worker or a closed browser must not stay paused
+recoverTakeovers().catch((error) => console.warn("[grabbit]", error));
 
 // did an app update replace the folder this was loaded from? Asked at start and while browsing.
 const checkVersion = () => reloadIfOutdated().catch((error) => console.warn("[grabbit]", error));
@@ -217,18 +252,9 @@ async function sendKvs(tabId, video) {
  * is asked to make the request (a fetch, then a hidden <video> if that shows nothing) and the
  * redirect is read from webRequest. "" if none was seen.
  */
-const previewUrl = (u) => /(^|[-_.\/])(previews?|trailers?|thumbs?|thumbnails?|sprites?)([-_.\/]|$)/i.test(safePath(u));
-function safePath(u) {
-  try {
-    return decodeURIComponent(new URL(u).pathname);
-  } catch {
-    return String(u);
-  }
-}
-
 async function redirectOf(tabId, url, pageUrl) {
   let found = "";
-  if (previewUrl(url)) return "";
+  if (isPreview(url)) return "";
   let wake = () => {};
   let tracked = url;
   const good = (target) => {
@@ -239,18 +265,18 @@ async function redirectOf(tabId, url, pageUrl) {
     }
   };
   const take = (target) => {
-    if (found || !good(target) || previewUrl(target)) return false; // never a preview clip
+    if (found || !good(target) || isPreview(target)) return false; // never a preview clip
     found = target;
     wake();
     return true;
   };
   const onRedirect = (d) => {
-    if (d.tabId === tabId && d.url === tracked && !take(d.redirectUrl) && !previewUrl(d.redirectUrl)) tracked = d.redirectUrl;
+    if (d.tabId === tabId && d.url === tracked && !take(d.redirectUrl) && !isPreview(d.redirectUrl)) tracked = d.redirectUrl;
   };
   // a hidden <video> loads the storage link itself: it is a media request to another host of the site
   const onRequest = (d) => {
     // only the requested video's own chain counts: the page's hover/autoplay previews are ignored
-    if (d.tabId === tabId && d.type === "media" && !previewUrl(d.url)) take(d.url);
+    if (d.tabId === tabId && d.type === "media" && !isPreview(d.url)) take(d.url);
   };
   const filter = { urls: ["https://*/*"], tabId };
   chrome.webRequest.onBeforeRedirect.addListener(onRedirect, filter);
@@ -400,9 +426,14 @@ const links = createLinkLoop({
   resolve: resolveJob,
   deliver: (id, item) => askApp(linkMessage(id, item)),
   sleep,
-  onIdle: async () => {
-    await chrome.storage.local.remove("linksActive");
-    chrome.alarms.clear("links-poll");
+  onIdle: async ({ waiting } = {}) => {
+    if (waiting) {
+      // the app went away with videos still queued: look again now and then
+      chrome.alarms.create("links-poll", { delayInMinutes: 3, periodInMinutes: 3 });
+    } else {
+      await chrome.storage.local.remove("linksActive");
+      chrome.alarms.clear("links-poll");
+    }
     await closeOwnTabs();
   },
 });
@@ -435,6 +466,8 @@ async function handle(message, sender) {
   // only our own pages (the popup) may name a tab; content scripts act on their own
   const ours = sender.url?.startsWith(chrome.runtime.getURL(""));
   const tabId = ours ? message.tabId : sender.tab.id;
+  if (message.type === "queueStatus" && ours) return queueStatus(message.host);
+  if (message.type === "prioritizeSite" && ours) return prioritizeSite(message.host, message.prioritized);
   if (message.type === "playlist" && ours) {
     return sendToApp({ kind: "playlist", url: (await chrome.tabs.get(tabId)).url });
   }

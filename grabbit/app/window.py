@@ -113,6 +113,7 @@ SPEED_PRESET_LABELS = (("quiet", "Quiet"), ("half", "Half"), ("full", "Full"))
 
 PAUSABLE = {"queued", "running"}
 RESUMABLE = {"paused", "failed"}
+WAITING = {"queued", "paused", "failed"}  # what "Download this first" applies to
 CANCELLABLE = PAUSABLE | RESUMABLE
 REPEATABLE = {"done", "failed", "cancelled"}
 
@@ -320,6 +321,7 @@ class MainWindow(QMainWindow):
         self.events: dict[int, Event] = {}  # latest per job, for speed and ETA
         self.statuses: dict[int, str] = {}
         self._drawn: dict[int, tuple] = {}  # what each row shows, to redraw only changes
+        self._shows: dict[int, tuple[tuple, Show]] = {}  # the strip, per job
         self.missing: set[int] = set()  # finished jobs whose file is gone from the disk
         self.ytdlp_ids: set[int] = set()  # failed jobs yt-dlp can be offered for
         self.close_to_tray = False  # set once there is a tray icon to bring the window back
@@ -481,6 +483,7 @@ class MainWindow(QMainWindow):
         self.playlist_action = action("Playlist", "Ctrl+L", self._add_playlist)
         self.pause_action = action("Pause", "Ctrl+P", self._pause)
         self.resume_action = action("Resume", "Ctrl+R", self._resume)
+        self.first_action = action("Download this first", "Ctrl+Shift+F", self._go_first)
         self.cancel_action = action(
             "Cancel", "Ctrl+Shift+K", self._cancel
         )  # Ctrl+K opens the palette
@@ -809,6 +812,7 @@ class MainWindow(QMainWindow):
         self._refresh_now()
 
     def _picture_found(self, job_id: int) -> None:
+        self._shows.pop(job_id, None)
         self._refresh_now()
 
     def _film_jobs(self) -> list[Job]:
@@ -816,7 +820,13 @@ class MainWindow(QMainWindow):
         jobs = [job for job in self._jobs if job.status in order]
         sites = self.service.site_order
         return sorted(
-            jobs, key=lambda j: (order[j.status], site_rank(joblist.site_of(j), sites), j.id)
+            jobs,
+            key=lambda j: (
+                order[j.status],
+                -j.priority,
+                site_rank(joblist.site_of(j), sites),
+                j.id,
+            ),
         )
 
     def _refresh_now(self) -> None:
@@ -837,7 +847,7 @@ class MainWindow(QMainWindow):
         if not self._on_stage():
             return
         typed = bool(self.quick_url.text().strip())
-        self.now.set_shows([self._show_of(job) for job in film], 0 if typed else self.focus_id)
+        self.now.set_shows([self._film_show(job) for job in film], 0 if typed else self.focus_id)
         if typed:
             self._show_typed()
             return
@@ -847,6 +857,21 @@ class MainWindow(QMainWindow):
             self.backdrop.set_picture(show.picture, show.filled)
         else:
             self.backdrop.set_picture(art.leader("", "3"), ())
+
+    def _film_show(self, job: Job) -> Show:
+        """`_show_of` for the strip, made again only when something about the job changed."""
+        key = (
+            job,
+            self.events.get(job.id),
+            job.id in self.missing,
+            self.held,
+            int(self.service.manager.rate_limit_wait(job) + 0.99),
+            date.today(),
+        )
+        known = self._shows.get(job.id)
+        if not known or known[0] != key:
+            known = self._shows[job.id] = (key, self._show_of(job))
+        return known[1]
 
     def _show_of(self, job: Job, *, big: bool = False) -> Show:
         event = self.events.get(job.id)
@@ -923,8 +948,7 @@ class MainWindow(QMainWindow):
         if job.status == "done":
             return art.WHOLE, ()
         if job.kind in ("file", "link") and job.size:
-            # The engine has no public call for this; a read of its own table is all it takes.
-            segments = self.service.manager._db.segments(job.id)
+            segments = self.service.manager.segments(job.id)
             if segments and all(s.stop is not None for s in segments):
                 marks = tuple(s.start / job.size for s in segments[1:])
                 return art.runs(segments, job.size), marks
@@ -1353,6 +1377,8 @@ class MainWindow(QMainWindow):
         self._update_disk_pill()
         jobs = self.service.jobs()
         self.statuses = {job.id: job.status for job in jobs}
+        if self._shows.keys() - self.statuses.keys():
+            self._shows = {i: v for i, v in self._shows.items() if i in self.statuses}
         if self._seen is None or self._seen.keys() - self.statuses.keys():
             self.pictures.forget_except(jobs)  # once at the start, then when jobs go
         self.missing &= self.statuses.keys()
@@ -1382,12 +1408,19 @@ class MainWindow(QMainWindow):
             self._update_inspector()
 
     def _sync(self, jobs: list[Job]) -> None:
-        for row in reversed(range(self.table.rowCount())):
-            if self._id(row) not in self.statuses:
-                self._drawn.pop(self._id(row), None)
-                self.table.removeRow(row)
-        rows = {self._id(row): row for row in range(self.table.rowCount())}
-        new = [job.id for job in jobs if job.id not in rows]
+        have = self.table.rowCount()
+        new = [job.id for job in jobs if job.id not in self._drawn]
+        rows: dict[int, int] = {}
+        # Reading ids off thousands of rows takes long: only when rows come, go or change.
+        changed = new or self._drawn.keys() - self.statuses.keys() or have != len(jobs)
+        today = date.today()
+        if changed or any(job != self._drawn[job.id][0] for job in jobs):
+            for row in reversed(range(have)):
+                if self._id(row) not in self.statuses:
+                    self._drawn.pop(self._id(row), None)
+                    self.table.removeRow(row)
+            rows = {self._id(row): row for row in range(self.table.rowCount())}
+            new = [job.id for job in jobs if job.id not in rows]
         if new:
             first = self.table.rowCount()
             self.table.setRowCount(first + len(new))
@@ -1401,10 +1434,12 @@ class MainWindow(QMainWindow):
                 event,
                 job.id in self.missing,
                 job.id in self.ytdlp_ids,
-                date.today(),
+                today,
                 int(self.service.manager.rate_limit_wait(job) + 0.99),
             )
             if self._drawn.get(job.id) != drawn:
+                if job.id not in rows:  # its picture, speed or wait changed, not the job
+                    rows = {self._id(row): row for row in range(self.table.rowCount())}
                 self._show(rows[job.id], job)
                 self._drawn[job.id] = drawn
 
@@ -1425,16 +1460,22 @@ class MainWindow(QMainWindow):
                     site_rank(joblist.site_of(job), site_order),
                 ),
             )
+        if self.view.sort == "added":  # "go first" ones lead the waiting downloads
+            ordered = sorted(ordered, key=lambda j: -j.priority if j.status == "queued" else 0)
         order = [job.id for job in ordered]
-        if [self._id(row) for row in range(self.table.rowCount())] != order:
+        ids = [self._id(row) for row in range(self.table.rowCount())]
+        if ids != order:
             rank = {job_id: place for place, job_id in enumerate(order)}
             for row in range(self.table.rowCount()):
                 self.table.item(row, NAME).setData(RANK, rank[self._id(row)])
             self.table.sortItems(NAME)
             self._show_sort()
+            ids = [self._id(row) for row in range(self.table.rowCount())]
         shown = {job.id for job in jobs if joblist.matches(job, self.view)}
-        for row in range(self.table.rowCount()):
-            self.table.setRowHidden(row, self._id(row) not in shown)
+        for row, job_id in enumerate(ids):
+            hidden = job_id not in shown
+            if self.table.isRowHidden(row) != hidden:
+                self.table.setRowHidden(row, hidden)
 
     def _fill_sites(self, sites: list[str]) -> None:
         box = self.site_box
@@ -1762,6 +1803,8 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Outside the schedule: downloads wait.", 6000)
         elif event.kind == "finished":
             self.perform_finish(event.action)
+        elif event.kind == "database_error":
+            self.statusBar().showMessage(printable(event.message))
 
     def perform_finish(self, action: str) -> None:
         if action == "notify":
@@ -1811,6 +1854,7 @@ class MainWindow(QMainWindow):
         selected = self._selected()
         self.pause_action.setEnabled(bool(self._selected(PAUSABLE)))
         self.resume_action.setEnabled(bool(self._selected(RESUMABLE)))
+        self.first_action.setEnabled(bool(self._selected(WAITING)))
         self.cancel_action.setEnabled(bool(self._selected(CANCELLABLE)))
         self.remove_action.setEnabled(bool(selected))
         done = self._selected({"done"})
@@ -1876,6 +1920,10 @@ class MainWindow(QMainWindow):
 
     def _resume(self) -> None:
         self._start(self.service.manager.resume, self._selected(RESUMABLE))
+
+    def _go_first(self) -> None:
+        # The last one asked for goes first, so ask from the bottom: the list's order is kept.
+        self._start(self.service.manager.go_first, self._selected(WAITING)[::-1])
 
     def _redownload(self) -> None:
         self._confirm_loss(
@@ -2007,7 +2055,13 @@ class MainWindow(QMainWindow):
         )
         menu.addSeparator()
         menu.addActions(
-            [self.pause_action, self.resume_action, self.cancel_action, self.remove_action]
+            [
+                self.first_action,
+                self.pause_action,
+                self.resume_action,
+                self.cancel_action,
+                self.remove_action,
+            ]
         )
         menu.addSeparator()
         menu.addActions(

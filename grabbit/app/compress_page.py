@@ -424,6 +424,13 @@ class CompressPage(Page):
         self._refresh_mode_banner()
         self.jobs = self._candidates()
         self._sizes = {job.id: self._size(job) for job in self.jobs}
+        # Also what waits without being asked for here: after a download, or before a restart.
+        for job in self.jobs:
+            if job.compress_queued and job.id not in self._states:
+                self._states[job.id] = "queued"
+                self.status[job.id] = _queued_text(job.compress_preset)
+        if any(job.compress_queued for job in self.jobs):
+            self._follow()
         self.grid.set_tiles([self._tile(job) for job in self.jobs])
         count = len(self.jobs)
         self.count_label.setText(f"{count} video{'s' if count != 1 else ''} ready")
@@ -441,9 +448,7 @@ class CompressPage(Page):
         ids = self.checked_ids()
         if not ids:
             return
-        if self._listener is None or self._listener.done():  # one subscription for our lifetime
-            queue = self.service.manager.subscribe_compress()
-            self._listener = asyncio.ensure_future(self._listen(queue))
+        self._follow()
         preset = self.preset.currentData()
         accepted = self.service.manager.compress_later(ids, preset)
         for job_id in accepted:
@@ -451,6 +456,16 @@ class CompressPage(Page):
             self.status[job_id] = _queued_text(preset)
         if accepted:
             self.reload()
+
+    def _follow(self) -> None:
+        """Hear how compressing goes: one subscription for our lifetime."""
+        if self._listener is None or self._listener.done():
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:  # not running yet; the next reload tries again
+                return
+            queue = self.service.manager.subscribe_compress()
+            self._listener = asyncio.ensure_future(self._listen(queue))
 
     def stop_all(self) -> None:
         asyncio.ensure_future(self.service.manager.cancel_compress())
