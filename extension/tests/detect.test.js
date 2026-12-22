@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addItem, classify, fileName, formatSize, groupSegment, mainCandidates, pickItem } from "../detect.js";
+import {
+  addItem,
+  classify,
+  fileName,
+  formatSize,
+  groupSegment,
+  itemsOfPage,
+  mainCandidates,
+  pickItem,
+  trimRefs,
+} from "../detect.js";
 
 const response = (url, headers = {}, extra = {}) => ({
   url,
@@ -125,7 +135,7 @@ test("pickItem prefers the video's own source, then manifests, then size", () =>
     { url: "m", kind: "hls", size: 1 },
   ];
   assert.equal(pickItem(items, "b#t=1").url, "b");
-  assert.equal(pickItem([items[0], items[2]], "blob:x").url, "a");
+  assert.equal(pickItem([items[0], items[2]], "blob:x").url, "m"); // a streaming player plays the stream
   assert.equal(pickItem([{ url: "n", kind: "video", size: null }, items[2]], "blob:x").url, "m");
   assert.equal(pickItem(items.slice(0, 2), "").url, "b");
   assert.equal(pickItem([], "a"), undefined);
@@ -204,4 +214,38 @@ test("pickItem: an ad-host file is skipped even when it is the biggest", () => {
   const ad = { url: "https://x.doubleclick.net/ad.mp4", kind: "video", size: 99000000 };
   const main = { url: "https://v.test/main.mp4", kind: "video", size: 5000000 };
   assert.equal(pickItem([ad, main], ad.url), main);
+});
+
+test("pickItem: the button's own file wins over a far bigger one, unless it is an ad or preview", () => {
+  const mp4 = (name, size) => ({ url: `https://cdn.test/${name}.mp4`, kind: "video", size });
+  const [big, small] = [mp4("v1", 2e8), mp4("v2", 2e7)];
+  assert.equal(pickItem([big, small], small.url, "https://feed.test/video/2"), small);
+  assert.equal(pickItem([big, mp4("v3", null)], "https://cdn.test/v3.mp4").url, "https://cdn.test/v3.mp4");
+  const preview = mp4("previews/v2", 3e7);
+  assert.equal(pickItem([big, preview], preview.url), big);
+  const bumper = mp4("v4", 1e6);
+  assert.equal(pickItem([big, bumper], bumper.url), big);
+});
+
+test("pickItem: a blob player gets the newest stream, not the first or a preview", () => {
+  const hls = (name) => ({ url: `https://cdn.test/${name}/master.m3u8`, kind: "hls", size: 900 });
+  const file = { url: "https://cdn.test/old.mp4", kind: "video", size: 9e7 };
+  const items = [hls("v1"), file, hls("v2"), hls("trailer")];
+  assert.equal(pickItem(items, "blob:https://feed.test/x", "https://feed.test/video/2"), items[2]);
+});
+
+test("a changed page address drops the other videos' items, not those of a tracking change", () => {
+  const items = [{ url: "a", pageUrl: "https://s.test/video/1" }, { url: "b", pageUrl: "https://s.test/video/2?t=3" }];
+  assert.deepEqual(itemsOfPage(items, "https://s.test/video/2?utm_source=x#c"), [items[1]]);
+  const same = [items[1]];
+  assert.equal(itemsOfPage(same, "https://s.test/video/2"), same);
+  assert.deepEqual(itemsOfPage(same, "https://s.test/video/2?v=9"), []);
+});
+
+test("manifest references are trimmed to what storage can hold, newest kept", () => {
+  const item = (url) => ({ url, kind: "hls", refs: ["x".repeat(60), "y".repeat(60)] });
+  const items = [item("old"), item("new")];
+  const out = trimRefs(items, 150);
+  assert.deepEqual(out.map((i) => !!i.refs), [false, true]);
+  assert.equal(trimRefs(items, 1000), items);
 });
