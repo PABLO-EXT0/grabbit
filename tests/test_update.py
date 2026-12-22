@@ -15,13 +15,16 @@ from pathlib import Path
 import httpx
 import pytest
 
-from grabbit.core import osutil, update
+from grabbit.core import osutil, signature, update
+
+from . import signing
 
 bash = pytest.mark.skipif(osutil.WINDOWS, reason="the Linux helper and install.sh")
 
 
 @pytest.fixture(autouse=True)
 def data(monkeypatch, tmp_path):
+    monkeypatch.setattr(signature, "PUBLIC_KEY", signing.public_key())
     monkeypatch.setenv("GRABBIT_HOME", str(tmp_path / "data"))
     (tmp_path / "data").mkdir()
     return tmp_path / "data"
@@ -32,9 +35,9 @@ def release_on(server, version="9.0.0", archive=b"program", sums=None) -> update
     if sums is None:
         sums = f"{hashlib.sha256(archive).hexdigest()}  {update.ASSET}\n"
     server.files["SHA256SUMS"] = sums.encode()
-    return update.Release(
-        version, {name: server.url(name) for name in (update.ASSET, "SHA256SUMS")}
-    )
+    server.files["SHA256SUMS.sig"] = signing.sign(sums.encode())
+    names = (update.ASSET, "SHA256SUMS", "SHA256SUMS.sig")
+    return update.Release(version, {name: server.url(name) for name in names})
 
 
 def plain() -> httpx.AsyncClient:
@@ -146,6 +149,47 @@ async def test_a_release_without_sums_is_refused(file_server, tmp_path):
     async with plain() as client:
         with pytest.raises(update.UpdateError):
             await update.fetch(client, release, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda f: f.update({"SHA256SUMS.sig": b""}),
+        lambda f: f.update({"SHA256SUMS.sig": b"\0" * len(f["SHA256SUMS.sig"])}),
+        lambda f: f.update({"SHA256SUMS.sig": f["SHA256SUMS.sig"][1:]}),
+        # whoever controls the release swaps the program and its checksum
+        lambda f: f.update(
+            {
+                update.ASSET: b"evil",
+                "SHA256SUMS": f"{hashlib.sha256(b'evil').hexdigest()}  {update.ASSET}\n".encode(),
+            }
+        ),
+    ],
+)
+async def test_fetch_refuses_an_unsigned_or_tampered_release(file_server, tmp_path, damage):
+    release = release_on(file_server)
+    damage(file_server.files)
+    async with plain() as client:
+        with pytest.raises(update.UpdateError, match="not signed"):
+            await update.fetch(client, release, tmp_path)
+    assert not (tmp_path / update.ASSET).exists()
+
+
+async def test_a_release_without_a_signature_is_refused(file_server, tmp_path):
+    release = release_on(file_server)
+    del release.assets["SHA256SUMS.sig"]
+    async with plain() as client:
+        with pytest.raises(update.UpdateError, match="SHA256SUMS.sig"):
+            await update.fetch(client, release, tmp_path)
+
+
+def test_another_keys_signature_is_refused(monkeypatch):
+    good = signing.sign(b"sums")
+    assert signature.verify(b"sums", good)
+    assert not signature.verify(b"sumz", good)
+    monkeypatch.undo()  # the real release key
+    assert signature.PUBLIC_KEY[0].bit_length() == 4096
+    assert not signature.verify(b"sums", good)
 
 
 def make_tar(path: Path, entries: dict[str, str], links: dict[str, str] | None = None) -> Path:

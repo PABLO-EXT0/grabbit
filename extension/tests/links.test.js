@@ -182,3 +182,23 @@ test("links are paced per site: a limit on one site widens only its gap", async 
   assert.ok(pacers.gap("https://a.test/") >= 2000);
   assert.equal(pacers.gap("https://b.test/"), 0);
 });
+
+test("a closed app with jobs queued is remembered as waiting; an old or idle app is not", async () => {
+  const run = async (replies) => {
+    let ended;
+    const loop = createLinkLoop({
+      ask: async () => (replies.length > 1 ? replies.shift() : replies[0]),
+      resolve: async () => null,
+      deliver: async () => ({ ok: true }),
+      sleep: async () => {},
+      onIdle: async (how) => (ended = how),
+    });
+    await loop.run();
+    return ended.waiting;
+  };
+  const gone = { ok: false, error: "Grabbit is not running." };
+  assert.equal(await run([gone]), true);
+  assert.equal(await run([{ ok: true, waiting: 4, jobs: [] }, gone]), true);
+  assert.equal(await run([{ ok: true, waiting: 0, jobs: [] }]), false);
+  assert.equal(await run([{ ok: false, error: "Unknown request." }]), false);
+});

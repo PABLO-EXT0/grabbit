@@ -122,6 +122,7 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.okhttp.mockwebserver)
     testImplementation(libs.org.json)
+    testImplementation(libs.sqlite.jdbc) // runs the database migrations for real
 
     debugImplementation(libs.androidx.ui.tooling)
 }

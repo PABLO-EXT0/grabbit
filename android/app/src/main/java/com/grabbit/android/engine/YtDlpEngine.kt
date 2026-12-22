@@ -3,6 +3,10 @@ package com.grabbit.android.engine
 import com.grabbit.android.core.Pacing
 import com.grabbit.android.core.HostPacer
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import android.content.Context
 import android.webkit.WebSettings
 import com.grabbit.android.core.BrowserSession
@@ -37,31 +41,57 @@ object YtDlpEngine {
 
     fun processId(jobId: Long): String = "grabbit_job_$jobId"
 
+    /**
+     * Runs the blocking [block] and, once this coroutine is cancelled, calls [kill] until it has returned: a kill
+     * sent before the process or request exists does nothing, so one is not enough. [block] can ask whether it was
+     * stopped, and its result is returned if it finished anyway.
+     */
+    internal suspend fun <T> stoppable(kill: () -> Unit, block: (stopped: () -> Boolean) -> T): T {
+        val caller = currentCoroutineContext()
+        val watcher = CoroutineScope(Dispatchers.Default).launch {
+            while (true) {
+                if (!caller.isActive) kill()
+                delay(100)
+            }
+        }
+        return try {
+            block { !caller.isActive }
+        } finally {
+            watcher.cancel()
+        }
+    }
+
+    private fun stopIf(stopped: () -> Boolean) {
+        if (stopped()) throw CancellationException("Stopped")
+    }
+
     /** Returns the saved path and its size in bytes. */
     fun download(
         context: Context,
         job: DownloadJob,
+        stopped: () -> Boolean = { false },
         onProgress: (progress: Float, etaSeconds: Long, line: String) -> Unit
     ): Pair<String, Long> {
         StorageHelper.requireDownloadsAccess(context)
         val resolved = resolveShareLink(job)
+        stopIf(stopped)
         var challenged = false
         var triedKvs = false
         try {
             triedKvs = KvsResolver.isPrefetchUrl(resolved.url) && resolved.maxHeight != Quality.AUDIO
-            downloadKvs(context, resolved, onProgress)?.let { return it }
+            downloadKvs(context, resolved, stopped, onProgress)?.let { return it }
         } catch (e: KvsResolver.ChallengeException) {
             challenged = true  // not necessarily KVS: yt-dlp goes first
         }
         try {
-            return downloadResolved(context, resolved, onProgress)
+            return downloadResolved(context, resolved, stopped, onProgress)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             // The generic extractor or a 403 on a page whose address says nothing: read the page we have loaded
             // (cookies, user agent of the in-app browser) and look for a KVS player or a browser check.
             if (!triedKvs && KvsResolver.wantsContentCheck(e.message) && resolved.maxHeight != Quality.AUDIO) {
-                downloadKvs(context, resolved, onProgress, byContent = true)?.let { return it }
+                downloadKvs(context, resolved, stopped, onProgress, byContent = true)?.let { return it }
             }
             // yt-dlp's own error stays unless it reads like being blocked
             if (challenged && KvsResolver.looksBlocked(e.message)) throw KvsResolver.ChallengeException()
@@ -78,6 +108,7 @@ object YtDlpEngine {
     private fun downloadKvs(
         context: Context,
         job: DownloadJob,
+        stopped: () -> Boolean,
         onProgress: (progress: Float, etaSeconds: Long, line: String) -> Unit,
         byContent: Boolean = false
     ): Pair<String, Long>? {
@@ -109,6 +140,7 @@ object YtDlpEngine {
         val session = KvsResolver.withSession(client, resolved.pageUrl, resolved.setCookies) { u ->
             Cookies.forUrl(u, useWebView = fromBrowser)
         }
+        stopIf(stopped)
         val call = session.newCall(request)
         directCalls[job.id] = call
         try {
@@ -130,6 +162,7 @@ object YtDlpEngine {
                             val n = input.read(buffer)
                             if (n < 0) break
                             out.write(buffer, 0, n)
+                            SpeedLimit.shared.acquireBlocking(n.toLong())
                             done += n
                             val now = System.currentTimeMillis()
                             if (total > 0 && now - lastReport >= 500) {
@@ -157,6 +190,7 @@ object YtDlpEngine {
         val named = File(workDir, Categories.withExtension(chosenTitle(job) ?: slug ?: "video", "mp4"))
         val finished = if (file.renameTo(named)) named else file
         val size = finished.length()
+        stopIf(stopped)
         val subFolder = job.destDir.takeIf { it.isNotBlank() && it != "Downloads/Grabbit" }
         val exported = StorageHelper.exportToDownloads(
             context = context, sourceFile = finished, subFolder = subFolder, categorize = job.categorize
@@ -168,6 +202,7 @@ object YtDlpEngine {
     private fun downloadResolved(
         context: Context,
         job: DownloadJob,
+        stopped: () -> Boolean,
         onProgress: (progress: Float, etaSeconds: Long, line: String) -> Unit
     ): Pair<String, Long> {
         val workDir = workDir(context, job.id)
@@ -181,6 +216,7 @@ object YtDlpEngine {
             val request = buildRequest(job, workDir, cookieFile)
             addJsRuntime(request, context.applicationInfo.nativeLibraryDir)
 
+            stopIf(stopped)
             YoutubeDL.getInstance().execute(request, processId(job.id)) { progress, eta, line ->
                 onProgress(progress.coerceIn(0f, 100f), eta, line)
             }
@@ -204,6 +240,7 @@ object YtDlpEngine {
         }
 
         val size = renamedFile.length()
+        stopIf(stopped)
         val subFolder = job.destDir.takeIf { it.isNotBlank() && it != "Downloads/Grabbit" }
         val exportedPath = StorageHelper.exportToDownloads(
             context = context,
@@ -290,7 +327,12 @@ object YtDlpEngine {
         return BrowserSession.cookieFile(job.url, header)
     }
 
-    internal fun buildRequest(job: DownloadJob, workDir: File, cookieFile: File? = null): YoutubeDLRequest {
+    internal fun buildRequest(
+        job: DownloadJob,
+        workDir: File,
+        cookieFile: File? = null,
+        limitBytes: Long = SpeedLimit.shared.rate
+    ): YoutubeDLRequest {
         return YoutubeDLRequest(job.url).apply {
             addOption("--no-playlist")
             addOption("--no-mtime")
@@ -318,8 +360,12 @@ object YtDlpEngine {
             }
 
             // Parallel HLS/DASH fragments using yt-dlp's native downloader
-            val fragments = job.segments.coerceIn(2, 8)
+            // --limit-rate holds per connection, so a capped download uses one.
+            // shortcut: the cap is set when yt-dlp starts and is not shared with other running downloads; put
+            // yt-dlp behind a local throttling proxy if that is not close enough.
+            val fragments = if (limitBytes > 0) 1 else job.segments.coerceIn(2, 8)
             addOption("--concurrent-fragments", fragments.toString())
+            if (limitBytes > 0) addOption("--limit-rate", limitBytes.toString())
 
             // Pass any sniffed headers (cookies, User-Agent, Referer)
             cookieFile?.let { addOption("--cookies", it.absolutePath) }

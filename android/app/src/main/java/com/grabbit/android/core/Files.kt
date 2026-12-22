@@ -8,7 +8,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import kotlinx.coroutines.CancellationException
 import java.io.File
+import java.io.FileOutputStream
 
 /**
  * What can be done with a finished download, found again from the path StorageHelper returned.
@@ -97,62 +99,125 @@ object Files {
         return File(path).takeIf { it.isFile }
     }
 
-    fun replaceFromStaging(context: Context, originalPath: String, compressedFile: File): String? {
-        if (!compressedFile.isFile) return null
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && originalPath.startsWith("Downloads/")) {
-            val oldUri = usableUri(context, originalPath)
-            val oldName = originalPath.substringAfterLast('/')
-            val subPath = originalPath.removePrefix("Downloads/")
-                .substringBeforeLast('/', "Grabbit/Video")
-                .trim('/')
-                .ifBlank { "Grabbit/Video" }
-            val targetName = compressedFile.name.ifBlank {
-                oldName.substringBeforeLast('.', oldName) + ".mp4"
-            }
-            val resolver = context.contentResolver
-            return runCatching {
-                if (oldUri != null && targetName == oldName) {
-                    val out = resolver.openOutputStream(oldUri, "wt")
-                        ?: error("Could not open original file for writing")
-                    out.use { o -> compressedFile.inputStream().use { it.copyTo(o, bufferSize = 64 * 1024) } }
-                    val values = ContentValues().apply {
-                        put(MediaStore.Downloads.MIME_TYPE, "video/mp4")
-                        put(MediaStore.Downloads.SIZE, compressedFile.length())
-                    }
-                    runCatching { resolver.update(oldUri, values, null, null) }
-                    originalPath
-                } else {
-                    val relativePath = "Download/$subPath"
-                    val values = ContentValues().apply {
-                        put(MediaStore.Downloads.DISPLAY_NAME, targetName)
-                        put(MediaStore.Downloads.MIME_TYPE, "video/mp4")
-                        put(MediaStore.Downloads.RELATIVE_PATH, relativePath)
-                        put(MediaStore.Downloads.IS_PENDING, 1)
-                    }
-                    val newUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                        ?: error("Android refused to create the compressed file in Downloads")
-                    try {
-                        val out = resolver.openOutputStream(newUri)
-                            ?: error("Could not write compressed file to Downloads")
-                        out.use { o -> compressedFile.inputStream().use { it.copyTo(o, bufferSize = 64 * 1024) } }
-                    } catch (e: Throwable) {
-                        resolver.delete(newUri, null, null)
-                        throw e
-                    }
-                    values.clear()
-                    values.put(MediaStore.Downloads.IS_PENDING, 0)
-                    resolver.update(newUri, values, null, null)
-                    val saved = resolver.query(newUri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)
-                        ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: targetName
-                    val newPath = "Downloads/$subPath/$saved"
-                    if (oldUri != null && newPath != originalPath) {
-                        runCatching { resolver.delete(oldUri, null, null) }
-                    }
-                    newPath
-                }
-            }.getOrNull()
+    /** The MediaStore steps of a replacement, apart from Android so that their order can be tested. */
+    internal interface Shelf<T> {
+        /** A new, still hidden entry. */
+        fun add(name: String): T
+        /** Writes all of [file] into [entry] and throws if it did not arrive whole. */
+        fun write(entry: T, file: File)
+        /** Makes [entry] visible and returns the name it really has. */
+        fun publish(entry: T): String
+        /** The new name, or null if it kept the old one. */
+        fun rename(entry: T, name: String): String?
+        /** True when [entry] is gone afterwards. */
+        fun remove(entry: T): Boolean
+    }
+
+    /**
+     * Puts [file] in place of the entry [old] without ever writing into it: the new copy is written and published
+     * beside it, and only then is the old one removed. A kill or an error at any step leaves a whole video.
+     * [record] is told which name holds the video whenever that changes. Returns that name, or null when the
+     * original stays.
+     */
+    internal suspend fun <T> swap(
+        shelf: Shelf<T>,
+        old: T,
+        oldName: String,
+        file: File,
+        record: suspend (name: String) -> Unit
+    ): String? {
+        val target = oldName.substringBeforeLast('.', oldName) + ".mp4"
+        val entry = shelf.add(target)
+        val saved = try {
+            shelf.write(entry, file)
+            shelf.publish(entry).also { record(it) }
+        } catch (e: Throwable) {
+            shelf.remove(entry)
+            throw e
         }
-        return compressedFile.absolutePath
+        if (!shelf.remove(old)) {
+            record(oldName)
+            shelf.remove(entry)
+            return null
+        }
+        // Android numbered the new copy because the original still had the name.
+        val final = if (saved == target) saved else shelf.rename(entry, target) ?: saved
+        if (final != saved) record(final)
+        return final
+    }
+
+    /**
+     * Replaces the video saved at [originalPath] with [compressedFile] and returns its saved path, or null when the
+     * original was kept. [onMoved] stores the path of the video each time it changes.
+     */
+    suspend fun replaceFromStaging(
+        context: Context,
+        originalPath: String,
+        compressedFile: File,
+        onMoved: suspend (path: String) -> Unit
+    ): String? {
+        if (!compressedFile.isFile || compressedFile.length() <= 0L) return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !originalPath.startsWith("Downloads/")) {
+            return compressedFile.absolutePath
+        }
+        // Gone meanwhile (deleted by the user): there is nothing to replace, and nothing to bring back.
+        val old = usableUri(context, originalPath) ?: return null
+        val (folder, oldName) = splitSavedPath(originalPath) ?: return null
+        val prefix = "Downloads/" + folder.removePrefix("Download/")
+        return try {
+            swap(MediaShelf(context, folder), old, oldName, compressedFile) { onMoved(prefix + it) }
+                ?.let { prefix + it }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private class MediaShelf(context: Context, private val folder: String) : Shelf<Uri> {
+        private val resolver = context.contentResolver
+
+        override fun add(name: String): Uri {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.MIME_TYPE, "video/mp4")
+                put(MediaStore.Downloads.RELATIVE_PATH, folder)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            return resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: error("Android refused to create the compressed file in Downloads")
+        }
+
+        override fun write(entry: Uri, file: File) {
+            val out = resolver.openOutputStream(entry) ?: error("Could not write compressed file to Downloads")
+            out.use { o ->
+                file.inputStream().use { it.copyTo(o, bufferSize = 64 * 1024) }
+                o.flush()
+                (o as? FileOutputStream)?.fd?.sync()
+            }
+            val written = resolver.openFileDescriptor(entry, "r")?.use { it.statSize }
+            check(written == file.length()) { "The compressed file was not written whole" }
+        }
+
+        override fun publish(entry: Uri): String {
+            val values = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+            check(resolver.update(entry, values, null, null) > 0) { "Could not publish the compressed file" }
+            return nameOf(entry) ?: error("The compressed file disappeared")
+        }
+
+        override fun rename(entry: Uri, name: String): String? = runCatching {
+            val values = ContentValues().apply { put(MediaStore.Downloads.DISPLAY_NAME, name) }
+            if (resolver.update(entry, values, null, null) > 0) nameOf(entry) else null
+        }.getOrNull()
+
+        override fun remove(entry: Uri): Boolean = runCatching {
+            resolver.delete(entry, null, null) > 0 ||
+                resolver.query(entry, arrayOf(MediaStore.Downloads._ID), null, null, null)?.use { !it.moveToFirst() } == true
+        }.getOrDefault(false)
+
+        private fun nameOf(entry: Uri): String? =
+            resolver.query(entry, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
     }
 
     fun viewIntent(context: Context, path: String): Intent? {

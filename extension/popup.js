@@ -20,7 +20,7 @@ gear.addEventListener("click", () => {
   if (!panel.hidden) panel.scrollIntoView?.({ block: "nearest" });
 });
 
-const settings = await chrome.storage.local.get(["takeOver", "takeOverError", "takeOverMb", "hiddenSites", "prioritizedSites"]);
+const settings = await chrome.storage.local.get(["takeOver", "takeOverError", "takeOverMb", "hiddenSites"]);
 
 const mb = document.querySelector("#take-over-mb");
 mb.value = normalizeMb(settings.takeOverMb ?? DEFAULT_TAKEOVER_MB);
@@ -37,7 +37,7 @@ toggle.addEventListener("change", () => {
   chrome.storage.local.set({ takeOver: toggle.checked, takeOverError: "" });
 });
 
-// Desktop queue mini-status bar (graceful if background has no queueStatus handler)
+// Desktop queue mini-status bar
 const queueBar = document.querySelector("#queue-bar");
 const queueStatus = document.querySelector("#queue-status");
 const queueHost = document.querySelector("#queue-host");
@@ -55,52 +55,44 @@ function heard(reply) {
   else if (/^Could not reach Grabbit/.test(reply?.error ?? "")) setQueue("offline", "Grabbit app not reachable");
 }
 
-async function refreshQueueStatus() {
-  if (typeof chrome.runtime?.sendMessage !== "function") return setQueue("standby", IDLE);
+// "This site goes first": the desktop's site order is the only record of it
+const prioritize = document.querySelector("#prioritize-site");
+function showPriority(active) {
+  prioritize.setAttribute("aria-pressed", String(!!active));
+}
+showPriority(false);
+prioritize.disabled = !host;
+
+async function ask(message) {
   try {
-    const reply = await chrome.runtime.sendMessage({ type: "queueStatus", host });
-    if (reply && typeof reply === "object" && reply.ok !== false && (reply.text || reply.active != null || reply.queued != null)) {
-      const text = reply.text ?? `${reply.active ?? 0} running, ${reply.queued ?? 0} waiting`;
-      const state = reply.state ?? (reply.offline ? "offline" : reply.paused ? "warning" : "online");
-      setQueue(state, text);
-    } else {
-      setQueue("standby", IDLE);
-    }
-  } catch {
-    setQueue("standby", IDLE);
+    return await chrome.runtime.sendMessage(message);
+  } catch (error) {
+    return { ok: false, error: error.message };
   }
 }
 
-// Prioritize this site toggle (stored safely in chrome.storage.local)
-const prioritizeSite = document.querySelector("#prioritize-site");
-let prioritizedSites = Array.isArray(settings.prioritizedSites) ? settings.prioritizedSites : [];
-function renderPrioritize() {
-  if (!prioritizeSite) return;
-  const active = Boolean(host) && prioritizedSites.includes(host);
-  prioritizeSite.disabled = !host;
-  prioritizeSite.setAttribute("aria-pressed", String(active));
+async function refreshQueueStatus() {
+  if (typeof chrome.runtime?.sendMessage !== "function") return setQueue("standby", IDLE);
+  const reply = await ask({ type: "queueStatus", host });
+  if (reply?.ok && reply.active != null) {
+    const { active, queued } = reply;
+    setQueue("online", active || queued ? `${active} downloading, ${queued} waiting` : "Grabbit is running");
+    showPriority(reply.prioritized);
+  } else if (/not running|^Could not reach/.test(reply?.error ?? "")) {
+    setQueue("offline", "Grabbit is not running");
+  } else setQueue("standby", IDLE);
 }
-renderPrioritize();
-prioritizeSite?.addEventListener("click", async () => {
+
+prioritize.addEventListener("click", async () => {
   if (!host) return;
-  const nextActive = !prioritizedSites.includes(host);
-  try {
-    const stored = await chrome.storage.local.get("prioritizedSites");
-    const current = Array.isArray(stored?.prioritizedSites) ? stored.prioritizedSites : prioritizedSites;
-    prioritizedSites = nextActive ? [...new Set([...current, host])] : current.filter((h) => h !== host);
-    await chrome.storage.local.set({ prioritizedSites });
-    renderPrioritize();
-    if (typeof chrome.runtime?.sendMessage === "function") {
-      try {
-        await chrome.runtime.sendMessage({ type: "prioritizeSite", host, prioritized: nextActive });
-      } catch {
-        // background may not implement prioritizeSite yet
-      }
-    }
-    toast("ok", nextActive ? `${host} goes first.` : `${host} no longer goes first.`, "check");
-  } catch (error) {
-    toast("error", `Could not update priority: ${error?.message ?? "storage unavailable"}`, "alert");
-  }
+  const next = prioritize.getAttribute("aria-pressed") !== "true";
+  prioritize.disabled = true; // starting the app takes a moment
+  const reply = await ask({ type: "prioritizeSite", host, prioritized: next });
+  prioritize.disabled = false;
+  heard(reply);
+  if (!reply?.ok) return toast("error", `Could not update priority: ${reply?.error}`, "alert");
+  showPriority(next);
+  toast("ok", next ? `${host} goes first.` : `${host} no longer goes first.`, "check");
 });
 
 const playlist = document.querySelector("#playlist");
@@ -362,7 +354,7 @@ chrome.storage.session.onChanged.addListener((changes) => {
   if (change && shown(change.newValue) !== shown(change.oldValue)) render(change.newValue);
 });
 render((await chrome.storage.session.get(key))[key]);
-await refreshQueueStatus();
+refreshQueueStatus(); // not awaited: a slow app must not hold up the rest
 
 const showButton = document.querySelector("#show-button");
 const hiddenSites = settings.hiddenSites ?? [];
