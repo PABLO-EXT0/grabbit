@@ -15,12 +15,25 @@ import httpx
 from .categories import category
 from .db import Database, Job, Segment
 from .osutil import BINARY, pwrite_all, sync_data
-from .probe import FetchError, Info, check_status, fetch, probe
+from .probe import (
+    FetchError,
+    Info,
+    TransientError,
+    check_status,
+    fetch,
+    is_web_page,
+    probe,
+    web_page_error,
+)
 from .ratelimit import TokenBucket, acquire_all
 
 MIN_SEGMENT = 64 * 1024
 PIECE = 1024 * 1024  # longest range request of a resumed transfer, so stealing never overlaps one
 SPEED_WINDOW = 3.0  # seconds of history behind the reported speed
+PAGE_SUFFIXES = {".html", ".htm", ".xhtml"}
+# besides what has a category: names that are never a web page
+BINARY_SUFFIXES = {".exe", ".msi", ".apk", ".deb", ".rpm", ".dmg", ".img", ".bin", ".jar"}
+BINARY_SUFFIXES |= {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 
 Report = Callable[[int, int | None, float], None]  # downloaded, size, bytes/second
 
@@ -90,20 +103,12 @@ async def download(
     Every bucket in `limiters` caps the speed of all transfers that share it."""
     trust_ranges = True
     for restart in range(3):
-        info = await retrying(
-            lambda: probe(client, job.url, job.headers), lambda: 0, retries, backoff
+        info, resume = await retrying(
+            lambda t=trust_ranges: _look(db, job, client, t), lambda: 0, retries, backoff
         )
         part = part_path(reserve(db, job, info.filename))
         ranged = trust_ranges and info.accept_ranges and bool(info.size)
         segments = db.segments(job.id)
-        resume = (
-            ranged
-            and segments
-            and part.exists()
-            and part.stat().st_size == info.size
-            and (info.size, info.etag, info.last_modified)
-            == (job.size, job.etag, job.last_modified)
-        )
         if not resume:
             # Order matters: stale offsets must be gone before the file is emptied.
             db.save_segments(job.id, [])
@@ -121,14 +126,62 @@ async def download(
         try:
             await transfer.run(ranged, retries, backoff, interval, report)
         except SourceChanged:
-            db.save_segments(job.id, [])
-            # Twice in a row means the server's Range answers can't be relied on.
-            trust_ranges = restart == 0
+            # With bytes on disk, only the next look may show that they are out of date.
+            if not any(s.done for s in segments):
+                db.save_segments(job.id, [])
+                # Twice in a row means the server's Range answers can't be relied on.
+                trust_ranges = restart == 0
             continue
         if info.size is None:
             db.update(job.id, size=segments[0].done)
         return
     raise FetchError("the file keeps changing on the server")
+
+
+async def _look(db: Database, job: Job, client, trust_ranges: bool) -> tuple[Info, bool]:
+    """Ask the server about the file, and say whether what is on disk can be continued.
+
+    Bytes already downloaded are only given up when the server successfully offers a file
+    (not a web page) with another size or validator; otherwise this raises and keeps them."""
+    info = await probe(client, job.url, job.headers)
+    part = part_path(job.path) if job.path else None
+    segments = db.segments(job.id)
+    held = bool(part) and part.exists() and any(s.done for s in segments)
+    if info.web_page and not _page_expected(job, info, held):
+        raise web_page_error()
+    if not (segments and part and part.exists()):
+        return info, False
+    old = (job.size, job.etag, job.last_modified)
+    new = (info.size, info.etag, info.last_modified)
+    pairs = list(zip(old, new, strict=True))
+    changed = any(a is not None and b is not None and a != b for a, b in pairs)
+    proven = old == new or any(a is not None and a == b for a, b in pairs[1:])
+    ranged = trust_ranges and info.accept_ranges and bool(info.size)
+    whole = part.stat().st_size == job.size  # preallocated: it was downloaded in ranges
+    if ranged and whole and not changed and info.size == job.size and proven:
+        return info, True
+    if held and whole and not changed:
+        raise TransientError(
+            "The server can't resume this download right now; the part already downloaded is kept"
+        )
+    return info, False
+
+
+def _page_expected(job: Job, info: Info, held: bool) -> bool:
+    """Whether a web page can be what this job is downloading."""
+    names = [httpx.URL(u).path.rstrip("/") for u in (job.url, info.url)]
+    if job.path:
+        names.append(job.path.name)
+    elif not job.dest.endswith(os.sep) and not os.path.isdir(job.dest):
+        names.append(job.dest)
+    suffixes = {os.path.splitext(name)[1].lower() for name in names}
+    if suffixes & PAGE_SUFFIXES:
+        return True
+    return (
+        not held
+        and not suffixes & BINARY_SUFFIXES
+        and all(category(name) == "Other" for name in names)
+    )
 
 
 def reserve(db: Database, job: Job, filename: str, suffix: str | None = None) -> Path:
@@ -263,6 +316,9 @@ class _Transfer:
         if validator := (etag if etag and not etag.startswith("W/") else self.info.last_modified):
             extra["If-Range"] = validator
         async with fetch(self.client, "GET", self.info.url, self.info.headers, extra) as (r, _):
+            if is_web_page(r) and not self.info.web_page:
+                check_status(r)
+                raise web_page_error()
             if r.status_code in (200, 416):
                 raise SourceChanged
             check_status(r)
@@ -284,12 +340,14 @@ class _Transfer:
 
     async def _whole(self) -> None:
         segment = self.segments[0]
-        segment.done = 0
-        os.ftruncate(self.fd, 0)
         async with fetch(self.client, "GET", self.info.url, self.info.headers) as (r, _):
             check_status(r)
             if r.status_code != 200:
                 raise FetchError(f"unexpected HTTP {r.status_code}", r.status_code)
+            if is_web_page(r) and not self.info.web_page:
+                raise web_page_error()
+            segment.done = 0
+            os.ftruncate(self.fd, 0)
             async for chunk in r.aiter_bytes():
                 pwrite_all(self.fd, chunk, segment.done)
                 segment.done += len(chunk)
