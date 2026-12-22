@@ -33,8 +33,8 @@ uv run ruff check . && uv run ruff format --check .
 ## Known issues
 - The Now page reads `manager._db.segments()` (no public call for the parts of a file).
 - Sizes under 1 KiB show as "1000.0 B" (core `human`).
-- Calling `processEvents()` after many closed test windows can segfault Qt (deferred deletes of
-  widgets Python already collected); the new tests avoid it in their fixture.
+- A test that leaves a closed menu's deferred delete pending can segfault a later Qt event loop;
+  `menu_of` in `tests/test_big_screen.py` flushes it.
 
 ## Dependencies added
 None.

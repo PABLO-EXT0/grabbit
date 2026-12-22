@@ -2016,11 +2016,14 @@ class MainWindow(QMainWindow):
         if self._on_stage() and self._compact:  # no room for the buttons beside the strip
             menu.addSeparator()
             menu.addActions([self.list_action, self.pause_all_action, self.resume_all_action])
-            speed = menu.addMenu("Speed")
+            speed = QMenu("Speed", menu)  # owned by the menu, gone with it
+            menu.addMenu(speed)
             for preset, label in SPEED_PRESET_LABELS:
-                item = speed.addAction(label, partial(self.set_speed_preset, preset))
+                item = QAction(label, speed)
                 item.setCheckable(True)
                 item.setChecked(preset == self.service.speed_preset)
+                item.triggered.connect(partial(self.set_speed_preset, preset))
+                speed.addAction(item)
         menu.popup(where)
 
     def _rename(self) -> None:
