@@ -77,11 +77,14 @@ object Tiles {
         return Cell((imageWidth - w) / 2, (imageHeight - h) / 2, w, h)
     }
 
-    /** Where a whole image (left, top, width, height) sits, centred, when it must fit inside an area without cropping. */
-    fun contain(imageWidth: Int, imageHeight: Int, width: Int, height: Int): Cell {
+    /**
+     * Where a whole image (left, top, width, height) sits when it must fit inside an area without cropping.
+     * [centreY] is 0 at the top of the spare height, 0.5 in the middle, 1 at the bottom.
+     */
+    fun contain(imageWidth: Int, imageHeight: Int, width: Int, height: Int, centreY: Float = 0.5f): Cell {
         val scale = minOf(width.toFloat() / imageWidth, height.toFloat() / imageHeight)
         val w = (imageWidth * scale).roundToInt().coerceIn(1, width)
         val h = (imageHeight * scale).roundToInt().coerceIn(1, height)
-        return Cell((width - w) / 2, (height - h) / 2, w, h)
+        return Cell((width - w) / 2, ((height - h) * centreY).toInt(), w, h)
     }
 }
