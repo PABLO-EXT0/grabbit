@@ -72,5 +72,9 @@ class TilesTest {
         assertEquals(Cell(0, 323, 450, 253), Tiles.contain(1600, 900, 450, 900))
         // A tall picture on a wide area: full height, centred with bars at the sides.
         assertEquals(Cell(125, 0, 50, 100), Tiles.contain(100, 200, 300, 100))
+        // centreY moves the picture within the spare height: top, 30 percent of the way, bottom.
+        assertEquals(Cell(0, 0, 450, 253), Tiles.contain(1600, 900, 450, 900, 0f))
+        assertEquals(Cell(0, 194, 450, 253), Tiles.contain(1600, 900, 450, 900, 0.3f))
+        assertEquals(Cell(0, 647, 450, 253), Tiles.contain(1600, 900, 450, 900, 1f))
     }
 }
