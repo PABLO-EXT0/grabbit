@@ -5,7 +5,9 @@
 
 --upload puts both on this version's GitHub release (needs `gh`, signed in). --ci is what the
 `firefox` job of the release workflow runs: it submits this version to Mozilla unless that
-already happened, waits a while for approval, and adds the signed add-on to the release.
+already happened, waits a while for approval, and adds the signed add-on to the release. The
+lines it adds to SHA256SUMS mean signing it again (see sign_sums.py), so it needs the same
+secrets, and only does so for a SHA256SUMS whose signature was good before those lines.
 Running it again after a timeout or a partial upload carries on from where it stopped.
 """
 
@@ -31,6 +33,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))  # the workflow runs this without installing the project
 
 from grabbit import __version__  # noqa: E402
+from grabbit.core import signature  # noqa: E402
+from scripts import sign_sums  # noqa: E402
 
 REPOSITORY = "PABLO-EXT0/grabbit"
 NAME = "grabbit-firefox.xpi"  # what the README links
@@ -68,6 +72,17 @@ def listed(sums: str) -> set[str]:
     return {
         line.split(None, 1)[1].strip().lstrip("*") for line in sums.splitlines() if line.strip()
     }
+
+
+def trusted(sums: str, sig: bytes) -> bool:
+    """Whether SHA256SUMS can be vouched for again: its signature is good, or was good before
+    the add-on's lines were appended (an upload that stopped between the two files)."""
+    without = "".join(
+        line
+        for line in sums.splitlines(keepends=True)
+        if line.split("  ", 1)[-1].strip() not in (NAME, LISTING)
+    )
+    return any(signature.verify(text.encode(), sig) for text in (sums, without))
 
 
 def state(info: dict | None) -> str:
@@ -126,16 +141,18 @@ def gh(*args: str, **kw) -> str:
     return done.stdout or ""
 
 
-def release_state(tag: str, work: Path) -> tuple[set[str], str]:
+def release_state(tag: str, work: Path) -> tuple[set[str], str, bytes]:
     names = gh(
         "release", "view", tag, "--json", "assets", "-q", ".assets[].name", capture_output=True
     )
     assets = set(names.split())
-    sums = ""
-    if "SHA256SUMS" in assets:
-        gh("release", "download", tag, "-p", "SHA256SUMS", "-D", str(work), "--clobber")
-        sums = (work / "SHA256SUMS").read_text("utf-8")
-    return assets, sums
+    found = {}
+    for name in ("SHA256SUMS", "SHA256SUMS.sig"):
+        found[name] = b""
+        if name in assets:
+            gh("release", "download", tag, "-p", name, "-D", str(work), "--clobber")
+            found[name] = (work / name).read_bytes()  # byte for byte: it is what was signed
+    return assets, found["SHA256SUMS"].decode("utf-8"), found["SHA256SUMS.sig"]
 
 
 def submit(key: str, secret: str, work: Path) -> None:
@@ -155,8 +172,18 @@ def submit(key: str, secret: str, work: Path) -> None:
         str(source),
     ]
     command += ["--artifacts-dir", str(work / "signed"), "--approval-timeout", "0"]
-    env = os.environ | {"WEB_EXT_API_KEY": key, "WEB_EXT_API_SECRET": secret}
+    # web-ext comes from npm: it gets no part of the signing key
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("ANDROID_", "GRABBIT_"))}
+    env |= {"WEB_EXT_API_KEY": key, "WEB_EXT_API_SECRET": secret}
     subprocess.run(command, check=True, env=env)
+
+
+def sign_and_upload(tag: str, sums: str, work: Path) -> None:
+    file = work / "SHA256SUMS"
+    file.write_bytes(sums.encode())
+    sig = work / "SHA256SUMS.sig"
+    sig.write_bytes(sign_sums.sign(file))
+    gh("release", "upload", tag, str(file), str(sig), "--clobber")
 
 
 def ci() -> None:
@@ -170,7 +197,13 @@ def ci() -> None:
     gecko = json.loads((ROOT / "extension" / "manifest.json").read_text("utf-8"))
     gecko_id = gecko["browser_specific_settings"]["gecko"]["id"]
     work = Path(tempfile.mkdtemp())
-    assets, sums = release_state(tag, work)
+    assets, sums, sig = release_state(tag, work)
+    if not trusted(sums, sig):
+        sys.exit(
+            f"::error::SHA256SUMS of {tag} is missing or its signature does not fit: check the"
+            " release's files by hand, then sign with scripts/sign_sums.py."
+        )
+    good = signature.verify(sums.encode(), sig)
     seen = {}
 
     def lookup():
@@ -178,6 +211,9 @@ def ci() -> None:
         return seen["info"]
 
     action = decide(assets, sums, lookup)
+    if action == "done" and not good:
+        sign_and_upload(tag, sums, work)
+        return
     if action == "done":
         print(f"{tag} already has the Firefox add-on and lists it in SHA256SUMS.")
         return
@@ -201,13 +237,14 @@ def ci() -> None:
             xpi.write_bytes(response.read())
     made = build(xpi, work / "firefox")
     # Only what is missing, and never over a published file; SHA256SUMS only ever gains lines.
-    gh("release", "upload", tag, *[str(f) for f in made if f.name not in assets])
+    if missing := [str(f) for f in made if f.name not in assets]:
+        gh("release", "upload", tag, *missing)
     lines = [f"{hashlib.sha256(f.read_bytes()).hexdigest()}  {f.name}" for f in made]
     added = [line for line in lines if line.split("  ", 1)[1] not in listed(sums)]
     if added:
-        text = sums + ("" if sums.endswith("\n") or not sums else "\n") + "\n".join(added) + "\n"
-        (work / "SHA256SUMS").write_text(text, "utf-8")
-        gh("release", "upload", tag, str(work / "SHA256SUMS"), "--clobber")
+        sums += ("" if sums.endswith("\n") or not sums else "\n") + "\n".join(added) + "\n"
+    if added or not good:
+        sign_and_upload(tag, sums, work)
     print(f"Added the Firefox add-on to {tag}.")
 
 
