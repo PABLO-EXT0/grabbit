@@ -106,12 +106,12 @@ def test_schedule_rejects_bad_times(bad):
 
 def test_settings_roundtrip_and_defaults():
     settings = Settings()
-    assert settings.takeover_min_bytes == 10 * MIB
+    # a setting nothing read was removed; files written with it still load
+    assert Settings.from_json('{"takeover_min_bytes": 5, "compress": "small"}').compress == "small"
     assert settings.theme == "dark"
     assert [p.name for p in settings.profiles] == ["Unlimited", "Work", "Night"]
     settings.schedule = [ScheduleRule("22:00", "06:00", (4, 5))]
     settings.site_rules = [SiteRule("*.example.com", "Video", "/tmp/v", "Work", 4)]
-    settings.theme = "light"
     again = Settings.from_json(settings.to_json())
     assert again == settings
 
@@ -119,9 +119,10 @@ def test_settings_roundtrip_and_defaults():
 def test_settings_validation():
     for change in (
         {"theme": "pink"},
+        {"theme": "light"},
+        {"theme": "auto"},
         {"on_queue_finish": "explode"},
         {"active_profile": "Nope"},
-        {"takeover_min_bytes": -1},
         {"site_rules": [SiteRule(profile="Nope")]},
         {"site_rules": [SiteRule(max_segments=99)]},
         {"profiles": [SpeedProfile("A", 1), SpeedProfile("A", 2)], "active_profile": "A"},
@@ -141,14 +142,19 @@ def test_manager_settings_persist(tmp_path):
     manager = Manager(path)
     assert manager.settings == Settings()
     settings = manager.settings
-    settings.theme = "light"
     settings.on_queue_finish = "notify"
     manager.save_settings(settings)
-    assert Manager(path).settings.theme == "light"
+    assert Manager(path).settings.on_queue_finish == "notify"
     settings.theme = "bad"
     with pytest.raises(ValueError):
         manager.save_settings(settings)
-    assert manager.settings.theme == "light"
+    assert manager.settings.theme == "dark"
+
+
+@pytest.mark.parametrize("old", ["light", "auto"])
+def test_old_themes_load_as_dark_and_keep_the_rest(old):
+    settings = Settings.from_json(f'{{"theme": "{old}", "on_queue_finish": "notify"}}')
+    assert (settings.theme, settings.on_queue_finish) == ("dark", "notify")
 
 
 def test_old_database_is_migrated(tmp_path):

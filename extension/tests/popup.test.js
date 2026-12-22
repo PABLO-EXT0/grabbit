@@ -62,7 +62,6 @@ test("the popup runs to the end with a stored update, hidden site, and empty que
   const local = {
     updateFound: { kind: "app", version: "9.9.9", url: "https://github.com/PABLO-EXT0/grabbit/releases/tag/v9.9.9" },
     hiddenSites: ["a.com"],
-    prioritizedSites: [],
   };
   globalThis.document = dom;
   globalThis.window = { close() {} };
@@ -82,10 +81,11 @@ test("the popup runs to the end with a stored update, hidden site, and empty que
   assert.equal(dom.documentElement.getAttribute("data-theme"), "dark");
 });
 
-test("popup sends all detected items and toggles prioritize-site persistence safely", async () => {
+test("popup sends all detected items, and priority and queue status come from the desktop", async () => {
   const dom = makeDom();
   const sent = [];
-  const local = { hiddenSites: [], prioritizedSites: [] };
+  let refuse;
+  const local = { hiddenSites: [] };
   const session = {
     "tab:2": [
       { url: "https://video.example/one.mp4", kind: "video", size: 10 * 1024 * 1024, tabTitle: "One" },
@@ -107,13 +107,15 @@ test("popup sends all detected items and toggles prioritize-site persistence saf
       getManifest: () => ({ version: "1.0.0" }),
       sendMessage: async (msg) => {
         sent.push(msg);
-        if (msg.type === "queueStatus") throw new Error("unsupported");
+        if (msg.type === "queueStatus") return { ok: true, active: 2, queued: 5, prioritized: false };
+        if (msg.type === "prioritizeSite" && refuse) return { ok: false, error: refuse };
         return { ok: true };
       },
     },
   };
   await import("../popup.js?case=items");
 
+  assert.equal(dom.querySelector("#queue-status").textContent, "2 downloading, 5 waiting");
   const sendAll = dom.querySelector("#send-all");
   assert.equal(sendAll.hidden, false);
   assert.equal(sendAll.textContent, "Download both");
@@ -134,11 +136,16 @@ test("popup sends all detected items and toggles prioritize-site persistence saf
   assert.equal(prioritize.getAttribute("aria-pressed"), "false");
   await prioritize.dispatch("click");
   assert.equal(prioritize.getAttribute("aria-pressed"), "true");
-  assert.deepEqual(local.prioritizedSites, ["video.example"]);
-
   await prioritize.dispatch("click");
   assert.equal(prioritize.getAttribute("aria-pressed"), "false");
-  assert.deepEqual(local.prioritizedSites, []);
+  assert.deepEqual(
+    sent.filter((m) => m.type === "prioritizeSite").map((m) => [m.host, m.prioritized]),
+    [["video.example", true], ["video.example", false]],
+  );
+  refuse = "This needs a newer version: update the Grabbit app.";
+  await prioritize.dispatch("click");
+  assert.equal(prioritize.getAttribute("aria-pressed"), "false", "nothing claims success");
+  assert.equal(dom.querySelector("#status").className, "error");
 });
 
 test("an unreachable app and a protected video are said plainly", async () => {

@@ -27,6 +27,7 @@ import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import com.grabbit.android.BuildConfig
 import com.grabbit.android.core.BrowserCompat
 import com.grabbit.android.core.Cookies
 import com.grabbit.android.core.BrowserDiagnostics
@@ -161,8 +162,6 @@ private fun loadWithUserAgent(view: WebView, url: String) {
  * window.GrabbitBridge for the per-video button. Called on a JavaBridge thread; every call is logged
  * and answered (toast), never dropped silently.
  */
-private const val KVS_TAP_WINDOW_MS = 3_000L
-
 /** The Browser tab's WebView for [InBrowserDownloader]: top-frame URL kept current from the page callbacks. */
 private class WebViewHandle(private val webView: WebView) : BrowserHandle {
     @Volatile var top: String? = null
@@ -188,7 +187,8 @@ private class WebViewHandle(private val webView: WebView) : BrowserHandle {
     }
 }
 
-private class PendingKvs(val items: List<KvsPage.Item>, val pageUrl: String, val title: String)
+/** A download a page asked for that waits for the user's OK. */
+private class PendingDownload(val title: String, val text: String, val confirm: () -> Unit)
 
 private class VideoTapBridge(
     private val webView: WebView,
@@ -306,8 +306,8 @@ private fun kvsDiagnosticsText(pageUrl: String?): String =
  */
 private fun newWebView(context: Context): WebView {
     val theme = if (BrowserOptions.darkPageTheme) android.R.style.Theme_Material else android.R.style.Theme_Material_Light
-    // Lets chrome://inspect on a PC show this page's DOM and console.
-    WebView.setWebContentsDebuggingEnabled(true)
+    // Lets chrome://inspect on a PC show this page's DOM and console. Never in a release: the page is signed in.
+    WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
     return WebView(ContextThemeWrapper(context, theme))
 }
 
@@ -487,6 +487,7 @@ fun BrowserSnifferScreen(
 ) {
     var addressInput by remember(currentUrl) { mutableStateOf(currentUrl) }
     var loadProgress by remember { mutableIntStateOf(0) }
+    val context = LocalContext.current
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var popupWebView by remember { mutableStateOf<WebView?>(null) }
     var showSniffedSheet by remember { mutableStateOf(false) }
@@ -494,12 +495,12 @@ fun BrowserSnifferScreen(
     var showBookmarks by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
-    // A batch of KVS videos the page asked for: nothing is queued until the user confirms (null = no dialog).
-    var pendingKvs by remember { mutableStateOf<PendingKvs?>(null) }
+    // A batch or an off-site download the page asked for: nothing is queued until the user confirms (null = no dialog).
+    var pending by remember { mutableStateOf<PendingDownload?>(null) }
     // Items queued since the current page started loading (main thread only).
     val kvsQueued = remember { IntArray(1) }
-    // Time of the last real finger-up on the WebView (main thread); gates single-video taps.
-    val lastTouchUp = remember { LongArray(1) }
+    // The last real tap on the WebView (main thread); every download the page asks for needs one.
+    val tapGate = remember { TapGate(android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat()) }
     var webViewGeneration by remember { mutableIntStateOf(0) }
     var videoButtonsOn by remember { mutableStateOf(BrowserOptions.videoButtons) }
     var uaMode by remember { mutableStateOf(BrowserOptions.userAgentMode) }
@@ -511,7 +512,6 @@ fun BrowserSnifferScreen(
     var rendererCrashes by remember { mutableIntStateOf(0) }
     val bookmarked = browser.bookmarks.any { it.url == currentUrl }
     val keyboard = LocalSoftwareKeyboardController.current
-    val context = LocalContext.current
     // The WebView factory runs once; without these its callbacks keep the first page's URL and title.
     val pageUrl by rememberUpdatedState(currentUrl)
     val pageTitle by rememberUpdatedState(currentTitle)
@@ -661,43 +661,76 @@ fun BrowserSnifferScreen(
                         val dlHandle = WebViewHandle(webView)
                         tag = dlHandle
                         InBrowserDownloader.register(dlHandle)
-                        // Observe only (never consume): the time of the user's last real touch release.
+                        // Observe only (never consume): the user's real taps.
                         setOnTouchListener { _, ev ->
-                            if (ev.actionMasked == android.view.MotionEvent.ACTION_UP) {
-                                lastTouchUp[0] = android.os.SystemClock.uptimeMillis()
+                            val now = android.os.SystemClock.uptimeMillis()
+                            when (ev.actionMasked) {
+                                android.view.MotionEvent.ACTION_DOWN -> tapGate.down(ev.x, ev.y, now)
+                                android.view.MotionEvent.ACTION_MOVE -> tapGate.move(ev.x, ev.y)
+                                android.view.MotionEvent.ACTION_UP -> tapGate.up(ev.x, ev.y, now)
+                                android.view.MotionEvent.ACTION_POINTER_DOWN,
+                                android.view.MotionEvent.ACTION_CANCEL -> tapGate.cancel()
                             }
                             false
                         }
                         // Runs on a JavaBridge thread; the bridge hops to the main thread. Trust only the WebView's own URL.
                         addJavascriptInterface(
-                            VideoTapBridge(webView, onKvs = { json ->
+                            VideoTapBridge(webView, onKvs = kvs@{ json ->
                                 val url = webView.url.orEmpty()
+                                val now = android.os.SystemClock.uptimeMillis()
+                                if (!tapGate.tappedWithin(now, BRIDGE_BATCH_WINDOW_MS)) {
+                                    diagnostics.log("kvs", "ignored: no tap on this page")
+                                    return@kvs
+                                }
                                 val parsed = KvsPage.parse(json, url)
                                 val room = KvsPage.MAX_ITEMS - kvsQueued[0]
                                 val items = parsed.take(maxOf(room, 0))
                                 diagnostics.log("kvs", "request items=${parsed.size} room=$room page=${BrowserCompat.hostOf(url)}")
                                 kvsDiag.recordTap('a', "in-page videos items=${parsed.size} (flashvars or page media)")
+                                if (parsed.size <= 1 && !tapGate.consume(now)) {
+                                    diagnostics.log("kvs", "single ignored: no recent tap")
+                                    return@kvs
+                                }
                                 if (parsed.isEmpty()) {
                                     Toast.makeText(context, "No downloadable video found on this page.", Toast.LENGTH_LONG).show()
-                                } else if (items.isEmpty()) {
+                                    return@kvs
+                                }
+                                if (items.isEmpty()) {
                                     Toast.makeText(context, "Download limit for this page reached. Reload the page to add more.", Toast.LENGTH_LONG).show()
-                                } else if (items.size > 1) {
-                                    // A page script can call the bridge: only the user's own OK queues a batch, one dialog at a time.
-                                    if (pendingKvs == null) {
-                                        pendingKvs = PendingKvs(items, url, webView.title.orEmpty())
-                                    } else {
-                                        diagnostics.log("kvs", "batch ignored: dialog pending")
-                                    }
-                                } else {
-                                    val sinceTouch = android.os.SystemClock.uptimeMillis() - lastTouchUp[0]
-                                    if (lastTouchUp[0] == 0L || sinceTouch > KVS_TAP_WINDOW_MS) {
-                                        diagnostics.log("kvs", "single ignored: no recent touch (${sinceTouch}ms)")
-                                    } else {
-                                        kvsQueued[0] += 1
-                                        downloadKvsItems(items, url, webView.title.orEmpty(), currentUa)
+                                    return@kvs
+                                }
+                                val pageName = webView.title.orEmpty()
+                                val requested = pageMedia.forTap(url).map { it.url }
+                                val offSite = items.flatMap { it.variants }.map { it.url }
+                                    .filter { needsConfirm(it, url, requested) }
+                                    .mapNotNull { BrowserCompat.hostOf(it) }.distinct()
+                                val queue = {
+                                    val left = KvsPage.MAX_ITEMS - kvsQueued[0]
+                                    val chosen = items.take(maxOf(left, 0))
+                                    if (chosen.isNotEmpty()) {
+                                        kvsQueued[0] += chosen.size
+                                        downloadKvsItems(chosen, url, pageName, currentUa)
                                     }
                                 }
-                            }) { src, permalink, candidates, label ->
+                                if (parsed.size == 1 && offSite.isEmpty()) {
+                                    queue()
+                                } else if (pending == null) {
+                                    val what = if (items.size == 1) "this video" else "${items.size} videos"
+                                    val from = if (offSite.isEmpty()) BrowserCompat.hostOf(url) ?: "this site"
+                                    else offSite.take(3).joinToString(", ")
+                                    pending = PendingDownload(
+                                        if (items.size == 1) "Download from another site?" else "Download videos?",
+                                        "Download $what from $from?",
+                                        queue
+                                    )
+                                } else {
+                                    diagnostics.log("kvs", "ignored: dialog pending")
+                                }
+                            }) tap@{ src, permalink, candidates, label ->
+                                if (!tapGate.consume(android.os.SystemClock.uptimeMillis())) {
+                                    diagnostics.log("videobtn", "ignored: no recent tap")
+                                    return@tap
+                                }
                                 val url = webView.url
                                 val entries = pageMedia.forTap(url)
                                 val recorded = entries.map { it.url }
@@ -706,15 +739,6 @@ fun BrowserSnifferScreen(
                                 val plan = decision.plan
                                 kvsDiag.recordTap(decision.step, decision.why)
                                 diagnostics.log("videobtn", "decision ${decision.step} ${decision.why}")
-                                if (plan is BrowserCompat.VideoTapPlan.Direct) {
-                                    // A direct download needs the user's own touch just before, like the KVS single download.
-                                    val sinceTouch = android.os.SystemClock.uptimeMillis() - lastTouchUp[0]
-                                    if (lastTouchUp[0] == 0L || sinceTouch > KVS_TAP_WINDOW_MS) {
-                                        diagnostics.log("videobtn", "direct ignored: no recent touch (${sinceTouch}ms)")
-                                        kvsDiag.recordTap(decision.step, "ignored, no recent touch")
-                                        return@VideoTapBridge
-                                    }
-                                }
                                 val pageTitle = webView.title.orEmpty()
                                 if (BrowserCompat.isFacebookFamilyHost(BrowserCompat.hostOf(url))) {
                                     val chosen = (plan as? BrowserCompat.VideoTapPlan.Page)?.url
@@ -726,18 +750,37 @@ fun BrowserSnifferScreen(
                                         "Couldn't tell which video this is. Tap the video to open it, then try again.",
                                         Toast.LENGTH_LONG
                                     ).show()
-                                    return@VideoTapBridge
+                                    return@tap
                                 }
                                 // The page title of a Facebook feed is just "Facebook"; the video's own label is better.
                                 val title = label.ifBlank { pageTitle.takeUnless { it.startsWith("Facebook") }.orEmpty() }.ifBlank { pageTitle }
-                                val liveUa = currentUa
-                                try {
-                                    downloadVideo(plan, url.orEmpty(), title, liveUa) { result ->
-                                        diagnostics.log("videobtn", "result $result")
+                                val queue = {
+                                    try {
+                                        downloadVideo(plan, url.orEmpty(), title, currentUa) { result ->
+                                            diagnostics.log("videobtn", "result $result")
+                                        }
+                                    } catch (e: Exception) {
+                                        diagnostics.log("videobtn", "enqueue error ${e::class.simpleName} ${e.message}")
+                                        Toast.makeText(context, "Download failed: ${e.message}", Toast.LENGTH_LONG).show()
                                     }
-                                } catch (e: Exception) {
-                                    diagnostics.log("videobtn", "enqueue error ${e::class.simpleName} ${e.message}")
-                                    Toast.makeText(context, "Download failed: ${e.message}", Toast.LENGTH_LONG).show()
+                                    Unit
+                                }
+                                val target = when (plan) {
+                                    is BrowserCompat.VideoTapPlan.Direct -> plan.url
+                                    is BrowserCompat.VideoTapPlan.Page -> plan.url
+                                    else -> null
+                                }
+                                val requested = if (plan is BrowserCompat.VideoTapPlan.Direct) recorded else emptyList()
+                                if (target == null || !needsConfirm(target, url, requested)) {
+                                    queue()
+                                } else if (pending == null) {
+                                    pending = PendingDownload(
+                                        "Download from another site?",
+                                        "This page asks to download from ${BrowserCompat.hostOf(target) ?: "an unknown address"}.",
+                                        queue
+                                    )
+                                } else {
+                                    diagnostics.log("videobtn", "ignored: dialog pending")
                                 }
                             },
                             VideoBridge.INTERFACE_NAME
@@ -888,6 +931,7 @@ fun BrowserSnifferScreen(
                                 canGoForward = view?.canGoForward() == true
                                 if (NavigationPolicy.isWebUrl(url)) recordPageUrl = url
                                 kvsQueued[0] = 0
+                                tapGate.reset()
                                 // Server redirects and back/forward skip shouldOverrideUrlLoading; fix the UA and reload once.
                                 if (view != null && NavigationPolicy.isWebUrl(url) && syncUserAgent(view, url)) {
                                     view.stopLoading()
@@ -1019,26 +1063,21 @@ fun BrowserSnifferScreen(
         )
     }
 
-    pendingKvs?.takeIf { visible }?.let { pending ->
+    pending?.takeIf { visible }?.let { asked ->
         AlertDialog(
-            onDismissRequest = { pendingKvs = null },
+            onDismissRequest = { pending = null },
             containerColor = GrabbitColors.Surface,
             shape = Square,
-            title = { Text("Download videos?") },
-            text = { Text("Download ${pending.items.size} videos from ${BrowserCompat.hostOf(pending.pageUrl) ?: "this site"}?") },
+            title = { Text(asked.title) },
+            text = { Text(asked.text) },
             confirmButton = {
                 TextButton(onClick = {
-                    pendingKvs = null
-                    val room = KvsPage.MAX_ITEMS - kvsQueued[0]
-                    val items = pending.items.take(maxOf(room, 0))
-                    if (items.isNotEmpty()) {
-                        kvsQueued[0] += items.size
-                        downloadKvsItems(items, pending.pageUrl, pending.title, currentUa)
-                    }
+                    pending = null
+                    asked.confirm()
                 }) { Text("Download", color = GrabbitColors.AccentInk) }
             },
             dismissButton = {
-                TextButton(onClick = { pendingKvs = null }) { Text("Cancel", color = GrabbitColors.Muted) }
+                TextButton(onClick = { pending = null }) { Text("Cancel", color = GrabbitColors.Muted) }
             }
         )
     }

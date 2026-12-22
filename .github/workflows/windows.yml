@@ -193,6 +193,12 @@ jobs:
       - run: mv out/grabbit-chrome-extension-*.zip out/grabbit-chrome-extension.zip # a name the README can link
       - name: Checksums, which the app checks its update against
         run: cd out && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS .
+      # The app installs no update without this. It fails if the key is not the one the app trusts.
+      - name: Sign the checksums
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          GRABBIT_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: python3 scripts/sign_sums.py out/SHA256SUMS
       # Re-running all jobs must leave a published release alone.
       - run: |
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -221,4 +227,7 @@ jobs:
           WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
           WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
           GH_TOKEN: ${{ github.token }}
+          # to sign SHA256SUMS again after adding the add-on's lines
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          GRABBIT_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: python3 scripts/firefox_release.py --ci
