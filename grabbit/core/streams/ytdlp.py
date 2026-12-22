@@ -20,6 +20,7 @@ import httpx
 from ..db import Database, Job
 from ..osutil import find_tool, kill_group, own_session, replace
 from ..probe import FetchError, probe, safe_name, scoped
+from ..ratelimit import TokenBucket
 from ..segmenter import download, part_path, parts_dir, reserve, retrying, unique_path
 from . import kvs
 from .base import DRM_MESSAGE, StreamError, best, output_name, title_name
@@ -78,7 +79,7 @@ async def download_link(db: Database, job: Job, client, **options) -> None:
         )
         page = (info.content_type or "").partition(";")[0].strip().lower() == "text/html"
     except FetchError as error:
-        if error.status is None or not find_tool("yt-dlp"):
+        if error.status in (None, 429) or not find_tool("yt-dlp"):
             raise
         page = True  # sites often refuse a plain client; yt-dlp knows how to ask
     if page and find_tool("yt-dlp"):
@@ -135,22 +136,33 @@ async def _kvs_direct(db: Database, job: Job, client, seen: dict | None = None, 
 
 
 async def download_ytdlp(
-    db: Database, job: Job, client, *, retries: int, backoff: float, interval: float, report
+    db: Database,
+    job: Job,
+    client,
+    *,
+    retries: int,
+    backoff: float,
+    interval: float,
+    report,
+    limiters: tuple[TokenBucket, ...] = (),
 ) -> None:
     seen: dict = {}
-    if await _kvs_direct(
-        db, job, client, seen, retries=retries, backoff=backoff, interval=interval, report=report
-    ):
+    options = dict(retries=retries, backoff=backoff, interval=interval, report=report)
+    if await _kvs_direct(db, job, client, seen, limiters=limiters, **options):
         return
     try:
-        await _download_with_ytdlp(db, job, seen, interval=interval, retries=retries, report=report)
+        await _download_with_ytdlp(
+            db, job, seen, interval=interval, retries=retries, report=report, limiters=limiters
+        )
     except StreamError as error:
         if seen.get("challenge") and str(error) != DRM_MESSAGE:
             raise StreamError(kvs.CHALLENGE) from error
         raise
 
 
-async def _download_with_ytdlp(db: Database, job: Job, seen: dict, *, retries, interval, report):
+async def _download_with_ytdlp(
+    db: Database, job: Job, seen: dict, *, retries, interval, report, limiters=()
+):
     program = find_tool("yt-dlp")
     if not program:
         raise StreamError("yt-dlp is not installed.")
@@ -171,6 +183,9 @@ async def _download_with_ytdlp(db: Database, job: Job, seen: dict, *, retries, i
         # Back off: many queued videos from one site soon meet its request limit.
         *("--retry-sleep", "http:exp=1:30", "--retry-sleep", "extractor:exp=1:30"),
     ]
+    # yt-dlp can't share our buckets: the tightest cap at its start is the best it can be told.
+    if rates := [bucket.rate for bucket in limiters if bucket.rate]:
+        options += ["--limit-rate", str(min(rates))]
     if audio:
         options += ["-f", "bestaudio/best", "-x", "--audio-format", "m4a"]
     else:

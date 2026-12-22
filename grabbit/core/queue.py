@@ -6,30 +6,28 @@ A 'running' job whose lock is free belongs to a dead process and is queued again
 """
 
 import asyncio
+import heapq
 import json
 import logging
 import os
 import re
 import shutil
-import sqlite3
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from dataclasses import replace as with_fields
 from datetime import datetime
-from functools import partial
+from functools import lru_cache, partial
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import httpx
 
 from .categories import category
-from .compress import compress_video, output_suffix
 from .cookiefile import CookieJar
-from .db import Database, Job
+from .db import Database, Job, host_name
 from .errors import describe
-from .osutil import find_tool, replace, try_lock
+from .osutil import replace, try_lock
 from .pacing import HostPacer, jittered
-from .probe import FetchError, parse_retry_after, safe_name
+from .probe import FetchError, parse_retry_after, safe_name, scoped
 from .ratelimit import TokenBucket
 from .rules import find_rule
 from .schedule import is_active
@@ -48,9 +46,10 @@ UNFINISHED = {"queued", "running", "paused"}
 WAITING_LINK = ("need", "asked")  # a job's link_state while it can't start yet
 LINK_ASK_TIMEOUT = 120.0  # seconds before a link nobody delivered is asked for again
 LINK_TRIES = 3
+LINK_SILENCE = 300.0  # seconds without the extension before an expired link is given up on
+DB_WAIT = 30.0  # seconds nothing starts after the database could not be written
 EXPIRED = (401, 403, 404, 410)  # a signed link that stopped working
 LIMITED = (429, 503)  # the site asks us to slow down
-COMPRESS_FAILED = "Auto-compress failed, kept the original: "  # shown on a done job
 COOL_START = 30.0  # seconds a site is left alone after its first limit
 COOL_MAX = 600.0
 GENTLE_FOR = 120.0  # after a cooldown, starts are spaced this long...
@@ -58,9 +57,12 @@ GENTLE_GAP = 5.0  # ...by at least this many seconds
 LIMIT_CAP = 200  # a job given up on only after this many limits in a row
 
 
+_host = lru_cache(maxsize=65536)(host_name)  # asked for every job, many times a second
+
+
 def site_of(job: Job) -> str:
     """The site a job belongs to: its page's host, else its file's."""
-    return (urlsplit(job.page_url or job.url).hostname or "").lower()
+    return _host(job.page_url or job.url)
 
 
 def site_rank(site: str, order: list[str]) -> int:
@@ -112,6 +114,11 @@ def quality_capable(job: Job) -> bool:
     return False
 
 
+FILE_MISSING = "The partial file is missing: press Resume to download it again."
+FOLDER_MISSING = (
+    "The download folder is missing (a drive or share that is away?). "
+    "Bring it back and press Resume."
+)
 log = logging.getLogger(__name__)
 
 
@@ -132,11 +139,13 @@ class QueueEvent:
     """Something about the queue as a whole, for `subscribe_queue_events`.
 
     `kind` is "finished" (everything this process ran is done; `action` is the user's
-    on-finish choice, which the GUI carries out), "schedule_off" or "schedule_on".
+    on-finish choice, which the GUI carries out), "schedule_off", "schedule_on" or
+    "database_error" (`message` says what; the queue waits until it can save again).
     """
 
     kind: str
     action: str = "none"
+    message: str = ""
 
 
 class JobQueue:
@@ -165,7 +174,14 @@ class JobQueue:
         self.held = False
         self.now = datetime.now  # replaceable in tests
         self.settings = Settings()
-        self._compressed: dict[int, Path] = {}  # finished compress temp files awaiting the swap
+        # Set by the manager: compress a finished job, and whether that is still going on.
+        self.compress_job = None
+        self.compressing = lambda: False
+        self._unsaved: dict[int, str] = {}  # job -> a failure the database could not take
+        self._db_wait = 0.0  # loop time until which nothing starts after such a failure
+        self._contact = float("-inf")  # loop time the browser extension was last heard from
+        self._waiting_since: dict[int, float] = {}  # job -> waiting for a fresh link since
+        self._link_errors: dict[int, str] = {}  # job -> why its link stopped working
         self._raw: str | None = None
         self.bucket = TokenBucket()  # the active profile's cap, for every job
         self.profile_buckets: dict[str, TokenBucket] = {}  # caps a site rule gave some jobs
@@ -227,8 +243,8 @@ class JobQueue:
         if (
             self._ran
             and not self.tasks
-            and not self.db.list("queued")
-            and not self.db.list("paused")
+            and not self.compressing()
+            and not self.db.exists("queued", "paused")
         ):
             self._ran = False
             self._publish_queue(QueueEvent("finished", self.settings.on_queue_finish))
@@ -249,7 +265,7 @@ class JobQueue:
 
     async def wait_idle(self) -> None:
         """Return once nothing runs here and nothing is waiting to run."""
-        while self.tasks or self.db.list("queued"):
+        while self.tasks or self.db.exists("queued"):
             if self._scheduler is None or self._scheduler.done():
                 raise RuntimeError("the queue is not running")
             await asyncio.sleep(0.02)
@@ -285,8 +301,23 @@ class JobQueue:
     def resume(self, job_id: int) -> None:
         self.recover()
         self._transition(job_id, "queued", {"queued", "paused", "failed"}, error=None)
+        self._replace_part(job_id)
         self.emit(job_id)
         self._wake.set()
+
+    def _replace_part(self, job_id: int) -> None:
+        """The user asked to go on although the .part was deleted: start it from nothing, or
+        check_files would fail the job again before it gets its turn."""
+        job = self.db.get(job_id)
+        path = job.path
+        if not path or not path.parent.is_dir() or os.path.lexists(part_path(path)):
+            return
+        if _saved(job) or not (lock := self._lock(job_id)):
+            return
+        with lock:
+            part_path(path).touch()
+            if job.kind == "file":
+                self.db.save_segments(job_id, [])
 
     def resume_many(self, job_ids: list[int]) -> int:
         self.recover()
@@ -446,6 +477,7 @@ class JobQueue:
             raise ValueError(f"job {job_id} is busy")
         with lock:
             fresh = dict(size=None, downloaded=0, etag=None, last_modified=None, error=None)
+            fresh.update(compress_queued=0)
             self._transition(job_id, "queued", {"done", "failed", "cancelled"}, **fresh)
             self._discard(job_id)  # forgets the old path, so a new name is chosen
         self.emit(job_id)
@@ -488,6 +520,19 @@ class JobQueue:
         self.emit(job_id)
         self._wake.set()
 
+    def go_first(self, job_id: int) -> None:
+        """Start this download before every other waiting one; a paused or failed one is
+        resumed. Running downloads are not interrupted."""
+        status = self.db.get(job_id).status
+        if status in FINISHED:
+            raise ValueError(f"job {job_id} is {status}")
+        if status in ("paused", "failed"):
+            self.resume(job_id)
+        with self.db.transaction():
+            self.db.update(job_id, priority=self.db.top_priority() + 1)
+        self.emit(job_id)
+        self._wake.set()
+
     def rename(self, job_id: int, name: str) -> None:
         """Give a finished download's file a new name in the same folder, keeping its type."""
         job = self.db.get(job_id)
@@ -510,31 +555,42 @@ class JobQueue:
         self.emit(job_id)
 
     def _shared(self, job: Job) -> bool:
-        return any(other.id != job.id and other.path == job.path for other in self.db.list())
+        return self.db.shares_path(job.id, job.path)
 
     async def check_files(self) -> set[int]:
         """Compare the jobs with the disk; return the finished jobs whose file is gone.
 
-        An unfinished job whose .part file was deleted is cancelled (on Linux its writer would
-        otherwise go on filling the unlinked file). A finished job is kept, since an unplugged
-        drive looks the same; the caller decides what to show, and it clears itself on return.
+        An unfinished job whose .part file was deleted is stopped and marked failed (on Linux its
+        writer would otherwise go on filling the unlinked file). Nothing is discarded, and when
+        the whole folder is missing (an unplugged drive, a lost share) nothing is touched at all.
+        A finished job is kept, and clears itself when its file returns.
         """
         jobs = [j for j in self.db.list() if j.path and j.status in {"done", *UNFINISHED}]
-        wanted = [(j.id, j.path if j.status == "done" else part_path(j.path)) for j in jobs]
-        gone = await asyncio.to_thread(lambda: {i for i, p in wanted if not os.path.lexists(p)})
-        missing = set()
-        for job in jobs:
-            if job.id not in gone:
-                continue
-            if job.status == "done":
-                missing.add(job.id)
-                continue
+
+        def look() -> tuple[set[int], set[int]]:
+            gone, lost = set(), set()
+            for job in jobs:
+                if job.status == "done":
+                    if not os.path.lexists(job.path):
+                        gone.add(job.id)
+                elif not os.path.lexists(part_path(job.path)):
+                    if os.path.isdir(job.path.parent) and not _saved(job):
+                        lost.add(job.id)
+            return gone, lost
+
+        gone, lost = await asyncio.to_thread(look)
+        for job_id in lost:
             try:
-                await self.cancel(job.id, "file deleted")
-            except ValueError:  # it finished or was cancelled in the meantime
+                current = self.db.get(job_id)
+                if current.status not in UNFINISHED or os.path.lexists(part_path(current.path)):  # noqa: ASYNC240
+                    continue  # it finished or was cancelled in the meantime
+                self._transition(job_id, "failed", UNFINISHED, error=FILE_MISSING)
+            except (ValueError, KeyError):
                 continue
-            log.info("job %s cancelled: its file was deleted", job.id)
-        return missing
+            log.info("job %s failed: its file is missing", job_id)
+            if not await self._stop(job_id):
+                self.emit(job_id)
+        return gone
 
     async def remove(self, job_id: int, delete_file: bool = False) -> None:
         if self.db.get(job_id).status not in FINISHED:
@@ -586,9 +642,12 @@ class JobQueue:
     def recover(self) -> None:
         """Queue again the 'running' jobs that no live process is working on."""
         for job in self.db.list("running"):
-            if job.id not in self.tasks and (lock := self._lock(job.id)):
-                with lock:
-                    self.db.update(job.id, only_if="running", status="queued")
+            if job.id in self.tasks or job.id in self._unsaved:
+                continue
+            with self._isolated(job.id):
+                if lock := self._lock(job.id):
+                    with lock:
+                        self.db.update(job.id, only_if="running", status="queued")
 
     def _lock(self, job_id: int):
         return try_lock(self.locks / f"{job_id}.lock")
@@ -598,7 +657,7 @@ class JobQueue:
             self._wake.clear()
             try:
                 self._tick()
-            except sqlite3.OperationalError:  # e.g. database busy; try again shortly
+            except Exception:  # nothing may end the queue; try again shortly
                 log.warning("queue tick failed", exc_info=True)
             with suppress(TimeoutError):
                 await asyncio.wait_for(self._wake.wait(), POLL)
@@ -607,9 +666,15 @@ class JobQueue:
         self.refresh_settings()
         self._check_schedule()
         for job_id, task in self.tasks.items():
-            if (self.blocked or self.db.get(job_id).status != "running") and not task.cancelling():
-                task.cancel()
+            with self._isolated(job_id):
+                if (self.blocked or self.db.get(job_id).status != "running") and not (
+                    task.cancelling()
+                ):
+                    task.cancel()
+        if not self._save_failures():
+            return
         self.recover()
+        self._give_up_links()
         while claimed := self._claim():
             job, lock = claimed
             task = asyncio.create_task(self._run(job, lock))
@@ -620,6 +685,15 @@ class JobQueue:
         if not self.blocked:
             self._check_finished()
 
+    @staticmethod
+    @contextmanager
+    def _isolated(job_id: int):
+        """One job's trouble must not keep the others from running."""
+        try:
+            yield
+        except Exception:
+            log.warning("job %s: the queue could not handle it", job_id, exc_info=True)
+
     def _claim(self):
         if self.blocked:
             return None
@@ -629,7 +703,6 @@ class JobQueue:
             running = self.db.list("running")
             if len(running) >= self.max_jobs:
                 return None
-            self.pacer.base_gap = self._pace_gap()
             per_site: dict[str, int] = {}
             per_host: dict[str, int] = {}
             page_sites: dict[str, int] = {}
@@ -640,40 +713,92 @@ class JobQueue:
                 per_host[other_host] = per_host.get(other_host, 0) + 1
                 if other.kind == "ytdlp":
                     page_sites[other_site] = page_sites.get(other_site, 0) + 1
-            queued = sorted(
-                self.db.list("queued"),
-                key=lambda j: (site_rank(site_of(j), self.settings.site_order), j.id),
-            )
-            for job in queued:
-                if job.link_state in WAITING_LINK:
-                    continue
-                site = site_of(job)
+
+            def place(job_id, site, kind, priority):
+                rank = site_rank(site, self.settings.site_order)
+                return (-priority, rank, job_id, site, kind)
+
+            waiting = [place(*group) for group in self.db.waiting_groups()]
+            heapq.heapify(waiting)
+            while waiting:
+                priority, _, job_id, site, kind = heapq.heappop(waiting)
+                priority = -priority
                 if (limit := self.site_limit(site)) is not None and per_host.get(
                     normalize_host(site), 0
                 ) >= limit:
                     continue
-                if job.kind == "ytdlp" and not self._page_site_free(site, page_sites, now):
+                if kind == "ytdlp" and not self._page_site_free(site, page_sites, now):
                     continue
                 if (cap := self.pacer.cap(site)) and per_site.get(site, 0) >= cap:
                     continue  # a site being backed off gets one transfer at a time
                 if not self._site_ready(site, now):
                     continue
-                if job.id not in self.tasks and (lock := self._lock(job.id)):
-                    self.db.update(job.id, status="running", error=None)
-                    self._site_last[site] = now
-                    self.pacer.started(site, now)
-                    self._first_reply[job.id] = (site, now)
-                    if job.kind == "ytdlp":
-                        self._site_started[site] = now
-                        self._site_wait[site] = jittered(self.site_gap, self.pacer.rng)
-                    return job, lock
+                if claimed := self._take(job_id, site, kind, now):
+                    return claimed
+                if (after := self.db.next_waiting(job_id, site, kind, priority)) is not None:
+                    heapq.heappush(waiting, place(after, site, kind, priority))
         return None
 
-    def _pace_gap(self) -> float:
+    def _take(self, job_id: int, site: str, kind: str, now: float):
+        """Mark one waiting job running; None when it can't be."""
+        lock = None
         try:
-            return max(0.0, float(self.db.setting("pace_gap", "0")))
-        except ValueError:
-            return 0.0
+            if job_id in self.tasks or not (lock := self._lock(job_id)):
+                return None
+            job = self.db.get(job_id)
+            self.db.update(job_id, status="running", error=None)
+        except Exception as error:
+            if lock:
+                lock.close()
+            log.warning("job %s could not be started", job_id, exc_info=True)
+            with suppress(Exception):
+                self.db.update(job_id, error=f"Could not start it: {error}"[:300])
+            return None
+        self._site_last[site] = now
+        self.pacer.started(site, now)
+        self._first_reply[job_id] = (site, now)
+        if kind == "ytdlp":
+            self._site_started[site] = now
+            self._site_wait[site] = jittered(self.site_gap, self.pacer.rng)
+        return job, lock
+
+    def _give_up_links(self) -> None:
+        """A link that stopped working is asked for again, but only the extension can bring a
+        new one: after a long silence the job fails and says why."""
+        now = asyncio.get_running_loop().time()
+        waiting = self.db.stale_links()
+        self._waiting_since = {i: self._waiting_since.get(i, now) for i in waiting}
+        for job_id, since in self._waiting_since.items():
+            if self.blocked or now - max(since, self._contact) < LINK_SILENCE:
+                continue
+            reason = self._link_errors.pop(job_id, "The download link stopped working")
+            message = (
+                f"{reason}, and the browser extension sent no new one. "
+                "Open the page again and send it to Grabbit once more."
+            )
+            self.db.update(job_id, only_if="queued", status="failed", link_state="", error=message)
+            self.emit(job_id)
+
+    def _save_failures(self) -> bool:
+        """Write down the failures the database could not take; False while it still can't."""
+        if not self._unsaved:
+            return True
+        if asyncio.get_running_loop().time() < self._db_wait:
+            return False
+        for job_id, message in list(self._unsaved.items()):
+            try:
+                if job_id in self.tasks:
+                    return False
+                with self.db.transaction():
+                    for status in ("running", "queued"):
+                        self.db.update(job_id, only_if=status, status="failed", error=message)
+            except Exception:
+                log.warning("job %s: still can't save its failure", job_id, exc_info=True)
+                self._db_wait = asyncio.get_running_loop().time() + DB_WAIT
+                return False
+            del self._unsaved[job_id]
+            self.emit(job_id)
+        return True
 
     def _page_site_free(self, site: str, running: dict[str, int], now: float) -> bool:
         """Page downloads (yt-dlp) are limited per site, not across all sites."""
@@ -704,6 +829,11 @@ class JobQueue:
     @staticmethod
     def _time() -> float:
         return asyncio.get_running_loop().time()
+
+    @property
+    def cooling(self) -> bool:
+        """Whether any site was ever told to slow down (a quick check for long lists)."""
+        return bool(self._cool_until)
 
     def cooldown_left(self, site: str) -> float:
         """Seconds until this site may be asked for anything again (0 when it isn't cooling)."""
@@ -742,16 +872,14 @@ class JobQueue:
     def links_wanted(self) -> list[Job]:
         """The waiting jobs the browser is to find a link for: the ones already asked and as many
         more as there are free slots (running + asked + linked-but-not-started <= max_jobs)."""
+        now = asyncio.get_running_loop().time()
+        self._contact = now
         if self.blocked:
             return []
-        now = asyncio.get_running_loop().time()
         with self.db.transaction():
-            queued = self.db.list("queued")
-            running = len(self.db.list("running"))
+            running = self.db.list("running")
             asked = []
-            for job in queued:
-                if job.link_state != "asked":
-                    continue
+            for job in self.db.linking("asked"):
                 if self.cooldown_left(site_of(job)):  # leave the site alone; ask again later
                     self.db.update(job.id, link_state="need")
                     self._asked_at.pop(job.id, None)
@@ -759,44 +887,47 @@ class JobQueue:
                 if now - self._asked_at.get(job.id, float("-inf")) > LINK_ASK_TIMEOUT:
                     self.db.update(job.id, status="queued", link_state="need")
                     self._asked_at.pop(job.id, None)
-                    job.link_state = "need"
                 else:
                     asked.append(job)
-            ready = sum(j.link_state == "have" and j.id not in self.tasks for j in queued)
-            free = self.max_jobs - running - len(asked) - ready
+            linked = self.db.linking("have")
+            ready = sum(j.id not in self.tasks for j in linked)
+            free = self.max_jobs - len(running) - len(asked) - ready
             busy: dict[str, int] = {}
-            for j in [*asked, *(j for j in queued if j.link_state == "have")]:
+            for j in [*asked, *linked, *running]:
                 busy[site_of(j)] = busy.get(site_of(j), 0) + 1
-            for j in self.db.list("running"):
-                busy[site_of(j)] = busy.get(site_of(j), 0) + 1
-            need = [
-                j for j in queued if j.link_state == "need" and self._site_ready(site_of(j), now)
-            ]
-            for job in need:
+            for job_id, site in self.db.needing_links() if free > 0 else ():
                 if free <= 0:
                     break
-                site = site_of(job)
+                if not self._site_ready(site, now):
+                    continue
                 if (cap := self.pacer.cap(site)) and busy.get(site, 0) >= cap:
                     continue  # a backed-off site is asked for one link at a time
                 busy[site] = busy.get(site, 0) + 1
                 free -= 1
-                self.db.update(job.id, link_state="asked")
-                self._asked_at[job.id] = now
-                asked.append(job)
+                self.db.update(job_id, link_state="asked")
+                self._asked_at[job_id] = now
+                asked.append(self.db.get(job_id))
         for job in asked:
             self.emit(job.id)
         return asked
 
     def attach_link(self, job_id: int, url: str, headers: dict[str, str]) -> None:
+        self._contact = self._time()
         with self.db.transaction():
             job = self.db.get(job_id)
             if job.link_state not in WAITING_LINK:
                 raise ValueError(f"job {job_id} is not waiting for a link")
+            # Cookies and sign-ins captured for the old address don't follow it to another host.
+            try:
+                kept = scoped(job.headers, httpx.URL(job.url), httpx.URL(url))
+            except httpx.InvalidURL:
+                kept = {}
             self.db.update(
-                job_id, url=url, headers=json.dumps({**job.headers, **headers}), link_state="have"
+                job_id, url=url, headers=json.dumps({**kept, **headers}), link_state="have"
             )
             if (asked := self._asked_at.pop(job_id, None)) is not None:
                 self._replied(site_of(job), self._time() - asked)  # how long the site made us wait
+        self._link_errors.pop(job_id, None)
         self.emit(job_id)
         self._wake.set()
 
@@ -808,6 +939,7 @@ class JobQueue:
         rate_limited: bool = False,
         retry_after: float | None = None,
     ) -> None:
+        self._contact = self._time()
         with self.db.transaction():
             job = self.db.get(job_id)
             if job.link_state not in WAITING_LINK:
@@ -854,6 +986,7 @@ class JobQueue:
             link_tries=job.link_tries + 1,
             error=None,
         )
+        self._link_errors[job.id] = f"The download link stopped working (HTTP {status})"
         log.info("job %s: link expired (HTTP %s), asking the browser again", job.id, status)
         return True
 
@@ -873,91 +1006,65 @@ class JobQueue:
 
     async def _run(self, job: Job, lock) -> None:
         log.info("job %s started (%s)", job.id, job.kind)
-        job = self._with_cookies(job)
         limits = httpx.Limits(max_connections=None, max_keepalive_connections=None)
         try:
-            async with httpx.AsyncClient(timeout=self.timeout, limits=limits) as client:
-                engines = {
-                    "file": download,
-                    "stream": download_stream,
-                    "ytdlp": download_ytdlp,
-                    "link": download_link,
-                }
-                engine = engines[job.kind]
-                extra = {"limiters": self.limiters(job)} if job.kind == "file" else {}
-                await engine(
-                    self.db,
-                    job,
-                    client,
-                    retries=self.retries,
-                    backoff=self.backoff,
-                    interval=self.interval,
-                    report=partial(self._progress, job.id, job.kind),
-                    **extra,
-                )
-            note = await self._compress(job.id)
+            job = self._with_cookies(job)
+            if not _saved(job):  # else a crash hit between the last rename and saying so
+                _check_folder(job)
+                async with httpx.AsyncClient(timeout=self.timeout, limits=limits) as client:
+                    engines = {
+                        "file": download,
+                        "stream": download_stream,
+                        "ytdlp": download_ytdlp,
+                        "link": download_link,
+                    }
+                    await engines[job.kind](
+                        self.db,
+                        job,
+                        client,
+                        retries=self.retries,
+                        backoff=self.backoff,
+                        interval=self.interval,
+                        report=partial(self._progress, job.id, job.kind),
+                        limiters=self.limiters(job),
+                    )
             self._complete(job.id)
-            if note:  # shown in the job's status line, like any other job message
-                self.db.update(job.id, only_if="done", error=note)
         except Exception as error:
-            self._drop_compressed(job.id)  # whatever went wrong, the job must not stay 'running'
             expected = isinstance(error, (httpx.HTTPError, FetchError, StreamError, OSError))
             log.warning("job %s failed: %r", job.id, error, exc_info=not expected)
-            current = self.db.get(job.id)  # the engine may have chosen the file by now
-            if self._requeue_limited(current, error):
-                self.emit(job.id)
+            try:
+                if self._record_failure(job, error):
+                    return
+            except Exception as unsaved:  # the database itself: hold back rather than spin
+                self._hold_for_database(job, error, unsaved)
                 return
-            if self._link_expired(current, error):
-                self.emit(job.id)
-                return
-            folder = os.path.dirname(current.path or current.dest)
-            message = describe(error, folder)
-            self.db.update(job.id, only_if="running", status="failed", error=message)
         # Whoever sees 'done' or 'failed' may act on the job at once, before `_finished` runs.
-        if self.db.get(job.id).status in ("done", "failed"):
-            lock.close()
+        with self._isolated(job.id):
+            if self.db.get(job.id).status in ("done", "failed"):
+                lock.close()
 
-    async def _compress(self, job_id: int) -> str:
-        """Shrink the finished file before it is renamed; never fails the download.
+    def _record_failure(self, job: Job, error: Exception) -> bool:
+        """Save what became of a job that stopped with `error`; True if it waits to run again."""
+        current = self.db.get(job.id)  # the engine may have chosen the file by now
+        if self._requeue_limited(current, error) or self._link_expired(current, error):
+            self.emit(job.id)
+            return True
+        folder = os.path.dirname(current.path or current.dest)
+        message = describe(error, folder)
+        self.db.update(job.id, only_if="running", status="failed", error=message)
+        return False
 
-        Returns a message for the user when compression failed (the original is kept), else "".
-        """
-        preset = self.settings.compress
-        if preset == "off" or not self.settings.compress_after_download:
-            return ""
-        try:
-            job = self.db.get(job_id)
-            if job.status != "running" or not job.path:
-                return ""
-            ffmpeg = find_tool(os.environ.get("GRABBIT_FFMPEG", "ffmpeg"))
-            if not ffmpeg:
-                log.warning("job %s: compression failed, ffmpeg is not installed", job_id)
-                return COMPRESS_FAILED + "ffmpeg is not installed"
-            src = part_path(job.path)
-            if not src.is_file():
-                return ""
-            log.info("job %s compressing (%s): %s", job_id, preset, job.path)
-            result = await compress_video(src, preset, ffmpeg)
-            if result.status == "failed":
-                log.warning(
-                    "job %s: compression failed, kept the original: %s", job_id, result.reason
-                )
-                return COMPRESS_FAILED + result.reason
-            log.info("job %s compression %s: %s", job_id, result.status, result)
-            if result.output:
-                self._compressed[job_id] = result.output
-            return ""
-        except asyncio.CancelledError:
-            raise
-        except Exception as error:
-            log.warning("job %s: compression error, kept the original: %r", job_id, error)
-            return COMPRESS_FAILED + repr(error)[:200]
-
-    def _drop_compressed(self, job_id: int) -> None:
-        smaller = self._compressed.pop(job_id, None)
-        if smaller:
-            with suppress(OSError):
-                smaller.unlink()
+    def _hold_for_database(self, job: Job, error: Exception, unsaved: Exception) -> None:
+        folder = os.path.dirname(job.path or job.dest)
+        message = describe(error, folder)
+        log.error("job %s: its failure could not be saved: %r", job.id, unsaved)
+        self._unsaved[job.id] = message
+        self._db_wait = self._time() + DB_WAIT
+        report = f"Downloads are waiting: Grabbit can't save its list ({unsaved}). {message}"
+        self._publish_queue(QueueEvent("database_error", message=report))
+        self._publish(
+            Event(job.id, "failed", job.downloaded, job.size, error=message, kind=job.kind)
+        )
 
     def _complete(self, job_id: int) -> None:
         with self.db.transaction():
@@ -965,42 +1072,40 @@ class JobQueue:
             if job.status != "running":  # paused or cancelled at the last moment
                 return
             path = job.path
-            if os.path.lexists(path):  # appeared while we were downloading
-                path = unique_path(path, self.db.claimed_paths(job_id))
-            part = part_path(job.path)
-            smaller = self._compressed.pop(job_id, None)
-            if smaller and smaller.is_file():
-                suffix = output_suffix(path)  # the data is MP4 or MKV, never the source's format
-                if path.suffix.lower() != suffix:
-                    path = unique_path(
-                        path.with_suffix(suffix), self.db.claimed_paths(job_id) | {str(path)}
-                    )
-                replace(smaller, part)  # the swap: the original is untouched until here
-                if job.kind == "file":  # streams count segments, not bytes
-                    size = part.stat().st_size
-                    self.db.update(job_id, size=size, downloaded=size)
-            replace(part, path)
-            self.db.update(job_id, status="done", path=path)
+            part = part_path(path)
+            if os.path.lexists(part) or not path.is_file():  # else: renamed before a crash
+                if os.path.lexists(path):  # appeared while we were downloading
+                    path = unique_path(path, self.db.claimed_paths(job_id))
+                replace(part, path)
+            settings = self.settings
+            compress = settings.compress_after_download and settings.compress != "off"
+            fields = dict(status="done", path=path, priority=0)
+            if compress:  # in one step with 'done', so that a restart does not forget it
+                fields.update(compress_queued=2, compress_preset=settings.compress)
+            self.db.update(job_id, **fields)
             if job.dedupe:  # only jobs added with dedupe are remembered as finished
                 self.db.mark_finished(job.page_url)
         log.info("job %s done: %s", job_id, path)
-        self.site_ok(site_of(job))
-        self._first_reply.pop(job_id, None)
+        site = site_of(job)
+        self.site_ok(site)
+        if self._first_reply.pop(job_id, None):  # done before any progress report
+            self.pacer.success(site)
         self._limited.pop(job_id, None)
         self._ran = True
         _remove_parts(job)
+        if compress and self.compress_job:
+            self.compress_job(job_id)
 
     def _finished(self, job_id: int, lock, task: asyncio.Task) -> None:
         try:
             status = self.db.get(job_id).status
-            if status == "running":  # interrupted by close()
+            if status == "running" and job_id not in self._unsaved:  # interrupted by close()
                 self.db.update(job_id, status="queued")
             elif status == "cancelled":
                 self._discard(job_id)
             self.emit(job_id)
         finally:
             self._first_reply.pop(job_id, None)
-            self._drop_compressed(job_id)
             lock.close()
             del self.tasks[job_id]
             self._wake.set()
@@ -1047,6 +1152,23 @@ class JobQueue:
             if queue.full():  # a slow subscriber loses the oldest event, never the newest
                 queue.get_nowait()
             queue.put_nowait(event)
+
+
+def _saved(job: Job) -> bool:
+    """Whether the whole download already stands under its final name (no .part is left)."""
+    path = job.path
+    if not path or not job.size or job.downloaded != job.size:
+        return False
+    if os.path.lexists(part_path(path)) or not path.is_file():
+        return False
+    return job.kind == "stream" or path.stat().st_size == job.size
+
+
+def _check_folder(job: Job) -> None:
+    """With bytes on disk, a missing folder means a drive or share that is away: starting over
+    would only fill a new folder where it was mounted."""
+    if job.path and job.downloaded and not job.path.parent.is_dir():
+        raise StreamError(FOLDER_MISSING)
 
 
 def _remove_parts(job: Job) -> None:
