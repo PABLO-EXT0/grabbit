@@ -1,4 +1,4 @@
-"""The dashboard: theme, sidebar pages, palette, batch add, drops, clipboard, queue events."""
+"""The window: theme, pages along the top, palette, batch add, drops, clipboard, queue events."""
 
 # ruff: noqa: F401, F811  (pytest fixtures are imported by name)
 
@@ -21,10 +21,8 @@ from tests.test_gui import qapp, service, settings, window  # the fixtures
 DEAD = "http://127.0.0.1:1/"
 
 
-def test_theme_resolves_and_styles():
-    assert theme.resolve("dark") is theme.DARK
-    assert theme.resolve("light") is theme.DARK
-    assert theme.resolve("auto") is theme.DARK
+def test_theme_is_dark_and_styles():
+    assert theme.current() is theme.DARK
     assert theme.DARK.accent in theme.stylesheet(theme.DARK)
     assert theme.status_color("running", theme.DARK) == theme.DARK.accent_ink
 
@@ -40,41 +38,26 @@ def test_theme_setting_is_applied(qapp, service):
     w.close()
 
 
-def test_sidebar_has_eight_tabs_and_compact_responsive_mode(qapp, service):
-    expected_tabs = (
-        "overview",
-        "downloads",
-        "history",
-        "playlists",
-        "compress",
-        "sites",
-        "scheduler",
-        "settings",
-    )
+def test_seven_pages_along_the_top_and_compact_when_narrow(qapp, service):
+    expected = ("downloads", "history", "playlists", "compress", "sites", "scheduler", "settings")
     w = MainWindow(service)
-    assert tuple(w.nav_button.keys()) == expected_tabs
-    assert len(w.nav_button) == 8
-    for tab in expected_tabs:
-        assert tab in w.PAGES
+    assert tuple(w.nav_button) == expected
+    assert set(expected) <= set(w.PAGES)
 
     w.show()
     w.resize(560, 600)
     qapp.processEvents()
-    assert w.sidebar_widget.width() <= 64
-    assert w.sidebar_widget.property("compact") is True
+    assert w.brand.isHidden() and w.stat.isHidden() and w.now.side.isHidden()
+    assert all(button.property("tight") for button in w.nav_button.values())
     assert w.table.isColumnHidden(win.SIZE)
     assert w.table.isColumnHidden(win.ETA)
+    w.resize(1280, 800)
+    qapp.processEvents()
+    assert not w.brand.isHidden() and not w.table.isColumnHidden(win.SIZE)
     w.close()
 
 
-def test_hud_overlay_is_in_app_child_widget(qapp, service):
-    w = MainWindow(service)
-    assert w.hud_overlay.parent() is not None
-    assert not w.hud_overlay.isWindow()
-    w.close()
-
-
-def test_sidebar_pages(qapp, service):
+def test_every_page_opens_and_queue_means_active(qapp, service):
     service.manager.hold(True)
     w = MainWindow(service)
     for key, index in w.PAGES.items():
@@ -199,16 +182,16 @@ async def test_finished_event_reaches_the_window(qapp, service, monkeypatch):
 def test_scheduler_page_saves_rules_and_finish_action(qapp, service):
     w = MainWindow(service)
     page = w.scheduler
-    page.editor.add_row()
-    page.editor.add_row()
-    page.table.removeRow(1)
+    page.add_button.click()
+    second = page.add_row()
+    second.remove.click()
     page.finish.setCurrentIndex(page.finish.findData("open_folder"))
     assert page.save()
     saved = service.manager.settings
     assert saved.schedule == [ScheduleRule("22:00", "07:00")]
     assert saved.on_queue_finish == "open_folder"
-    page.table.cellWidget(0, 1).setText("nonsense")
-    assert not page.save() and "nonsense" in page.editor.message.text()
+    page.rows[0].start.setText("nonsense")
+    assert not page.save() and "nonsense" in page.message.text()
     w.close()
 
 
@@ -243,11 +226,11 @@ async def test_history_page_searches(qapp, service):
         service.manager._db.update(job, status=status)
     page = w.history
     page.reload()
-    assert page.table.rowCount() == 3
+    assert len(page.wall.tiles) == 3
     page.search.setText("zip")
-    assert page.table.rowCount() == 2
+    assert sorted(tile.title for tile in page.wall.tiles) == ["a", "c"]
     page.status.setCurrentIndex(page.status.findData("failed"))
-    assert page.table.rowCount() == 0
+    assert page.wall.tiles == [] and page.empty.text() == "Nothing here matches."
     w.close()
 
 
@@ -315,19 +298,19 @@ async def test_compress_page_lists_and_compresses(qapp, service, tmp_path):
     service.manager._db.update(other, status="done")
     page = CompressPage(service)
     page.reload()
-    assert page.table.rowCount() == 1
-    assert page.table.item(0, 4).text() == "Not compressed"
+    assert [tile.id for tile in page.grid.tiles] == [job]
+    assert page.grid.tiles[0].state == "Not compressed"
     assert page.preset.currentData() == "balanced"
     page.select_all.click()
     page.start.click()
-    assert page.table.item(0, 4).text().startswith("Queued")
+    assert page.grid.tiles[0].state.startswith("Queued")
     for _ in range(400):
         if not service.manager.compressing:
             break
         await asyncio.sleep(0.05)
     await asyncio.sleep(0.1)
     assert service.manager._db.get(job).compressed_from
-    assert page.table.rowCount() == 0  # hidden once compressed
+    assert page.grid.tiles == []  # hidden once compressed
     page.hide_done.setChecked(False)
-    assert page.table.item(0, 4).text().startswith("Compressed")
+    assert page.grid.tiles[0].state.startswith("Compressed")
     page.deleteLater()

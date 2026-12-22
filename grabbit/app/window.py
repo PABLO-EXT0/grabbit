@@ -193,6 +193,9 @@ class _Bar(QProgressBar):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(p.elevated))
         painter.drawRoundedRect(track, radius, radius)
+        if self.maximum() > 0 and self.value() <= self.minimum():
+            painter.end()
+            return
         if self.maximum() == 0:  # busy: unknown size, so a fixed block moves along the track
             block = track.width() * 0.3
             left = track.left() + (track.width() + block) * _sheen_phase - block
@@ -249,7 +252,6 @@ def apply_palette(app: QApplication, palette: theme.Palette | None = None) -> No
     from PySide6.QtGui import QPalette
 
     dark = theme.DARK if palette is None else palette
-    theme.use(dark)
     theme.load_fonts()
     sheet = theme.stylesheet(dark)
     if app.property("_grabbit_palette") == dark.name and app.styleSheet() == sheet:
@@ -320,7 +322,6 @@ class MainWindow(QMainWindow):
         self.listings: set[asyncio.Task] = set()  # playlists being listed
         self._compact = False
         self._nav_counts: dict[str, int] = {}
-        self._priority_hosts_drawn: tuple[str, ...] = ()
         self._speed_preset_drawn = ""
         self.pictures = pictures.of(service)
         self.pictures.changed.connect(self._picture_found)
@@ -346,6 +347,7 @@ class MainWindow(QMainWindow):
         header = self.table.horizontalHeader()
         for column, width in enumerate(WIDTHS):
             self.table.setColumnWidth(column, width)
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         header.setSortIndicatorShown(True)
         header.sectionClicked.connect(self._sort_by)
         self.table.itemSelectionChanged.connect(self._update_actions)
@@ -363,11 +365,10 @@ class MainWindow(QMainWindow):
         dl_outer.setContentsMargins(0, 0, 0, 0)
         dl_outer.setSpacing(0)
         dl_main = QWidget()
-        layout = QVBoxLayout(dl_main)
+        self._list_layout = layout = QVBoxLayout(dl_main)
         layout.setContentsMargins(theme.MARGIN - 10, 6, theme.MARGIN - 10, 6)
         layout.setSpacing(0)
         layout.addWidget(self._filter_bar())
-        layout.addWidget(self._site_priority_bar())
         layout.addWidget(self.table, 1)
         dl_outer.addWidget(dl_main, 1)
         dl_outer.addWidget(self.inspector)
@@ -445,7 +446,8 @@ class MainWindow(QMainWindow):
         self.palette_dialog: CommandPalette | None = None
         self.summary = QLabel()
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
-        self.active_first = QCheckBox("Active &first")
+        self.active_first = QCheckBox("Active first")
+        self.active_first.setShortcut(QKeySequence("Alt+F"))  # no underlined letter
         self.active_first.setChecked(self.view.active_first)
         self.active_first.toggled.connect(self._filtered)
 
@@ -489,6 +491,14 @@ class MainWindow(QMainWindow):
         )
         self.edit_settings_action = action("Edit download settings…", "", self._edit_settings, more)
         self.ytdlp_action = action("Use yt-dlp", "Ctrl+Y", self._use_ytdlp, more)
+        more.addSeparator()
+        self.toggle_selected_action = action(
+            "Pause/Resume selected", "", self._toggle_selected, more
+        )
+        self.only_site_action = action("Resume only this site", "", self._resume_only_site, more)
+        self.other_sites_action = action(
+            "Pause all except this site", "", self._pause_except_site, more
+        )
         more.addSeparator()
         self.pause_all_action = action("Pause all", "", self._pause_all, more)
         self.resume_all_action = action("Resume all", "", self._resume_all, more)
@@ -591,17 +601,18 @@ class MainWindow(QMainWindow):
         self.now.side_layout.addLayout(buttons)
 
     def _filter_bar(self) -> QWidget:
-        """What to do with the picked rows, and which rows to show."""
+        """Three compact rows: what to do, which rows to show, and how the queue runs."""
         container = QWidget()
         outer = QVBoxLayout(container)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
-        actions = QWidget()
-        self.list_row = FlowLayout(actions, margin=10, spacing=8)
-        outer.addWidget(actions)
-        filters = QWidget()
-        flow = FlowLayout(filters, margin=10, spacing=8)
-        outer.addWidget(filters)
+        rows = []
+        for _ in range(3):
+            row = QWidget()
+            rows.append(FlowLayout(row, margin=0, spacing=8))
+            rows[-1].setContentsMargins(10, 4, 10, 4)
+            outer.addWidget(row)
+        self.list_row, flow, self.queue_row = rows
         self.chips = QButtonGroup(self)
         self.chip: dict[str, QPushButton] = {}
         for key, label in CHIPS:
@@ -609,6 +620,8 @@ class MainWindow(QMainWindow):
             chip.setObjectName("chip")
             chip.setCheckable(True)
             chip.setAutoDefault(False)
+            chip.setFocusPolicy(Qt.FocusPolicy.TabFocus)  # no ring after a mouse click
+            chip.setProperty("tight", True)
             chip.setProperty("status", key)
             chip.setChecked(key == self.view.status)
             self.chips.addButton(chip)
@@ -622,14 +635,14 @@ class MainWindow(QMainWindow):
         self.type_box.setCurrentIndex(self.type_box.findData(self.view.type))
         self.site_box = QComboBox()
         self.site_box.setAccessibleName("Site")
-        self.site_box.setMinimumWidth(120)
+        self.site_box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self._fill_sites([self.view.site] if self.view.site else [])
         self.search = QLineEdit()
         self.search.setAccessibleName("Search")
         self.search.setPlaceholderText("Search title or link")
         self.search.setClearButtonEnabled(True)
         self.search.setMinimumWidth(150)
-        self.search.setMaximumWidth(240)
+        self.search.setMaximumWidth(220)
         for widget in (self.type_box, self.site_box, self.search):
             flow.addWidget(widget)
         self.chips.buttonClicked.connect(self._filtered)
@@ -642,7 +655,6 @@ class MainWindow(QMainWindow):
         """The list's buttons run the same actions as the menus and shortcuts."""
         back = QPushButton("Big picture")
         back.setObjectName("accentBtn")
-        back.setAutoDefault(False)
         back.clicked.connect(self.toggle_list)
         self.list_row.addWidget(back)
         for action in (
@@ -656,53 +668,28 @@ class MainWindow(QMainWindow):
             button = QToolButton()
             button.setDefaultAction(action)
             self.list_row.addWidget(button)
-        self.retry_failed_btn = QPushButton("Retry failed")
-        self.retry_failed_btn.setAutoDefault(False)
-        self.retry_failed_btn.clicked.connect(self._retry_failed)
-        self.inspector_btn = QPushButton("Details")
-        self.inspector_btn.setCheckable(True)
-        self.inspector_btn.setAutoDefault(False)
-        self.inspector_btn.setToolTip("Details of the picked download (Ctrl+I)")
-        self.inspector_btn.toggled.connect(self.set_inspector_visible)
         more_button = QToolButton()
         more_button.setText("More")
         more_button.setMenu(self.more)
         more_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.list_row.addWidget(more_button)
+        self.retry_failed_btn = QPushButton("Retry failed")
+        self.retry_failed_btn.clicked.connect(self._retry_failed)
+        self.inspector_btn = QPushButton("Details")
+        self.inspector_btn.setCheckable(True)
+        self.inspector_btn.setToolTip("Details of the picked download (Ctrl+I)")
+        self.inspector_btn.toggled.connect(self.set_inspector_visible)
+        for button in (back, self.retry_failed_btn, self.inspector_btn):
+            button.setAutoDefault(False)
+            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         for widget in (
-            self.retry_failed_btn,
-            self.inspector_btn,
-            more_button,
             self.profile_box,
             self.active_first,
             self.summary,
+            self.retry_failed_btn,
+            self.inspector_btn,
         ):
-            self.list_row.addWidget(widget)
-
-    def _site_priority_bar(self) -> QWidget:
-        """Site Priority Ordering chips and site-scoped Pause/Resume pills."""
-        self.site_priority_strip = container = QWidget()
-        self._site_priority_flow = flow = FlowLayout(container, margin=10, spacing=6)
-
-        self.site_chips_host = QWidget()
-        self._site_chips_flow = FlowLayout(self.site_chips_host, margin=0, spacing=6)
-        flow.addWidget(self.site_chips_host)
-
-        self.resume_only_site_btn = QPushButton("Resume only this site")
-        self.resume_only_site_btn.setAutoDefault(False)
-        self.resume_only_site_btn.clicked.connect(self._resume_only_site)
-        flow.addWidget(self.resume_only_site_btn)
-
-        self.pause_except_site_btn = QPushButton("Pause all except this site")
-        self.pause_except_site_btn.setAutoDefault(False)
-        self.pause_except_site_btn.clicked.connect(self._pause_except_site)
-        flow.addWidget(self.pause_except_site_btn)
-
-        self.toggle_selected_btn = QPushButton("Pause/Resume selected")
-        self.toggle_selected_btn.setAutoDefault(False)
-        self.toggle_selected_btn.clicked.connect(self._toggle_selected)
-        flow.addWidget(self.toggle_selected_btn)
-
-        return container
+            self.queue_row.addWidget(widget)
 
     # --- responsive layout & overlays
 
@@ -721,6 +708,7 @@ class MainWindow(QMainWindow):
                 button.setProperty("tight", compact)
                 _repolish(button)
         self.now.set_narrow(compact)
+        self._list_layout.setContentsMargins(margin - 10, 6, margin - 10, 6)
         for column in COMPACT_HIDDEN_COLUMNS:
             self.table.setColumnHidden(column, compact)
         self._place_toast()
@@ -779,6 +767,8 @@ class MainWindow(QMainWindow):
         self.nav_button["downloads"].setChecked(True)
         self.pages.setCurrentIndex(self.PAGES["downloads"])
         self.downloads.setCurrentWidget(self.list_view if on else self.now)
+        if on:
+            self.table.setFocus()
         self._light()
         self._refresh_now()
 
@@ -974,25 +964,28 @@ class MainWindow(QMainWindow):
         """Write what started, finished, failed or has to wait into the Sites page's log."""
         first = self._logged is None
         before = self._logged or {}
+        busy_before = {site for _, busy, site in before.values() if busy}
         self._logged = {}
+        said: set[str] = set()  # sites already reported busy at this look
         for job in jobs:
             busy = self.service.manager.rate_limit_wait(job) > 0
-            now = self._logged[job.id] = (job.status, busy)
-            was = before.get(job.id, ("", False))
-            if first or now == was:
-                continue
             site = joblist.site_of(job) or "direct"
+            self._logged[job.id] = (job.status, busy, site)
+            if first:
+                continue
+            was = before.get(job.id, ("", False, site))[0]
+            if busy and site not in busy_before | said:
+                said.add(site)
+                self.sites_page.append_log(f"{site}: site busy, trying again shortly")
+            if job.status == was:
+                continue
             name = joblist.name(job)
-            if busy and not was[1]:
-                if not any(s == ("queued", True) and i != job.id for i, s in before.items()):
-                    self.sites_page.append_log(f"{site}: site busy, trying again shortly")
-            elif now[0] != was[0]:
-                if now[0] == "running":
-                    self.sites_page.append_log(f"{site}: started {name}")
-                elif now[0] == "done":
-                    self.sites_page.append_log(f"{site}: finished {name}")
-                elif now[0] == "failed":
-                    self.sites_page.append_log(f"{site}: failed {name} ({job.error})")
+            if job.status == "running":
+                self.sites_page.append_log(f"{site}: started {name}")
+            elif job.status == "done":
+                self.sites_page.append_log(f"{site}: finished {name}")
+            elif job.status == "failed":
+                self.sites_page.append_log(f"{site}: failed {name} ({job.error})")
 
     # --- links typed into the field
 
@@ -1191,15 +1184,7 @@ class MainWindow(QMainWindow):
                     return host
             except KeyError:
                 pass
-        if self.view.site:
-            return self.view.site
-        if self._priority_hosts_drawn:
-            return self._priority_hosts_drawn[0]
-        return ""
-
-    def _move_site(self, host: str, delta: int) -> None:
-        self.service.move_site_priority(host, delta)
-        self.refresh()
+        return self.view.site
 
     def _resume_only_site(self) -> None:
         site = self._active_site_target()
@@ -1258,49 +1243,6 @@ class MainWindow(QMainWindow):
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    def _update_site_strip(self, jobs: list[Job]) -> None:
-        order = list(self.service.site_order)
-        active_hosts = {joblist.site_of(job) for job in jobs if job.status not in FINISHED} - {""}
-        ranked = sorted(
-            active_hosts | set(order),
-            key=lambda host: (site_rank(host, order), host),
-        )
-        hosts = tuple(ranked[:8])
-        if hosts != self._priority_hosts_drawn:
-            self._priority_hosts_drawn = hosts
-            while self._site_chips_flow.count():
-                item = self._site_chips_flow.takeAt(0)
-                if widget := item.widget():
-                    widget.hide()
-                    widget.setParent(None)
-                    widget.deleteLater()
-            for rank, host in enumerate(hosts, 1):
-                chip = QFrame()
-                chip.setObjectName("segmented")
-                row = QHBoxLayout(chip)
-                row.setContentsMargins(8, 2, 4, 2)
-                row.setSpacing(4)
-                lbl = QLabel(f"#{rank} {printable(host)}")
-                lbl.setObjectName("meta")
-                up = QPushButton("↑")
-                up.setObjectName("ghostBtn")
-                up.setFixedWidth(30)
-                up.setToolTip(f"Move {printable(host)} up")
-                up.setEnabled(rank > 1)
-                up.clicked.connect(partial(self._move_site, host, -1))
-                down = QPushButton("↓")
-                down.setObjectName("ghostBtn")
-                down.setFixedWidth(30)
-                down.setToolTip(f"Move {printable(host)} down")
-                down.setEnabled(rank < len(hosts))
-                down.clicked.connect(partial(self._move_site, host, 1))
-                row.addWidget(lbl)
-                row.addWidget(up)
-                row.addWidget(down)
-                self._site_chips_flow.addWidget(chip)
-        has_hosts = bool(hosts)
-        self.site_priority_strip.setVisible(has_hosts)
-
     # --- window lifecycle
 
     def quit(self) -> None:
@@ -1329,6 +1271,7 @@ class MainWindow(QMainWindow):
             return
         for dialog in self.findChildren(PlaylistDialog):
             dialog.reject()  # stops a listing in progress
+        self.pictures.stop()
         super().closeEvent(event)
         self.closed.emit()
 
@@ -1379,6 +1322,7 @@ class MainWindow(QMainWindow):
         if held != self.held:
             self.held = held
             self.service.manager.hold(held)
+            self.pictures.hold(held)
 
     def refresh(self) -> None:
         self.apply_metered()  # polled: covers the setting and the network changing
@@ -1388,6 +1332,8 @@ class MainWindow(QMainWindow):
         self._update_disk_pill()
         jobs = self.service.jobs()
         self.statuses = {job.id: job.status for job in jobs}
+        if self._seen is None or self._seen.keys() - self.statuses.keys():
+            self.pictures.forget_except(jobs)  # once at the start, then when jobs go
         self.missing &= self.statuses.keys()
         self.ytdlp_ids = {job.id for job in jobs if self.service.manager.can_use_ytdlp(job)}
         # With thousands of rows, repainting each new one as it is filled takes a minute.
@@ -1408,7 +1354,7 @@ class MainWindow(QMainWindow):
         self._refresh_now()
         self._refresh_page(jobs)
         done_ids = {job.id for job in jobs if job.status == "done"}
-        if self._done_ids is not None and (done_ids - self._done_ids):
+        if self._done_ids is not None and done_ids != self._done_ids:
             self.compress_page.reload()
         self._done_ids = done_ids
         if self.inspector.isVisible():
@@ -1446,7 +1392,6 @@ class MainWindow(QMainWindow):
         for key, count in joblist.counts(jobs, self.view).items():
             self.chip[key].setText(f"{dict(CHIPS)[key]} ({count})")
         self._fill_sites(sorted({joblist.site_of(job) for job in jobs} - {""}))
-        self._update_site_strip(jobs)
         ordered = joblist.arrange(jobs, self.view)
         site_order = self.service.site_order
         if site_order and self.view.sort == "added":
@@ -1565,12 +1510,13 @@ class MainWindow(QMainWindow):
         name = printable(joblist.name(job))
         status = printable(f"{job.status}: {job.error}" if job.error else job.status)
         if job.status == "queued" and job.link_state in ("need", "asked"):
-            status = "waiting for browser link"
+            status = "waiting for the browser's link"
         wait = self.service.manager.rate_limit_wait(job)
         if wait > 0:
-            status = f"Site is rate-limiting - resuming in {int(wait + 0.99)}s"
+            status = f"site busy, trying again in {int(wait + 0.99)} s"
         if job.id in self.missing:
-            status = "done: file missing"
+            status = "done, file missing"
+        status = status[:1].upper() + status[1:]
         hint = status
         if job.id in self.missing:
             hint += "\nThe file was deleted or moved. Download it again, or remove the entry."
@@ -1868,7 +1814,10 @@ class MainWindow(QMainWindow):
         self.clear_action.setEnabled("done" in everything)
         self.ytdlp_action.setEnabled(bool(self.ytdlp_ids.intersection(selected)))
         self.retry_failed_btn.setEnabled("failed" in everything)
-        self.toggle_selected_btn.setEnabled(bool(self._selected(PAUSABLE | RESUMABLE)))
+        self.toggle_selected_action.setEnabled(bool(self._selected(PAUSABLE | RESUMABLE)))
+        site = bool(self._active_site_target())
+        self.only_site_action.setEnabled(site)
+        self.other_sites_action.setEnabled(site)
         if self.inspector.isVisible():
             self._update_inspector()
 
@@ -2038,6 +1987,10 @@ class MainWindow(QMainWindow):
         menu.addSeparator()
         menu.addActions(
             [self.pause_action, self.resume_action, self.cancel_action, self.remove_action]
+        )
+        menu.addSeparator()
+        menu.addActions(
+            [self.toggle_selected_action, self.only_site_action, self.other_sites_action]
         )
         menu.popup(where)
 

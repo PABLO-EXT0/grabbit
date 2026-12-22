@@ -198,7 +198,7 @@ class CompressPage(Page):
         self.side = side
 
         self.top = QBoxLayout(QBoxLayout.Direction.LeftToRight)
-        self.top.setContentsMargins(0, 0, theme.MARGIN, 0)
+        self.top.setContentsMargins(theme.MARGIN, 0, theme.MARGIN, 0)
         self.top.setSpacing(36)
         self.top.addWidget(self.stage, 11)
         self.top.addWidget(side, 9)
@@ -243,9 +243,7 @@ class CompressPage(Page):
         self.top.setDirection(
             QBoxLayout.Direction.TopToBottom if narrow else QBoxLayout.Direction.LeftToRight
         )
-        self.top.setContentsMargins(0, 0, 0 if narrow else side, 0)
-        inset = side if narrow else 0
-        self.side.layout().setContentsMargins(inset, 0, inset, 0)
+        self.top.setContentsMargins(side, 0, side, 0)
         self.side.setMaximumWidth(16777215 if narrow else 620)
         self.stage.setMinimumHeight(180 if narrow else 290)
         self.stage.setMaximumHeight(200 if narrow else 16777215)

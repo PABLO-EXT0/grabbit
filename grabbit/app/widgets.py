@@ -16,7 +16,7 @@ from .stage import FileMap
 
 
 class FlowLayout(QLayout):
-    """A wrapping Qt layout for filter chips and priority pills."""
+    """A wrapping Qt layout for rows of controls."""
 
     def __init__(self, parent=None, margin: int = 0, spacing: int = 8):
         super().__init__(parent)
@@ -75,23 +75,29 @@ class FlowLayout(QLayout):
             -margins.right(),
             -margins.bottom(),
         )
-        x = area.x()
-        y = area.y()
-        line_h = 0
         space = max(0, self.spacing())
-
+        lines: list[list] = []
+        x = area.x()
         for item in self._items:
-            hint = item.sizeHint()
-            next_x = x + hint.width() + space
-            if next_x - space > area.right() + 1 and line_h > 0:
+            width = item.sizeHint().width()
+            if not lines or (x + width > area.right() + 1 and x > area.x()):
+                lines.append([])
                 x = area.x()
+            lines[-1].append(item)
+            x += width + space
+
+        y, line_h = area.y(), 0
+        for number, line in enumerate(lines):
+            if number:
                 y += line_h + space
-                next_x = x + hint.width() + space
-                line_h = 0
-            if not test_only:
-                item.setGeometry(QRect(x, y, hint.width(), hint.height()))
-            x = next_x
-            line_h = max(line_h, hint.height())
+            line_h = max(item.sizeHint().height() for item in line)
+            x = area.x()
+            for item in line:
+                hint = item.sizeHint()
+                if not test_only:
+                    top = y + (line_h - hint.height()) // 2
+                    item.setGeometry(QRect(x, top, hint.width(), hint.height()))
+                x += hint.width() + space
 
         return y + line_h - rect.y() + margins.bottom()
 
