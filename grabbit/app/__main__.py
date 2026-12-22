@@ -8,7 +8,6 @@ from contextlib import suppress
 from html import escape
 
 import qasync
-from PySide6.QtGui import QIcon
 from PySide6.QtNetwork import QNetworkInformation
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
@@ -21,7 +20,7 @@ from grabbit.host.host import request
 
 from . import ipc_server, theme
 from .service import AppService, Settings
-from .tray import ICON, Tray
+from .tray import Tray, app_icon
 from .updates import Updater
 from .window import MainWindow, apply_palette
 
@@ -125,7 +124,7 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("Grabbit")
     app.setDesktopFileName("grabbit")
-    app.setWindowIcon(QIcon(str(ICON)))
+    app.setWindowIcon(app_icon())
     _log_to_file()
     dark_theme(app)
     loop = qasync.QEventLoop(app)
