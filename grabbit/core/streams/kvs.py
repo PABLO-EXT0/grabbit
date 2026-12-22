@@ -559,7 +559,8 @@ def next_pages(html: str, base: str, listing: str) -> list[str]:
 
 
 def _pages(links: _Links, base: str, listing: str, current: int | None = None) -> list[str]:
-    """Pager addresses further on than page `current` (the `from` of `listing` if not given)."""
+    """Pager addresses further on than page `current` (the `from` of `listing` if not given).
+    An https list only continues over https: the site's cookie goes with the request."""
     parts = urlsplit(listing)
     if current is None:
         current = _page_number(parts.query)
@@ -605,6 +606,7 @@ def _pages(links: _Links, base: str, listing: str, current: int | None = None) -
         address = urlsplit(address)._replace(query=urlencode(query), fragment="").geturl()
         if address not in found:
             found.append(address)
+    secure = urlsplit(listing).scheme == "https" or urlsplit(base).scheme == "https"
     plain = [
         (k, v)
         for k, v in parse_qsl(parts.query, keep_blank_values=True)
@@ -626,6 +628,8 @@ def _pages(links: _Links, base: str, listing: str, current: int | None = None) -
         if address not in seen:
             seen.add(address)
             found.append(address)
+    if secure:
+        found = [a for a in found if urlsplit(a).scheme == "https"]
     return found
 
 
