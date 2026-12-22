@@ -4,6 +4,7 @@ import os
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import lru_cache
 from urllib.parse import urlsplit
 
 from grabbit.core.api import Job
@@ -39,13 +40,23 @@ def name(job: Job) -> str:
         return job.path.name
     if job.dest.endswith(os.sep) or os.path.isdir(job.dest):
         guess_file = job.kind in ("file", "link")
-        return filename_from(None, job.url) if guess_file else output_name(job.url)
+        return _guess(job.url, guess_file)
     return os.path.basename(job.dest)
 
 
 def site_of(job: Job) -> str:
     """The host the download came from, preferring the page it was found on."""
     url = job.page_url if (job.page_url or "").startswith("http") else job.url
+    return _host(url)
+
+
+@lru_cache(maxsize=65536)  # asked for every job at every refresh
+def _guess(url: str, file: bool) -> str:
+    return filename_from(None, url) if file else output_name(url)
+
+
+@lru_cache(maxsize=65536)
+def _host(url: str) -> str:
     try:
         host = urlsplit(url).hostname or ""
     except ValueError:  # e.g. a broken IPv6 address
