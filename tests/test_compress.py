@@ -163,7 +163,13 @@ async def test_what_is_not_a_video_is_skipped(tmp_path, name):
     "extra",
     [
         ["-pix_fmt", "yuv420p10le"],
-        ["-pix_fmt", "yuv420p", "-color_trc", "smpte2084"],
+        # -color_trc alone writes no VUI tag with this ffmpeg; x264-params does
+        [
+            "-pix_fmt",
+            "yuv420p",
+            "-x264-params",
+            "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
+        ],
     ],
 )
 async def test_ten_bit_and_hdr_video_is_left_alone(tmp_path, extra):
