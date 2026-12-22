@@ -1,8 +1,11 @@
 """One version for the app and the extension, and a release tag that matches it."""
 
+import base64
 import hashlib
 import json
+import shutil
 import subprocess
+import sys
 import tomllib
 import zipfile
 from importlib.metadata import version
@@ -11,7 +14,10 @@ from pathlib import Path
 import pytest
 
 import grabbit
-from scripts import check_version, firefox_release
+from grabbit.core import signature
+from scripts import check_version, firefox_release, sign_sums
+
+from . import signing
 
 ROOT = Path(__file__).parent.parent
 
@@ -114,3 +120,82 @@ def test_a_partial_upload_is_finished_from_the_published_xpi():
         firefox_release.decide(HAVE, "abc  Grabbit-windows-x64.zip\n", lambda: None)
         == "use-published"
     )
+
+
+def test_sums_are_vouched_for_again_only_if_they_were_good(monkeypatch):
+    monkeypatch.setattr(signature, "PUBLIC_KEY", signing.public_key())
+    sums = "abc  Grabbit-windows-x64.zip\n"
+    sig = signing.sign(sums.encode())
+    assert firefox_release.trusted(sums, sig)
+    # the add-on's lines were uploaded, the new signature was not
+    assert firefox_release.trusted(sums + "1  grabbit-firefox.xpi\n2  updates.json\n", sig)
+    for tampered in ("def  Grabbit-windows-x64.zip\n", sums + "1  grabbit-linux-x64.tar.gz\n"):
+        assert not firefox_release.trusted(tampered, sig)
+    assert not firefox_release.trusted("", b"")
+
+
+def test_the_addon_lines_are_signed_and_both_files_uploaded(monkeypatch, tmp_path):
+    uploaded = []
+    monkeypatch.setattr(sign_sums, "sign", lambda path: b"signed " + path.read_bytes())
+    monkeypatch.setattr(firefox_release, "gh", lambda *args, **kw: uploaded.append(args))
+    firefox_release.sign_and_upload("v1.0.0", "a  b\n", tmp_path)
+    [command] = uploaded
+    assert command == (
+        "release", "upload", "v1.0.0",
+        str(tmp_path / "SHA256SUMS"), str(tmp_path / "SHA256SUMS.sig"), "--clobber",
+    )  # fmt: skip
+    assert (tmp_path / "SHA256SUMS.sig").read_bytes() == b"signed a  b\n"
+
+
+def test_mozillas_tool_never_sees_the_signing_key(monkeypatch, tmp_path):
+    seen = {}
+    monkeypatch.setenv("ANDROID_KEYSTORE_BASE64", "key")
+    monkeypatch.setenv("GRABBIT_KEYSTORE_PASSWORD", "password")
+    monkeypatch.setattr(subprocess, "run", lambda command, **kw: seen.update(kw["env"]))
+    firefox_release.submit("k", "s", tmp_path)
+    assert "ANDROID_KEYSTORE_BASE64" not in seen and "GRABBIT_KEYSTORE_PASSWORD" not in seen
+    assert seen["WEB_EXT_API_KEY"] == "k"
+
+
+needs_tools = pytest.mark.skipif(
+    sys.platform == "win32" or not (shutil.which("keytool") and shutil.which("openssl")),
+    reason="needs keytool and openssl, on the release runner's Linux",
+)
+
+
+@needs_tools
+@pytest.mark.parametrize("trusted", [True, False])
+def test_signing_with_a_java_keystore(monkeypatch, tmp_path, trusted):
+    """A throwaway keystore like the release one: what openssl signs, the app's check accepts."""
+    store, password = tmp_path / "test.jks", "throwaway-test"
+    subprocess.run(
+        ["keytool", "-genkeypair", "-keystore", str(store), "-storepass", password,
+         "-keypass", password, "-alias", "grabbit", "-keyalg", "RSA", "-keysize", "2048",
+         "-dname", "CN=test", "-validity", "1"],
+        check=True, capture_output=True,
+    )  # fmt: skip
+    certificate = subprocess.run(
+        ["keytool", "-exportcert", "-rfc", "-keystore", str(store), "-storepass", password,
+         "-alias", "grabbit"],
+        check=True, capture_output=True,
+    ).stdout  # fmt: skip
+    modulus = subprocess.run(
+        ["openssl", "x509", "-noout", "-modulus"], input=certificate, check=True,
+        capture_output=True,
+    ).stdout.decode()  # fmt: skip
+    if trusted:
+        key = (int(modulus.strip().split("=")[1], 16), 65537)
+        monkeypatch.setattr(signature, "PUBLIC_KEY", key)
+    monkeypatch.setenv("ANDROID_KEYSTORE_BASE64", base64.b64encode(store.read_bytes()).decode())
+    monkeypatch.setenv("GRABBIT_KEYSTORE_PASSWORD", password)
+    monkeypatch.delenv("GRABBIT_KEY_PASSWORD", raising=False)
+    monkeypatch.delenv("GRABBIT_KEY_ALIAS", raising=False)
+    sums = tmp_path / "SHA256SUMS"
+    sums.write_bytes(b"abc  file\n")
+    if trusted:
+        sign_sums.main([str(sums)])
+        assert signature.verify(sums.read_bytes(), (tmp_path / "SHA256SUMS.sig").read_bytes())
+    else:  # a key the app would refuse never ships
+        with pytest.raises(SystemExit, match="not the one the app trusts"):
+            sign_sums.main([str(sums)])
+        assert not (tmp_path / "SHA256SUMS.sig").exists()

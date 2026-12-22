@@ -10,7 +10,7 @@ from .rules import SiteRule
 from .schedule import ON_FINISH, ScheduleRule
 
 KEY = "settings"
-THEMES = ("auto", "dark", "light")
+THEMES = ("dark",)  # stored "auto" and "light" of older versions load as this
 COMPRESS = ("off", "light", "balanced", "small")
 SPEED_PRESETS = ("full", "half", "quiet")
 UNLIMITED = "Unlimited"

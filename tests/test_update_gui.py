@@ -17,7 +17,8 @@ from grabbit import __version__
 from grabbit.app.__main__ import main
 from grabbit.app.dialogs import SettingsDialog
 from grabbit.app.updates import Updater
-from grabbit.core import osutil, update
+from grabbit.core import osutil, signature, update
+from tests import signing
 from tests.helpers import until
 from tests.test_gui import qapp, service, settings, window  # fixtures
 from tests.test_update import bash, linux_release, plain, release_on
@@ -25,6 +26,7 @@ from tests.test_update import bash, linux_release, plain, release_on
 
 @pytest.fixture(autouse=True)
 def data(monkeypatch, tmp_path):
+    monkeypatch.setattr(signature, "PUBLIC_KEY", signing.public_key())
     monkeypatch.setenv("GRABBIT_HOME", str(tmp_path / "data"))
     monkeypatch.delenv("GRABBIT_NO_UPDATE_CHECK")  # the server here is the local one
     return tmp_path / "data"
