@@ -85,6 +85,16 @@ export async function jobStatus(id) {
   }
 }
 
+/** What the desktop queue is doing, and whether `host` is the site it takes first. */
+export const queueStatus = (host) => askApp({ type: "queue_status", host });
+
+/** Put `host` first in the desktop queue, or take it off the priority list. */
+export async function prioritizeSite(host, prioritized) {
+  const reply = await askApp({ type: "prioritize_site", host, prioritized: !!prioritized });
+  if (reply.error !== "Unknown request.") return reply;
+  return { ok: false, error: "This needs a newer version: update the Grabbit app." };
+}
+
 /** A video page the app queues without a file link: the browser finds the link when it is needed. */
 export const pageJob = ({ url, title }) => ({
   url,
