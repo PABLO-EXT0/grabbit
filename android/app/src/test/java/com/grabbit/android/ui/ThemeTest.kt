@@ -22,18 +22,18 @@ class ThemeTest {
 
     @Test
     fun palettesMatchTokens() {
-        assertEquals(Color(0xFF0F1013), DarkPalette.bg)
-        assertEquals(Color(0xFFFFC847), DarkPalette.accent)
-        assertEquals(Color(0xFFFFC847), DarkPalette.accentInk)
+        assertEquals(Color(0xFF0B090E), DarkPalette.bg)
+        assertEquals(Color(0xFFFF4A8D), DarkPalette.accent)
+        assertEquals(Color(0xFF23000F), DarkPalette.onAccent)
         assertEquals(DarkPalette, LightPalette)
         assertTrue(DarkPalette.dark && LightPalette.dark)
     }
 
     @Test
-    fun glassAndGlowFollowTheDesktopLook() {
-        assertEquals(Color(0xC21F2024), DarkPalette.glass)
-        assertEquals(Color(0xF018191D), DarkPalette.glassStrong)
-        assertEquals(Color(0x33FFC847), DarkPalette.glow)
+    fun surfacesAreFlat() {
+        assertEquals(Color(0xFF1A171F), DarkPalette.glass)
+        assertEquals(Color(0xFF1A171F), DarkPalette.glassStrong)
+        assertEquals(Color.Transparent, DarkPalette.glow)
         assertEquals(DarkPalette.glass, LightPalette.glass)
     }
 }

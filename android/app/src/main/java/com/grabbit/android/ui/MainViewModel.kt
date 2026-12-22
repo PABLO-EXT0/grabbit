@@ -83,6 +83,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val heldForWifi: StateFlow<Boolean> = app.downloadManager.heldForWifi
 
+    /** Read only: each connection's byte range, so the picture can sharpen where the bytes are. */
+    suspend fun segmentsOf(jobId: Long) = app.database.jobDao().getSegments(jobId)
+
     fun updateThemeMode(mode: com.grabbit.android.data.prefs.ThemeMode) = viewModelScope.launch {
         settingsRepo.setThemeMode(mode)
     }
