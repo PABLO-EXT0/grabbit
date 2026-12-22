@@ -1,4 +1,4 @@
-package com.grabbit.android.ui.widgets
+package com.grabbit.android.ui.common
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -20,15 +19,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -45,72 +41,17 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.grabbit.android.ui.theme.GrabbitColors
 
-/** Shared controls of the Big screen look: square, flat, one pink action per view. */
-
 val Square = RoundedCornerShape(4.dp)
-
-/** White "paper": the chosen option of a group, menus and trays, with dark text on it. */
-val Paper = Color.White
-val Ink = Color(0xFF0B090E)
-val InkMuted = Color(0xFF4A4452)
 
 /** The plain dark ground of a page. */
 @Composable
 fun BigPage(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalContentColor provides GrabbitColors.Text) {
         Box(modifier.fillMaxSize().background(GrabbitColors.Bg)) { content() }
-    }
-}
-
-/** Big display title with a plain one-line summary under it. */
-@Composable
-fun BigHeader(title: String, summary: String?, modifier: Modifier = Modifier) {
-    Column(modifier.fillMaxWidth().padding(top = 20.dp, bottom = 16.dp)) {
-        Text(title, style = MaterialTheme.typography.displaySmall, color = GrabbitColors.Text)
-        if (!summary.isNullOrBlank()) {
-            Text(
-                summary,
-                style = MaterialTheme.typography.bodyMedium,
-                color = GrabbitColors.Muted,
-                modifier = Modifier.padding(top = 6.dp)
-            )
-        }
-    }
-}
-
-@Composable
-fun BigButton(
-    text: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    main: Boolean = false,
-    enabled: Boolean = true,
-    icon: ImageVector? = null,
-    sidePadding: Dp = 16.dp
-) {
-    Button(
-        onClick = onClick,
-        enabled = enabled,
-        shape = Square,
-        contentPadding = PaddingValues(horizontal = sidePadding, vertical = 10.dp),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = if (main) GrabbitColors.Accent else GrabbitColors.Hover,
-            contentColor = if (main) GrabbitColors.AccentText else GrabbitColors.Text,
-            disabledContainerColor = GrabbitColors.Surface,
-            disabledContentColor = GrabbitColors.Muted
-        ),
-        modifier = modifier.heightIn(min = 48.dp)
-    ) {
-        if (icon != null) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(8.dp))
-        }
-        Text(text, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
     }
 }
 
@@ -141,53 +82,6 @@ fun SquareButton(
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
     ) {
         Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(22.dp))
-    }
-}
-
-/** A choice of one: the chosen option is white with dark text. [columns] wraps long choices. */
-@Composable
-fun <T> Segmented(
-    options: List<Pair<T, String>>,
-    selected: T,
-    onSelect: (T) -> Unit,
-    modifier: Modifier = Modifier,
-    columns: Int = options.size
-) {
-    Column(
-        modifier
-            .fillMaxWidth()
-            .clip(Square)
-            .background(GrabbitColors.Surface)
-            .padding(3.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        options.chunked(columns.coerceAtLeast(1)).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                row.forEach { (value, label) ->
-                    val chosen = value == selected
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 42.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(if (chosen) Paper else Color.Transparent)
-                            .selectable(selected = chosen, role = Role.RadioButton) { onSelect(value) }
-                            .padding(horizontal = 2.dp)
-                    ) {
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (chosen) Ink else GrabbitColors.Text,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
-            }
-        }
     }
 }
 

@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -59,15 +61,15 @@ import com.grabbit.android.engine.PlaylistEntry
 import com.grabbit.android.service.SiteQueueOps
 import com.grabbit.android.ui.PlaylistUiState
 import com.grabbit.android.ui.theme.GrabbitColors
-import com.grabbit.android.ui.widgets.BigButton
-import com.grabbit.android.ui.widgets.BigPage
-import com.grabbit.android.ui.widgets.FilmLeader
-import com.grabbit.android.ui.widgets.Ink
-import com.grabbit.android.ui.widgets.InkMuted
-import com.grabbit.android.ui.widgets.Paper
-import com.grabbit.android.ui.widgets.Square
-import com.grabbit.android.ui.widgets.SquareButton
-import com.grabbit.android.ui.widgets.SquareCheck
+import com.grabbit.android.ui.common.FlatButton
+import com.grabbit.android.ui.common.BigPage
+import com.grabbit.android.ui.stage.FilmLeader
+import com.grabbit.android.ui.common.OnPaper
+import com.grabbit.android.ui.common.OnPaperMuted
+import com.grabbit.android.ui.common.Paper
+import com.grabbit.android.ui.common.Square
+import com.grabbit.android.ui.common.SquareButton
+import com.grabbit.android.ui.common.SquareCheck
 
 @Composable
 fun PlaylistDialog(
@@ -160,7 +162,7 @@ fun PlaylistDialog(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    BigButton(
+                                    FlatButton(
                                         "List videos",
                                         onClick = { onFetch(urlInput.trim(), limit) },
                                         enabled = urlInput.isNotBlank() && !state.isLoading,
@@ -195,19 +197,19 @@ fun PlaylistDialog(
                                         Text(res.note, style = MaterialTheme.typography.bodySmall, color = GrabbitColors.Warning)
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        BigButton("All", { onSelectAll(true, filtered.map { it.url }) }, Modifier.weight(1f), sidePadding = 4.dp)
-                                        BigButton("None", { onSelectAll(false, filtered.map { it.url }) }, Modifier.weight(1f), sidePadding = 4.dp)
-                                        BigButton(
+                                        FlatButton("All", { onSelectAll(true, filtered.map { it.url }) }, Modifier.weight(1f), padding = 4.dp)
+                                        FlatButton("None", { onSelectAll(false, filtered.map { it.url }) }, Modifier.weight(1f), padding = 4.dp)
+                                        FlatButton(
                                             "First N",
                                             { selectionMode = if (selectionMode == false) null else false },
                                             Modifier.weight(1.2f),
-                                            sidePadding = 4.dp
+                                            padding = 4.dp
                                         )
-                                        BigButton(
+                                        FlatButton(
                                             "Budget",
                                             { selectionMode = if (selectionMode == true) null else true },
                                             Modifier.weight(1.2f),
-                                            sidePadding = 4.dp
+                                            padding = 4.dp
                                         )
                                     }
                                     if (selectionMode == false) {
@@ -222,7 +224,7 @@ fun PlaylistDialog(
                                                 Modifier.width(96.dp),
                                                 KeyboardType.Number
                                             )
-                                            BigButton(
+                                            FlatButton(
                                                 "Pick the first",
                                                 onClick = {
                                                     val count = firstCountText.toIntOrNull()?.coerceIn(1, res.entries.size)
@@ -251,7 +253,7 @@ fun PlaylistDialog(
                                                 KeyboardType.Decimal
                                             )
                                             Text("GB", style = MaterialTheme.typography.bodyLarge)
-                                            BigButton(
+                                            FlatButton(
                                                 "Pick what fits",
                                                 onClick = { budgetBytes?.let { onSelectWithinBudget(it, quality) } },
                                                 enabled = budgetBytes != null
@@ -324,12 +326,12 @@ fun PlaylistDialog(
                         }
                     },
                     confirmButton = {
-                        BigButton("Download $selectedCount", main = true, onClick = {
+                        FlatButton("Download $selectedCount", main = true, onClick = {
                             showDownloadConfirmation = false
                             onDownloadSelected(numbered, quality)
                         })
                     },
-                    dismissButton = { BigButton("Back", onClick = { showDownloadConfirmation = false }) }
+                    dismissButton = { FlatButton("Back", onClick = { showDownloadConfirmation = false }) }
                 )
             }
         }
@@ -348,8 +350,8 @@ private fun PaperField(
         value = value,
         onValueChange = onValueChange,
         singleLine = true,
-        textStyle = MaterialTheme.typography.bodyLarge.copy(color = Ink),
-        cursorBrush = SolidColor(Ink),
+        textStyle = MaterialTheme.typography.bodyLarge.copy(color = OnPaper),
+        cursorBrush = SolidColor(OnPaper),
         keyboardOptions = KeyboardOptions(keyboardType = keyboard),
         modifier = modifier.semantics { contentDescription = hint },
         decorationBox = { inner ->
@@ -358,7 +360,7 @@ private fun PaperField(
                 contentAlignment = Alignment.CenterStart
             ) {
                 if (value.isEmpty()) {
-                    Text(hint, style = MaterialTheme.typography.bodyLarge, color = InkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(hint, style = MaterialTheme.typography.bodyLarge, color = OnPaperMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 inner()
             }
@@ -403,6 +405,7 @@ private fun EntryRow(entry: PlaylistEntry, checked: Boolean, site: String, onTog
 }
 
 /** The white tray at the foot: what is picked, how big, in which quality, and Download. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Tray(
     count: Int,
@@ -418,11 +421,17 @@ private fun Tray(
         Modifier.fillMaxWidth().background(Paper).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(plural(count, "video"), style = MaterialTheme.typography.titleLarge, color = Ink)
-                Text(estimate, style = MaterialTheme.typography.bodySmall, color = InkMuted)
+        // With large text the choices drop under the count instead of squeezing it.
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Column(Modifier.align(Alignment.CenterVertically)) {
+                Text(plural(count, "video"), style = MaterialTheme.typography.titleLarge, color = OnPaper)
+                Text(estimate, style = MaterialTheme.typography.bodySmall, color = OnPaperMuted)
             }
+            Row(verticalAlignment = Alignment.CenterVertically) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -431,19 +440,19 @@ private fun Tray(
                     .semantics { contentDescription = "Number the files" }
             ) {
                 SquareCheck(numbered, hole = Paper)
-                Text("Number", style = MaterialTheme.typography.bodyMedium, color = Ink, modifier = Modifier.padding(start = 6.dp))
+                Text("Number", style = MaterialTheme.typography.bodyMedium, color = OnPaper, modifier = Modifier.padding(start = 6.dp))
             }
             Box {
                 OutlinedButton(
                     onClick = { menu = true },
                     shape = Square,
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink),
-                    border = BorderStroke(1.dp, InkMuted)
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = OnPaper),
+                    border = BorderStroke(1.dp, OnPaperMuted)
                 ) { Text(Quality.label(quality), style = MaterialTheme.typography.labelLarge) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Paper, shape = Square) {
                     Quality.options.forEach { (value, label) ->
                         DropdownMenuItem(
-                            text = { Text(label, color = Ink, style = MaterialTheme.typography.bodyLarge) },
+                            text = { Text(label, color = OnPaper, style = MaterialTheme.typography.bodyLarge) },
                             onClick = {
                                 menu = false
                                 onQuality(value)
@@ -451,6 +460,7 @@ private fun Tray(
                         )
                     }
                 }
+            }
             }
         }
         Button(
@@ -461,7 +471,7 @@ private fun Tray(
                 containerColor = GrabbitColors.Accent,
                 contentColor = GrabbitColors.AccentText,
                 disabledContainerColor = Color(0xFFE4E0EA),
-                disabledContentColor = InkMuted
+                disabledContentColor = OnPaperMuted
             ),
             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
         ) {
@@ -493,11 +503,11 @@ private fun LimitSelector(limit: Int, onSelect: (Int) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     val options = PLAYLIST_LIMITS
     Box {
-        BigButton("List up to $limit", onClick = { expanded = true })
+        FlatButton("List up to $limit", onClick = { expanded = true })
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, containerColor = Paper, shape = Square) {
             options.forEach { opt ->
                 DropdownMenuItem(
-                    text = { Text("$opt videos", color = Ink) },
+                    text = { Text("$opt videos", color = OnPaper) },
                     onClick = {
                         onSelect(opt)
                         expanded = false

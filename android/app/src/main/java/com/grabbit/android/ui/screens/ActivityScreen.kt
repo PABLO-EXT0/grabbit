@@ -32,10 +32,10 @@ import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.model.JobStatus
 import com.grabbit.android.service.SiteQueueOps
 import com.grabbit.android.ui.theme.GrabbitColors
-import com.grabbit.android.ui.widgets.BigButton
-import com.grabbit.android.ui.widgets.BigHeader
-import com.grabbit.android.ui.widgets.BigPage
-import com.grabbit.android.ui.widgets.Segmented
+import com.grabbit.android.ui.common.FlatButton
+import com.grabbit.android.ui.common.PageTitle
+import com.grabbit.android.ui.common.BigPage
+import com.grabbit.android.ui.common.Segmented
 import kotlinx.coroutines.delay
 
 private data class HostSummary(
@@ -150,7 +150,7 @@ fun ActivityScreen(
         ) {
             item(key = "head") {
                 Column {
-                    BigHeader("Sites", summary)
+                    PageTitle("Sites", summary, Modifier.padding(top = 20.dp, bottom = 16.dp))
                     if (heldForWifi) {
                         Text(
                             "Waiting for Wi-Fi before downloading.",
@@ -160,7 +160,7 @@ fun ActivityScreen(
                         )
                     }
                     if (failedCount > 0) {
-                        BigButton(
+                        FlatButton(
                             "Retry ${plural(failedCount, "failed download")}",
                             onClick = onRetryAllFailed,
                             main = true,
@@ -263,8 +263,8 @@ private fun SiteBlock(
             Segmented(AT_ONCE, limit, onLimit)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            BigButton("Only this one", onClick = onOnly, modifier = Modifier.weight(1f))
-            BigButton("Pause the others", onClick = onPauseOthers, modifier = Modifier.weight(1f))
+            FlatButton("Only this one", onClick = onOnly, modifier = Modifier.weight(1f))
+            FlatButton("Pause the others", onClick = onPauseOthers, modifier = Modifier.weight(1f))
         }
     }
 }

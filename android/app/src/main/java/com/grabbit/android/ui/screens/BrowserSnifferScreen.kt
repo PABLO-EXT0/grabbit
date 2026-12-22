@@ -89,8 +89,8 @@ import com.grabbit.android.data.prefs.BrowserState
 import com.grabbit.android.ui.MainViewModel
 import com.grabbit.android.ui.SniffedMedia
 import com.grabbit.android.ui.theme.GrabbitColors
-import com.grabbit.android.ui.widgets.Square
-import com.grabbit.android.ui.widgets.BigPage
+import com.grabbit.android.ui.common.Square
+import com.grabbit.android.ui.common.BigPage
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.material3.rememberModalBottomSheetState
 

@@ -5,6 +5,8 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.provider.Settings
+import androidx.compose.foundation.Image
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -80,11 +82,14 @@ class Mosaic(private val cols: Int, private val rows: Int, private val dim: Floa
 
     private fun compose(picture: Bitmap, width: Int, height: Int) {
         source = picture
+        // Bitmaps of the right size are painted over, not made again.
+        fun sized(old: Bitmap?) = old?.takeIf { it.width == width && it.height == height }
+            ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         // A hardware bitmap (some thumbnails) cannot be drawn onto a software canvas.
         val readable = if (picture.config == Bitmap.Config.HARDWARE) picture.copy(Bitmap.Config.ARGB_8888, false) else picture
         val from = Tiles.cover(readable.width, readable.height, width, height)
         val whole = Rect(0, 0, width, height)
-        sharp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
+        sharp = sized(sharp).also {
             Canvas(it).drawBitmap(
                 readable, Rect(from.left, from.top, from.left + from.width, from.top + from.height), whole,
                 Paint(Paint.FILTER_BITMAP_FLAG),
@@ -93,7 +98,7 @@ class Mosaic(private val cols: Int, private val rows: Int, private val dim: Floa
         // The blocky version: a few pixels across, blown up without smoothing.
         val lowWidth = (cols * 3 / 2).coerceAtMost(width)
         val low = Bitmap.createScaledBitmap(sharp!!, lowWidth, (lowWidth * height / width).coerceAtLeast(1), true)
-        image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
+        image = sized(image).also {
             val canvas = Canvas(it)
             canvas.drawBitmap(low, null, whole, null)
             canvas.drawColor(((dim * 255).toInt() shl 24) or 0x0B090E)
@@ -113,6 +118,11 @@ fun MosaicImage(
     grey: Boolean = false,
     maxWidth: Int = 720,
 ) {
+    // A whole picture needs no tiles and no copies of its own.
+    if (filled == Tiles.WHOLE) {
+        PictureImage(picture, modifier, grey)
+        return
+    }
     val context = LocalContext.current
     var size by remember { mutableStateOf(IntSize.Zero) }
     val cells = grid ?: Tiles.grid(size.width.coerceAtLeast(1), size.height.coerceAtLeast(1))
@@ -141,7 +151,7 @@ fun MosaicImage(
             image.asImageBitmap(),
             dstOffset = IntOffset.Zero,
             dstSize = IntSize(this.size.width.toInt(), this.size.height.toInt()),
-            colorFilter = if (grey) ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) }) else null,
+            colorFilter = if (grey) greyFilter else null,
         )
         if (mosaic.hot.isEmpty()) return@ComposeCanvas
         val sx = this.size.width / image.width
@@ -155,6 +165,20 @@ fun MosaicImage(
             )
         }
     }
+}
+
+private val greyFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
+
+/** [picture] filling this space, cropped rather than stretched. */
+@Composable
+fun PictureImage(picture: Bitmap, modifier: Modifier = Modifier, grey: Boolean = false) {
+    Image(
+        remember(picture) { picture.asImageBitmap() },
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        colorFilter = if (grey) greyFilter else null,
+        modifier = modifier,
+    )
 }
 
 /** The job's picture: its own when there is one, the film leader until then. */

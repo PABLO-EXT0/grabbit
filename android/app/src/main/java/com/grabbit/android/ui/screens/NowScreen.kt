@@ -7,6 +7,15 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -74,6 +83,7 @@ import com.grabbit.android.ui.common.ClipboardBanner
 import com.grabbit.android.ui.common.FlatButton
 import com.grabbit.android.ui.common.OnPaper
 import com.grabbit.android.ui.common.Paper
+import com.grabbit.android.ui.common.WholeWords
 import com.grabbit.android.ui.stage.JobPicture
 import com.grabbit.android.ui.stage.Leader
 import com.grabbit.android.ui.stage.MosaicImage
@@ -119,6 +129,8 @@ fun NowScreen(
     var adding by rememberSaveable { mutableStateOf(false) }
     val speed = jobs.filter { it.status == JobStatus.RUNNING }.sumOf { it.speedBytesPerSec }
     val compact = LocalConfiguration.current.screenHeightDp < 700
+    val short = LocalConfiguration.current.screenHeightDp < 500
+    val keyboardUp = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
     // When the download being watched finishes, move on to the next one after a moment.
     var watched by remember { mutableStateOf<Long?>(null) }
@@ -149,14 +161,20 @@ fun NowScreen(
             )
         )
 
-        Column(Modifier.fillMaxSize().statusBarsPadding()) {
+        Column(
+            Modifier.fillMaxSize().statusBarsPadding().windowInsetsPadding(
+                WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal)
+            )
+        ) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text("Grabbit", style = MaterialTheme.typography.titleLarge, color = GrabbitColors.Text)
-                Spacer(Modifier.weight(1f))
+                // Short screens have no height to spare: the field moves up here, above any keyboard too.
+                if (short) LinkField(draft, { draft = it }, { adding = true }, Modifier.weight(1f))
+                else Spacer(Modifier.weight(1f))
                 if (speed > 0) {
                     Text(
                         "${Categories.formatBytes(speed)}/s",
@@ -205,17 +223,19 @@ fun NowScreen(
                         )
                         Spacer(Modifier.height(8.dp))
                     } else {
-                        Focus(job, segments, actions, prompts, heldForWifi, compact, onSelectJob)
+                        Focus(job, segments, actions, prompts, heldForWifi, compact, short, onSelectJob)
                     }
                 }
             }
 
-            Strip(live, job?.id, onFocus)
-            LinkField(
-                value = draft,
-                onChange = { draft = it },
-                onAdd = { adding = true },
-            )
+            // A short screen (landscape, or the keyboard up) keeps the room for the download and the field.
+            if (!short && !keyboardUp) Strip(live, job?.id, onFocus)
+            if (!short) {
+                LinkField(
+                    draft, { draft = it }, { adding = true },
+                    Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                )
+            }
         }
     }
 
@@ -277,6 +297,7 @@ private fun Focus(
     prompts: JobPrompts,
     heldForWifi: Boolean,
     compact: Boolean,
+    short: Boolean,
     onSelectJob: (DownloadJob) -> Unit,
 ) {
     val site = JobList.siteOf(job)
@@ -284,12 +305,11 @@ private fun Focus(
         Text(site, style = MaterialTheme.typography.titleSmall, color = GrabbitColors.Text)
         Spacer(Modifier.height(4.dp))
     }
-    Text(
+    WholeWords(
         job.title,
-        style = if (compact) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.displaySmall,
-        color = GrabbitColors.Text,
+        if (compact) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.displaySmall,
+        GrabbitColors.Text,
         maxLines = 3,
-        overflow = TextOverflow.Ellipsis,
     )
     Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
     Text(
@@ -306,18 +326,34 @@ private fun Focus(
 
     Row(verticalAlignment = Alignment.Bottom) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val main = mainAction(job, actions)
-                FlatButton(main.label, main.run, icon = main.icon, main = true)
-                JobMenu(job, actions, prompts, onSelect = { onSelectJob(job) }, onDetails = { prompts.details = job }) { open ->
-                    FlatButton(null, open, icon = Icons.Default.MoreHoriz, description = "More for ${job.title}")
+            val buttons: @Composable () -> Unit = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val main = mainAction(job, actions)
+                    FlatButton(main.label, main.run, icon = main.icon, main = true)
+                    JobMenu(job, actions, prompts, onSelect = { onSelectJob(job) }, onDetails = { prompts.details = job }) { open ->
+                        FlatButton(null, open, icon = Icons.Default.MoreHoriz, description = "More for ${job.title}")
+                    }
                 }
             }
-            Text(
-                Words.facts(job, segments.size),
-                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                color = GrabbitColors.Text,
-            )
+            val facts: @Composable () -> Unit = {
+                Text(
+                    Words.unbroken(Words.facts(job, segments.size)),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = GrabbitColors.Text,
+                )
+            }
+            if (short) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    buttons()
+                    facts()
+                }
+            } else {
+                buttons()
+                facts()
+            }
         }
         Row(Modifier.padding(start = 8.dp)) {
             val number = if (compact) 48.sp else 62.sp
@@ -419,11 +455,10 @@ private fun Strip(live: List<DownloadJob>, focused: Long?, onFocus: (Long) -> Un
 }
 
 @Composable
-private fun LinkField(value: String, onChange: (String) -> Unit, onAdd: () -> Unit) {
+private fun LinkField(value: String, onChange: (String) -> Unit, onAdd: () -> Unit, modifier: Modifier = Modifier) {
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
             .background(Paper, MaterialTheme.shapes.small)
             .padding(4.dp),
         verticalAlignment = Alignment.CenterVertically,

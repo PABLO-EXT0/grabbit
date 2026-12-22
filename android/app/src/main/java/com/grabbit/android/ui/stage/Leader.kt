@@ -9,6 +9,11 @@ import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.graphics.SweepGradient
 import android.util.LruCache
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.ColorUtils
 import com.grabbit.android.R
@@ -25,8 +30,11 @@ object Leader {
         override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
     }
 
-    fun tone(site: String): Int =
-        (MessageDigest.getInstance("SHA-1").digest(site.ifEmpty { "direct" }.toByteArray())[0].toInt() and 0xFF) % TONES.size
+    /** "www.a.com", "A.com" and "a.com" are one site, so a video keeps its colours from browser to library. */
+    fun tone(site: String): Int {
+        val name = site.lowercase().removePrefix("www.").ifEmpty { "direct" }
+        return (MessageDigest.getInstance("SHA-1").digest(name.toByteArray())[0].toInt() and 0xFF) % TONES.size
+    }
 
     /** [centre] is the height of the countdown circle, as a share of the frame. */
     fun of(context: Context, site: String, label: String, width: Int, height: Int, centre: Float = 0.46f): Bitmap {
@@ -88,5 +96,22 @@ object Leader {
         canvas.drawRect(0f, height * 0.7f, width.toFloat(), height.toFloat(), paint)
         made.put(key, bitmap)
         return bitmap
+    }
+}
+
+/** The film leader on its own, for videos that are not downloads yet. */
+@Composable
+fun FilmLeader(site: String, label: String, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    BoxWithConstraints(modifier) {
+        // Drawn at no more than 720 across, so a list of them shares a few small bitmaps.
+        val width = constraints.maxWidth.coerceIn(1, 720)
+        val height = if (constraints.hasBoundedHeight) {
+            (constraints.maxHeight.toLong() * width / constraints.maxWidth.coerceAtLeast(1)).toInt()
+        } else width * 9 / 16
+        val picture = remember(site, label, width, height) {
+            Leader.of(context, site, label, width, height.coerceAtLeast(1), 0.5f)
+        }
+        PictureImage(picture, Modifier.matchParentSize())
     }
 }

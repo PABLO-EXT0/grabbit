@@ -55,6 +55,11 @@ object Words {
         return listOfNotNull(quality(job), size, parts).joinToString(", ")
     }
 
+    /** Keeps each short fact of a "a, b, c" line whole, so it wraps at the commas only. */
+    fun unbroken(line: String): String = line.split(", ").joinToString(", ") {
+        if (it.length > 24) it else it.replace(' ', '\u00A0').replace("/", "/\u2060")
+    }
+
     fun percent(job: DownloadJob): Int =
         if (job.status == JobStatus.DONE) 100 else job.progressPercent.toInt().coerceIn(0, 100)
 
@@ -81,7 +86,7 @@ object Words {
                 job.progressPercent.takeIf { it > 0 }?.let { "${percent(job)}%" }, size, site,
             )
         }
-        return (parts + priority?.let { "priority $it" }).filterNotNull().joinToString(", ")
+        return (parts + priority?.let { "number $it in line" }).filterNotNull().joinToString(", ")
     }
 
     /** What the Now strip holds, in order: running, waiting, paused, failed. */

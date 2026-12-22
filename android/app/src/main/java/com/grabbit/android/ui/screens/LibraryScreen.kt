@@ -3,10 +3,11 @@ package com.grabbit.android.ui.screens
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,9 +19,14 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -42,7 +48,8 @@ import com.grabbit.android.core.Categories
 import com.grabbit.android.core.JobList
 import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.model.JobStatus
-import com.grabbit.android.ui.common.Choice
+import com.grabbit.android.ui.common.Segmented
+import com.grabbit.android.ui.common.WholeWords
 import com.grabbit.android.ui.common.FlatButton
 import com.grabbit.android.ui.common.PageTitle
 import com.grabbit.android.ui.common.PaperItem
@@ -89,6 +96,7 @@ internal fun libraryJobs(
 }
 
 /** A wall of pictures: the newest large, two columns below. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LibraryScreen(
     jobs: List<DownloadJob>,
@@ -122,9 +130,7 @@ fun LibraryScreen(
                     "${done.size} ${if (done.size == 1) "file" else "files"}" +
                         if (bytes > 0) ", ${Categories.formatBytes(bytes)}" else "",
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    LibraryType.entries.forEach { t -> Choice(t.label, type == t, Modifier.weight(1f)) { type = t } }
-                }
+                Segmented(LibraryType.entries.map { it to it.label }, type, { type = it })
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
@@ -132,9 +138,9 @@ fun LibraryScreen(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Picker(site ?: "All sites") { close ->
                         PaperItem("All sites") { site = null; close() }
@@ -191,7 +197,8 @@ private fun Frame(
     Box(
         Modifier
             .fillMaxWidth()
-            .height(if (lead) 240.dp else 118.dp)
+            // Room for the button, two lines of title and the facts, also with large text.
+            .height(if (lead) 240.dp else 132.dp * LocalDensity.current.fontScale.coerceAtLeast(1f))
             .combinedClickable(
                 onClick = { actions.open(job) },
                 onClickLabel = "Open",
@@ -206,15 +213,19 @@ private fun Frame(
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
                 .background(Brush.verticalGradient(0f to Color(0x000B090E), 0.45f to Color(0xB30B090E), 1f to Color(0xF20B090E)))
-                .padding(start = 12.dp, end = 12.dp, top = 28.dp, bottom = 10.dp),
+                .padding(start = 12.dp, end = 12.dp, top = if (lead) 28.dp else 14.dp, bottom = 8.dp),
         ) {
-            Text(
-                job.title,
-                style = if (lead) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleSmall,
-                color = GrabbitColors.Text,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (lead) {
+                WholeWords(job.title, MaterialTheme.typography.headlineSmall, GrabbitColors.Text, maxLines = 2, smallest = 17f)
+            } else {
+                Text(
+                    job.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = GrabbitColors.Text,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Text(
                 listOfNotNull(Words.quality(job), job.totalBytes.takeIf { it > 0 }?.let(Categories::formatBytes))
                     .joinToString(", "),
@@ -223,7 +234,7 @@ private fun Frame(
                 maxLines = 1,
             )
         }
-        Box(Modifier.align(Alignment.TopEnd).padding(6.dp)) {
+        Box(Modifier.align(Alignment.TopEnd)) {
             JobMenu(
                 job, actions, prompts,
                 onSelect = { onSelectJob(job) },
@@ -231,12 +242,19 @@ private fun Frame(
                 open = menu,
                 onOpenChange = { menu = it },
             ) { open ->
-                FlatButton(
-                    null, open,
-                    icon = Icons.Default.MoreHoriz,
-                    description = "More for ${job.title}",
-                    modifier = Modifier.clip(MaterialTheme.shapes.small).background(Color(0x990B090E)),
-                )
+                // A small dark square in the corner; the touch target around it stays 48 dp.
+                Box(
+                    Modifier.size(48.dp).clickable(role = Role.Button, onClick = open)
+                        .semantics { contentDescription = "More for ${job.title}" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier.size(32.dp).clip(MaterialTheme.shapes.small).background(Color(0x990B090E)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Default.MoreHoriz, null, tint = GrabbitColors.Text, modifier = Modifier.size(20.dp))
+                    }
+                }
             }
         }
     }

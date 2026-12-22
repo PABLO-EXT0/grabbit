@@ -19,6 +19,13 @@ import com.grabbit.android.ui.screens.NowScreen
 import com.grabbit.android.ui.screens.rememberJobPrompts
 import com.grabbit.android.ui.stage.Pictures
 import android.Manifest
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.awaitCancellation
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -128,10 +135,17 @@ class MainActivity : ComponentActivity() {
                 var listSelect by remember { mutableStateOf<Long?>(null) }
                 var focusId by rememberSaveable { mutableStateOf<Long?>(null) }
                 var compressFrom by rememberSaveable { mutableStateOf("more") }
+                // The list opened from More goes back there.
+                var listFromMore by rememberSaveable { mutableStateOf(false) }
                 val prompts = rememberJobPrompts()
                 val goNow = { listOpen = false; currentTab = "downloads" }
+                val closeList = {
+                    listOpen = false
+                    if (listFromMore) currentTab = "more"
+                }
                 val selectInList = { job: DownloadJob ->
                     listSelect = job.id
+                    listFromMore = false
                     listOpen = true
                     currentTab = "downloads"
                 }
@@ -160,9 +174,20 @@ class MainActivity : ComponentActivity() {
 
                 // Pictures: ask a site only while its download runs; drop those of removed entries.
                 val pictures = remember { Pictures.of(this@MainActivity) }
-                LaunchedEffect(jobs, heldForWifi, settings.wifiOnly) {
-                    jobs.filter { it.status == JobStatus.RUNNING }
-                        .forEach { pictures.want(it, heldForWifi, settings.wifiOnly) }
+                val nowShown = currentTab == "downloads" && !listOpen
+                LaunchedEffect(jobs, heldForWifi, settings.wifiOnly, nowShown) {
+                    if (!nowShown) return@LaunchedEffect
+                    // Cancelled when the page changes, the app goes to the background or the jobs move on.
+                    repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        try {
+                            pictures.watch(
+                                jobs.filter { it.status == JobStatus.RUNNING }, heldForWifi, settings.wifiOnly
+                            )
+                            awaitCancellation()
+                        } finally {
+                            pictures.watch(emptyList(), heldForWifi, settings.wifiOnly)
+                        }
+                    }
                 }
                 var tidied by remember { mutableStateOf(false) }
                 LaunchedEffect(jobs.isEmpty()) {
@@ -191,10 +216,10 @@ class MainActivity : ComponentActivity() {
                     share = viewModel::shareFiles
                 )
 
-                // Back: list view to Now, More's pages to More, the rest to Now. Screens' own handlers win.
+                // Back: list view to where it was opened (Now, or More's Playlists), More's pages to More, the rest to Now. Screens' own handlers win.
                 BackHandler(enabled = currentTab != "downloads" || listOpen) {
                     when (currentTab) {
-                        "downloads" -> listOpen = false
+                        "downloads" -> closeList()
                         "compress" -> currentTab = compressFrom
                         "activity", "settings" -> currentTab = "more"
                         else -> goNow()
@@ -203,6 +228,7 @@ class MainActivity : ComponentActivity() {
 
                 Scaffold(
                     containerColor = GrabbitColors.Bg,
+                    contentWindowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout),
                     bottomBar = {
                         BottomBar(currentTab) { route ->
                             if (route == "downloads") listOpen = false
@@ -273,6 +299,7 @@ class MainActivity : ComponentActivity() {
                         // Now draws behind the status bar; every other page starts below it.
                         val immersive = currentTab == "downloads" && !listOpen
                         val pagePadding = if (immersive) {
+                            // The picture runs under the status bar and any side cutout; Now pads its own words.
                             PaddingValues(bottom = innerPadding.calculateBottomPadding())
                         } else innerPadding
                         androidx.compose.foundation.layout.Box(
@@ -303,7 +330,10 @@ class MainActivity : ComponentActivity() {
                                     playlistFromBrowser = false
                                     playlistDialogUrl = url
                                 },
-                                onOpenList = { listOpen = true },
+                                onOpenList = {
+                                    listFromMore = false
+                                    listOpen = true
+                                },
                                 onSelectJob = selectInList
                                 )
                                 JobDialogs(prompts, actions, viewModel::deleteJobs)
@@ -339,7 +369,7 @@ class MainActivity : ComponentActivity() {
                                 onRetryAllFailed = viewModel::retryAllFailed,
                                 actions = actions,
                                 prompts = prompts,
-                                onBack = { listOpen = false },
+                                onBack = closeList,
                                 onOpenCompress = {
                                     compressFrom = "downloads"
                                     currentTab = "compress"
@@ -363,6 +393,7 @@ class MainActivity : ComponentActivity() {
                                 onSites = { currentTab = "activity" },
                                 onPlaylists = {
                                     listTab = DownloadsTab.PLAYLISTS
+                                    listFromMore = true
                                     listOpen = true
                                     currentTab = "downloads"
                                 },

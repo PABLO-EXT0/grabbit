@@ -6,7 +6,7 @@ import com.grabbit.android.ui.screens.countsLine
 import com.grabbit.android.ui.screens.estimateLine
 import com.grabbit.android.ui.screens.playlistSummary
 import com.grabbit.android.ui.screens.qualityChoices
-import com.grabbit.android.ui.widgets.toneIndex
+import com.grabbit.android.ui.stage.Leader
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -56,7 +56,7 @@ class BigScreenTextTest {
 
     @Test
     fun aSiteKeepsItsTones() {
-        assertEquals(toneIndex("example.com"), toneIndex("example.com"))
-        assertEquals(toneIndex("direct"), toneIndex(""))
+        assertEquals(Leader.tone("example.com"), Leader.tone("example.com"))
+        assertEquals(Leader.tone("direct"), Leader.tone(""))
     }
 }
