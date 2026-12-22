@@ -10,10 +10,12 @@ import contextlib
 import json
 import logging
 import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from .categories import EXTENSIONS, category
 from .osutil import find_tool, low_priority, lower_priority, quiet
 
 log = logging.getLogger(__name__)
@@ -23,7 +25,23 @@ CRF = {"light": 24, "balanced": 28, "small": 32}
 CRF_X264 = {"light": 23, "balanced": 26, "small": 29}
 AUDIO_ONLY = {".mp3", ".m4a", ".aac", ".flac", ".wav", ".ogg", ".opus", ".wma", ".mka"}
 _TEXT_SUBS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
+# Besides the Video folder's own. A file without a suffix is judged by what is in it.
+VIDEO_SUFFIXES = {f".{e}" for e in EXTENSIONS["Video"].split()} | {
+    "", ".asf", ".divx", ".f4v", ".m2ts", ".mts", ".rmvb", ".vob",
+}  # fmt: skip
 TMP_SUFFIX = ".compress.tmp"
+BACKUP_SUFFIX = ".compress.bak"  # the original, while the compressed file takes its place
+DURATION_SLACK = 1.0  # seconds a faithful copy may differ from its source
+# What ffmpeg says (at -v error) when it could not read everything; it still exits with 0.
+_DAMAGE = re.compile(
+    rb"error while decoding|invalid data found|invalid nal unit|corrupt|concealing|partial file"
+    rb"|ended prematurely|error (?:submitting|processing) packet|decode_slice_header"
+    rb"|missing picture"
+    rb"|non-existing [sp]ps|no frame!|header missing|is not allocated|error decoding",
+    re.I,
+)
+_HIGH_DEPTH = re.compile(r"1[0246](le|be)$|^p0?[0-9]1[0246]|^x2(rgb|bgr)10")
+_HDR = {"smpte2084", "arib-std-b67"}
 _encoders: dict[str, bool] = {}
 
 
@@ -69,15 +87,18 @@ def thread_count() -> int:
 async def _run_ffmpeg(
     command: list[str], on_progress: Callable[[float], None] | None, total: float
 ):
-    """Run ffmpeg at low priority, reporting out_time / total through `on_progress`."""
+    """Run ffmpeg at low priority, reporting out_time / total through `on_progress`.
+
+    Returns (exit code, whether it complained that some of the input could not be read)."""
     process = await asyncio.create_subprocess_exec(
         *command,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
         **(quiet() | low_priority()),
     )
     lower_priority(process.pid)
+    errors = asyncio.create_task(_damaged(process.stderr))  # drained, so the pipe never fills
     try:
         assert process.stdout is not None
         async for raw in process.stdout:
@@ -86,12 +107,22 @@ async def _run_ffmpeg(
                 with contextlib.suppress(ValueError):
                     on_progress(min(1.0, max(0.0, int(value) / 1e6 / total)))
         await process.wait()
+        damaged = await errors
     except BaseException:  # cancelled: don't leave ffmpeg running
+        errors.cancel()
         with contextlib.suppress(ProcessLookupError):
             process.kill()
         await process.wait()
         raise
-    return process.returncode
+    return process.returncode, damaged
+
+
+async def _damaged(stream: asyncio.StreamReader) -> bool:
+    found, rest = False, b""
+    while chunk := await stream.read(65536):
+        *lines, rest = (rest + chunk).split(b"\n")
+        found = found or any(map(_DAMAGE.search, lines))
+    return found or bool(_DAMAGE.search(rest))
 
 
 async def has_x265(ffmpeg: str) -> bool:
@@ -108,7 +139,8 @@ async def _probe(ffprobe: str, src: Path) -> tuple[list[dict], float]:
     code, out = await _run(
         ffprobe, "-v", "error", "-of", "json", str(src),
         "-show_entries",
-        "stream=index,codec_type,codec_name:stream_disposition=attached_pic:format=duration",
+        "stream=index,codec_type,codec_name,pix_fmt,color_transfer"
+        ":stream_disposition=attached_pic:format=duration,format_name",
     )  # fmt: skip
     if code != 0:
         raise ValueError("unreadable")
@@ -117,7 +149,46 @@ async def _probe(ffprobe: str, src: Path) -> tuple[list[dict], float]:
         duration = float(data.get("format", {}).get("duration") or 0)
     except ValueError:
         duration = 0.0
-    return data.get("streams", []), duration
+    container = data.get("format", {}).get("format_name", "")
+    return data.get("streams", []), duration, container
+
+
+def _videos(streams: list[dict]) -> list[dict]:
+    """The video streams, without cover art."""
+    return [
+        s
+        for s in streams
+        if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")
+    ]
+
+
+def _kinds(streams: list[dict]) -> tuple[int, int, int]:
+    """How many video, audio and subtitle streams: what a compressed copy must keep."""
+    kinds = [s.get("codec_type") for s in streams]
+    return len(_videos(streams)), kinds.count("audio"), kinds.count("subtitle")
+
+
+def _is_picture(container: str) -> bool:
+    return "image2" in container or "_pipe" in container or container in ("gif", "apng")
+
+
+def _deep_or_hdr(stream: dict) -> bool:
+    """10 bits or more, or an HDR transfer curve: 8-bit 4:2:0 output would lose it."""
+    return bool(_HIGH_DEPTH.search(stream.get("pix_fmt", ""))) or (
+        stream.get("color_transfer") in _HDR
+    )
+
+
+async def _unfaithful(ffprobe: str, tmp: Path, streams: list[dict], duration: float) -> str:
+    """Why `tmp` must not replace its source; "" if it holds all of it."""
+    if duration <= 0:
+        return "the length of the original is unknown, so the copy can't be checked"
+    copied, length, _ = await _probe(ffprobe, tmp)
+    if _kinds(copied) != _kinds(streams):
+        return "streams are missing from the copy"
+    if abs(length - duration) > DURATION_SLACK:
+        return f"the copy is {length:.0f} s long, the original {duration:.0f} s"
+    return ""
 
 
 def _size(path: Path) -> int:
@@ -161,6 +232,9 @@ async def compress_video(
         return Result("skipped", "audio file")
     if suffix == ".webm":
         return Result("skipped", "webm cannot hold H.265")
+    # documents, archives and pictures; an unknown "name.v2" is left alone as well
+    if category(f"x{suffix}") != "Video" and suffix not in VIDEO_SUFFIXES:
+        return Result("skipped", "not a video")
     tmp = src.with_name(src.name + TMP_SUFFIX)
     keep = False
     remove_stale_tmp(src)
@@ -169,16 +243,21 @@ async def compress_video(
         ffprobe = ffprobe or find_tool("ffprobe")
         if not ffprobe:
             return Result("failed", "ffprobe is not installed", before)
-        streams, duration = await _probe(ffprobe, src)
-        videos = [
-            s
-            for s in streams
-            if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")
-        ]
+        try:
+            streams, duration, container = await _probe(ffprobe, src)
+        except ValueError:
+            if suffix:
+                raise
+            return Result("skipped", "not a video", before)
+        if _is_picture(container):
+            return Result("skipped", "not a video", before)
+        videos = _videos(streams)
         if not videos:
             return Result("skipped", "no video", before)
         if videos[0].get("codec_name") in ("hevc", "av1"):
             return Result("skipped", "already efficient", before)
+        if any(map(_deep_or_hdr, videos)):
+            return Result("skipped", "10-bit or HDR video, kept as it is", before)
         audios = [s for s in streams if s.get("codec_type") == "audio"]
         subs = [s for s in streams if s.get("codec_type") == "subtitle"]
         mkv = suffix == ".mkv"
@@ -203,12 +282,16 @@ async def compress_video(
         if not mkv:
             command += ["-movflags", "+faststart"]
         command += ["-f", "matroska" if mkv else "mp4", str(tmp)]
-        code = await _run_ffmpeg(command, on_progress, duration)
+        code, damaged = await _run_ffmpeg(command, on_progress, duration)
         after = await asyncio.to_thread(_size, tmp)
         if code != 0 or after == 0:
             return Result("failed", f"ffmpeg exited {code}", before)
+        if damaged:
+            return Result("failed", "the video is damaged: ffmpeg could not read all of it", before)
         if after >= before:
             return Result("skipped", "no smaller", before, after)
+        if reason := await _unfaithful(ffprobe, tmp, streams, duration):
+            return Result("failed", reason, before, after)
         keep = True
         return Result("compressed", "", before, after, tmp)
     except (OSError, ValueError) as error:
