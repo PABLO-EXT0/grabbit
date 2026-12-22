@@ -59,11 +59,10 @@ object SegmentedDownloader {
             fresh?.let { Pacing.shared.reply(Pacing.hostFor(job.pageUrl) ?: "", System.currentTimeMillis() - began, Pacing.PAGE_GAP_MS) }
             fresh ?: job
         } else job
-        val finished = withFreshLink(
-            start,
-            resolve = { old -> freshLink(old, httpClient) },
-            discard = { dao.deleteSegments(job.id); workDir.deleteRecursively() }
-        ) { current -> fetch(httpClient, dao, current, workDir, onProgress = onProgress) }
+        // The saved bytes are kept across a new link: [fetch] throws them away only if the new one serves another file.
+        val finished = withFreshLink(start, resolve = { old -> freshLink(old, httpClient) }) { current ->
+            fetch(httpClient, dao, current, workDir, onProgress = onProgress)
+        }
         val subFolder = job.destDir.takeIf { it.isNotBlank() && it != "Downloads/Grabbit" }
         val exported = StorageHelper.exportToDownloads(
             context = context,
@@ -103,7 +102,6 @@ object SegmentedDownloader {
     internal suspend fun <T> withFreshLink(
         job: DownloadJob,
         resolve: suspend (DownloadJob) -> DownloadJob?,
-        discard: suspend () -> Unit = {},
         run: suspend (DownloadJob) -> T
     ): T {
         var current = job
@@ -116,7 +114,6 @@ object SegmentedDownloader {
                 if (relinks >= RELINK_TRIES || job.pageUrl.isNullOrBlank() || e.message != KvsResolver.LINK_EXPIRED) throw e
                 relinks++
                 current = resolve(current) ?: throw e
-                discard()  // the partial file belongs to the old link
             }
         }
     }
@@ -134,7 +131,10 @@ object SegmentedDownloader {
         KvsResolver.pick(resolved.variants, job.maxHeight)?.let { job.copy(url = it.url) }
     }
 
-    /** Downloads job.url into workDir and returns the file only if every byte arrived. */
+    /**
+     * Downloads job.url into workDir and returns the file only if every byte arrived. Saved bytes are dropped only
+     * when a successful answer shows that they no longer fit (another size or version, or no byte ranges).
+     */
     internal suspend fun fetch(
         httpClient: OkHttpClient,
         dao: JobDao,
@@ -144,58 +144,122 @@ object SegmentedDownloader {
         forceSingle: Boolean = false,
         onProgress: suspend (downloaded: Long, total: Long, percent: Float, speedBps: Long) -> Unit
     ): File {
+        // Finished earlier but not saved to Downloads: only the saving is left.
+        finishedFile(workDir)?.let { return it }
         val net = Net(httpClient, job.url, cookieFor)
         // identity: transparent gzip would make Content-Length and byte offsets meaningless.
         val headers = parseHeaders(job.headersJson)
-            .filterKeys { !it.equals("Range", true) && it != BrowserSession.HEADER } +
+            .filterKeys { !it.equals("Range", true) && !it.equals("If-Range", true) && it != BrowserSession.HEADER } +
             ("Accept-Encoding" to "identity")
         val urlName = job.url.substringBefore('#').substringBefore('?').substringAfterLast('/')
         if (forceSingle || isPlayerSigned(job.url)) return fetchSingle(net, dao, job, headers, workDir, urlName, onProgress)
-        val probe = probeUrl(net, job.url, headers)
-        val expectsFile = urlName.substringAfterLast('.', "").lowercase() !in setOf("html", "htm", "php")
-        check(!(expectsFile && probe.contentType == "text/html" && probe.fileName == null)) {
-            Cookies.withSignInHint("The server sent a web page instead of the file (expired link, or the site needs a sign-in).", job.url)
-        }
-
-        workDir.mkdirs()
+        val urlExt = urlName.substringAfterLast('.', "").lowercase()
         // A fixed temp name, so a resume finds it even if the server names the file differently now.
-        val tempFile = File(workDir, "download.part")
-        var ranged = probe.supportsRanges && probe.totalBytes > 0
+        val tempFile = File(workDir, TEMP_NAME)
+        var changes = 0
 
-        var segments = dao.getSegments(job.id)
-        val usable = ranged && tempFile.length() == probe.totalBytes && coversFile(segments, probe.totalBytes)
-        if (!usable) {
-            dao.deleteSegments(job.id)
-            tempFile.delete()
-            val count = if (ranged && probe.totalBytes > 256 * 1024) job.segments.coerceIn(1, 16) else 1
-            segments = buildSegments(job.id, probe.totalBytes, count)
-            dao.insertSegments(segments)
-        }
+        while (true) {
+            var segments = dao.getSegments(job.id)
+            val hasData = tempFile.isFile && segments.any { it.doneBytes > 0 }
+            val probe = probeUrl(net, job, headers, keepData = hasData)
+            // With saved bytes, a web page is never taken for a new version of the file, whatever the address ends in.
+            val expectsFile = urlExt !in (if (hasData) setOf("html", "htm") else setOf("html", "htm", "php"))
+            check(!(expectsFile && probe.contentType == "text/html" && probe.fileName == null)) {
+                webPageError(job.url)
+            }
+            check(!(hasData && probe.supportsRanges && probe.totalBytes <= 0)) {
+                "The server did not say how big the file is, so the saved part was kept."
+            }
 
-        try {
-            transfer(net, dao, job, headers, tempFile, segments, probe.totalBytes, ranged, onProgress)
-        } catch (_: ConnectionRefused) {
-            // Some signed links allow one connection only: redo it on a single ranged connection.
-            dao.deleteSegments(job.id)
-            tempFile.delete()
-            segments = buildSegments(job.id, probe.totalBytes, 1)
-            dao.insertSegments(segments)
-            transfer(net, dao, job, headers, tempFile, segments, probe.totalBytes, ranged, onProgress)
-        } catch (_: RangeIgnored) {
-            // The server advertised ranges but answered with the whole file: start over on one connection.
-            ranged = false
-            dao.deleteSegments(job.id)
-            tempFile.delete()
-            segments = buildSegments(job.id, probe.totalBytes, 1)
-            dao.insertSegments(segments)
-            transfer(net, dao, job, headers, tempFile, segments, probe.totalBytes, ranged, onProgress)
+            workDir.mkdirs()
+            var ranged = probe.supportsRanges && probe.totalBytes > 0
+            val link = linkKey(job.url)
+            val usable = ranged && tempFile.length() == probe.totalBytes && coversFile(segments, probe.totalBytes) &&
+                !changedSince(dao.getResumeTag(job.id), link, probe)
+
+            suspend fun restart(count: Int) {
+                dao.deleteSegments(job.id)
+                tempFile.delete()
+                dao.insertSegments(buildSegments(job.id, probe.totalBytes, count))
+            }
+            if (!usable) {
+                restart(if (ranged && probe.totalBytes > 256 * 1024) job.segments.coerceIn(1, 16) else 1)
+                segments = dao.getSegments(job.id)
+            }
+            dao.setResumeTag(job.id, probe.validator?.let { "$it\n$link" })
+
+            suspend fun fetchRanges(rows: List<SegmentEntity>, workers: Int) =
+                transfer(net, dao, job, headers, tempFile, rows, probe, ranged, workers, onProgress)
+
+            // The whole file on one connection: what is left when ranges cannot be trusted.
+            suspend fun whole() {
+                ranged = false
+                restart(1)
+                fetchRanges(dao.getSegments(job.id), 1)
+            }
+
+            try {
+                try {
+                    fetchRanges(segments, if (ranged) job.segments.coerceIn(1, 16).coerceAtMost(segments.size) else 1)
+                } catch (_: ConnectionRefused) {
+                    // Some signed links allow one connection only. With nothing saved yet, ask for the file in one range.
+                    if (dao.getSegments(job.id).all { it.doneBytes == 0L }) restart(1)
+                    fetchRanges(dao.getSegments(job.id), 1)
+                }
+            } catch (_: RangeIgnored) {
+                // The server advertised ranges but answered with the whole file.
+                whole()
+            } catch (_: FileChanged) {
+                // Replaced on the server while it was being fetched: start over, once with ranges.
+                dao.deleteSegments(job.id)
+                tempFile.delete()
+                if (++changes < 2) continue
+                whole()
+            }
+            return finish(job, workDir, tempFile, probe, urlName)
         }
+    }
+
+    private const val TEMP_NAME = "download.part"
+
+    /** A completely downloaded file still waiting in [workDir]: only [finish] gives a file any other name. */
+    internal fun finishedFile(workDir: File): File? =
+        workDir.listFiles()?.firstOrNull { it.isFile && it.name != TEMP_NAME && it.length() > 0 }
+
+    private fun finish(job: DownloadJob, workDir: File, tempFile: File, probe: ProbeResult, urlName: String): File {
         check(tempFile.length() > 0) { "The server sent an empty file." }
-
-        val finalFile = File(workDir, fileName(job, probe, urlName))
+        val name = fileName(job, probe, urlName)
+        val finalFile = File(workDir, if (name == TEMP_NAME) "download" else name)
         finalFile.delete()
         check(tempFile.renameTo(finalFile)) { "Could not rename the downloaded file." }
         return finalFile
+    }
+
+    /** The address without its query: signed links to one file differ only there. */
+    private fun linkKey(url: String): String = url.substringBefore('#').substringBefore('?')
+
+    /**
+     * True when the server's version of the file is not the one [tag] ("validator\nlink") was saved from. Another
+     * link's validators say nothing (a fresh link may come from another server), so there only the size counts.
+     */
+    private fun changedSince(tag: String?, link: String, probe: ProbeResult): Boolean {
+        val saved = tag?.substringBefore('\n') ?: return false
+        if (tag.substringAfter('\n') != link) return false
+        val now = if (saved.startsWith("\"")) probe.etag else probe.lastModified
+        return now != null && now != saved
+    }
+
+    private fun webPageError(url: String): String =
+        Cookies.withSignInHint("The server sent a web page instead of the file (expired link, or the site needs a sign-in).", url)
+
+    /** 403 from a link that came off a video page means the signed link is spent: the page is read again. */
+    private fun refused(code: Int, job: DownloadJob): String =
+        if (code == 403 && !job.pageUrl.isNullOrBlank() && KvsResolver.isVideoUrl(job.pageUrl)) KvsResolver.LINK_EXPIRED
+        else refusal(code)
+
+    private fun overloaded(url: String, response: Response): IOException {
+        reportPushback(url, response.code, response.header("Retry-After"))
+        return IOException("HTTP ${response.code} ${response.message}${InBrowser.retryAfterSuffix(response.header("Retry-After"))}".trim())
     }
 
     private fun fileName(job: DownloadJob, probe: ProbeResult, urlName: String): String {
@@ -229,10 +293,12 @@ object SegmentedDownloader {
         headers: Map<String, String>,
         tempFile: File,
         segments: List<SegmentEntity>,
-        totalBytes: Long,
+        probe: ProbeResult,
         ranged: Boolean,
+        workers: Int,
         onProgress: suspend (downloaded: Long, total: Long, percent: Float, speedBps: Long) -> Unit
     ) {
+        val totalBytes = probe.totalBytes
         if (totalBytes > 0) RandomAccessFile(tempFile, "rw").use { it.setLength(totalBytes) }
         val totalDone = AtomicLong(segments.sumOf { it.doneBytes })
         val startTimeMs = System.currentTimeMillis()
@@ -240,17 +306,24 @@ object SegmentedDownloader {
         // Guards the range list, every range's stop, and every file write, so a takeover never overlaps a write.
         val lock = Mutex()
         val live = segments.mapTo(mutableListOf()) { LiveSegment(it.idx, it.startByte, it.stopByte, it.doneBytes) }
+        // A saved download can hold far more ranges than connections: [workers] of them take turns.
+        val waiting = ArrayDeque(live.filterNot { it.complete() })
 
         coroutineScope {
-            live.toList().map { first ->
+            List(workers) {
                 async(Dispatchers.IO) {
-                    var seg: LiveSegment? = first
+                    // A finished connection takes over part of the slowest remaining range, if there is one.
+                    suspend fun next(): LiveSegment? =
+                        lock.withLock { waiting.removeFirstOrNull() }
+                            ?: if (ranged) steal(lock, live, job.id, dao) else null
+
+                    var seg = next()
                     while (seg != null) {
                         val current: LiveSegment = seg
                         var attempt = 0
                         while (!current.complete()) {
                             try {
-                                downloadSegment(net, job.url, headers, tempFile, current, lock, ranged, segments.size) { delta, segDone ->
+                                downloadSegment(net, job, headers, tempFile, current, lock, probe, ranged, workers) { delta, segDone ->
                                     val nowDone = totalDone.addAndGet(delta)
                                     dao.updateSegmentDone(job.id, current.idx, segDone)
                                     val elapsedSec = ((System.currentTimeMillis() - startTimeMs) / 1000.0).coerceAtLeast(0.25)
@@ -267,8 +340,7 @@ object SegmentedDownloader {
                                 delay(500L * attempt)
                             }
                         }
-                        // A finished connection takes over part of the slowest remaining range, if there is one.
-                        seg = if (ranged) steal(lock, live, job.id, dao) else null
+                        seg = next()
                     }
                 }
             }.awaitAll()
@@ -293,36 +365,53 @@ object SegmentedDownloader {
 
     private suspend fun downloadSegment(
         net: Net,
-        url: String,
+        job: DownloadJob,
         headers: Map<String, String>,
         tempFile: File,
         segment: LiveSegment,
         lock: Mutex,
+        probe: ProbeResult,
         ranged: Boolean,
-        segmentCount: Int,
+        workers: Int,
         onBytes: suspend (delta: Long, segTotalDone: Long) -> Unit
     ) {
         val offset = if (ranged) segment.start + segment.done else 0L
         val stopAtOpen = segment.stop
         val range = if (ranged) "bytes=$offset-${stopAtOpen!! - 1}" else null
+        val url = job.url
+        // If-Range: a file replaced on the server comes back whole (200) instead of as a part of the new one.
+        val ifRange = probe.validator.takeIf { ranged }
+        val sent = if (ifRange != null) headers + ("If-Range" to ifRange) else headers
 
-        net.open("GET", url, headers, range).use { opened ->
+        net.open("GET", url, sent, range).use { opened ->
             val response = opened.response
             if (!response.isSuccessful) {
                 // Overload answers are worth another try.
+                if (response.code == 429 || response.code >= 500) throw overloaded(url, response)
                 reportPushback(url, response.code, response.header("Retry-After"))
-                if (response.code == 429 || response.code >= 500) throw IOException("HTTP ${response.code} ${response.message}${InBrowser.retryAfterSuffix(response.header("Retry-After"))}".trim())
                 opened.recordFailure()
                 // Several connections at once can be what the server refuses; one connection is tried next.
-                if (response.code == 403 && segmentCount > 1) throw ConnectionRefused()
-                error(refusal(response.code))
+                if (response.code == 403 && workers > 1) throw ConnectionRefused()
+                error(refused(response.code, job))
+            }
+            if (response.code != 206 && mediaType(response) == "text/html" && probe.contentType != "text/html" &&
+                response.header("Content-Disposition") == null
+            ) {
+                opened.recordFailure()
+                error(webPageError(url))
             }
             if (ranged) {
                 val wholeFile = segment.start == 0L && offset == 0L &&
                     response.body?.contentLength() == stopAtOpen
-                if (response.code != 206 && !wholeFile) throw RangeIgnored()
-                if (response.code == 206 && response.header("Content-Range")?.startsWith("bytes $offset-") != true) {
+                if (response.code != 206 && !wholeFile) {
+                    if (ifRange != null) throw FileChanged()
                     throw RangeIgnored()
+                }
+                if (response.code == 206) {
+                    val contentRange = response.header("Content-Range")
+                    if (contentRange?.startsWith("bytes $offset-") != true) throw RangeIgnored()
+                    val size = contentRange.substringAfterLast('/').toLongOrNull()
+                    if (size != null && size != probe.totalBytes) throw FileChanged()
                 }
             }
             val stream = (response.body ?: throw IOException("Empty HTTP response body")).byteStream()
@@ -350,6 +439,7 @@ object SegmentedDownloader {
                             fit
                         }
                         pendingDelta += wrote
+                        SpeedLimit.shared.acquire(wrote.toLong())
 
                         val now = System.currentTimeMillis()
                         if (now - lastReportMs >= 250L) {
@@ -453,23 +543,55 @@ object SegmentedDownloader {
         onProgress: suspend (downloaded: Long, total: Long, percent: Float, speedBps: Long) -> Unit
     ): File {
         workDir.mkdirs()
-        val tempFile = File(workDir, "download.part")
+        val tempFile = File(workDir, TEMP_NAME)
         val saved = dao.getSegments(job.id).singleOrNull()
         var offset = if (saved != null && saved.doneBytes > 0 && tempFile.length() >= saved.doneBytes) saved.doneBytes else 0L
-        if (offset == 0L) tempFile.delete()
+        var expected = saved?.stopByte?.takeIf { offset > 0 }
+        val link = linkKey(job.url)
+        val tag = dao.getResumeTag(job.id)
+        var validator = tag?.takeIf { it.substringAfter('\n') == link }?.substringBefore('\n')
+        // Size unknown and another link: nothing shows the saved bytes belong to what it serves.
+        if (expected == null && tag != null && validator == null) offset = 0L
+        // Every byte had arrived and only the rename was left: asking for more would get "416".
+        if (offset > 0 && offset == expected) {
+            RandomAccessFile(tempFile, "rw").use { it.setLength(offset) }
+            // Player links end in a slash, so the extension is before it.
+            val name = job.url.substringBefore('?').trimEnd('/').substringAfterLast('/')
+            return finish(job, workDir, tempFile, ProbeResult(offset, true, null), name)
+        }
         var probe = ProbeResult(-1L, false, null)
         var attempt = 0
         val startMs = System.currentTimeMillis()
-        val initial = offset
+        var initial = offset
         var total = -1L
+
+        /** The saved bytes belong to another version of the file: the next try starts from the top. */
+        suspend fun startOver(): Nothing {
+            offset = 0L
+            initial = 0L
+            expected = null
+            validator = null
+            dao.deleteSegments(job.id)
+            throw IOException("The file changed on the server")
+        }
+
         while (true) {
             currentCoroutineContext().ensureActive()
             try {
-                net.open("GET", job.url, headers, "bytes=$offset-").use { opened ->
+                val ifRange = validator.takeIf { offset > 0 }
+                val sent = if (ifRange != null) headers + ("If-Range" to ifRange) else headers
+                net.open("GET", job.url, sent, "bytes=$offset-").use { opened ->
                     val resp = opened.response
+                    val contentRange = resp.header("Content-Range").orEmpty()
+                    if (resp.code == 416 && offset > 0) {
+                        // Nothing past what we have: done if that is the size, otherwise the file is another one.
+                        if (contentRange.substringAfterLast('/').toLongOrNull() != offset) startOver()
+                        total = offset
+                        return@use
+                    }
                     if (!resp.isSuccessful) {
+                        if (resp.code == 429 || resp.code >= 500) throw overloaded(job.url, resp)
                         reportPushback(job.url, resp.code, resp.header("Retry-After"))
-                        if (resp.code == 429 || resp.code >= 500) throw IOException("HTTP ${resp.code}${InBrowser.retryAfterSuffix(resp.header("Retry-After"))}")
                         opened.recordFailure()
                         // 403 after a ranged GET with Referer, cookies and user agent: the signed link is spent.
                         error(if (resp.code == 403) KvsResolver.LINK_EXPIRED else refusal(resp.code))
@@ -477,25 +599,35 @@ object SegmentedDownloader {
                     val type = mediaType(resp)
                     if (type == "text/html") {
                         opened.recordFailure()
-                        error(Cookies.withSignInHint("The server sent a web page instead of the file (expired link, or the site needs a sign-in).", job.url))
+                        error(webPageError(job.url))
                     }
+                    val found = versionOf(resp)
                     if (resp.code == 206) {
-                        val cr = resp.header("Content-Range").orEmpty()
-                        if (!cr.startsWith("bytes $offset-")) throw IOException("Unexpected byte range from the server")
-                        total = cr.substringAfterLast('/').toLongOrNull() ?: -1L
+                        if (!contentRange.startsWith("bytes $offset-")) throw IOException("Unexpected byte range from the server")
+                        total = contentRange.substringAfterLast('/').toLongOrNull() ?: -1L
+                        if (offset > 0) {
+                            val other = expected != null && total > 0 && total != expected
+                            val stale = ifRange != null &&
+                                (if (ifRange.startsWith("\"")) found.etag else found.lastModified)?.let { it != ifRange } == true
+                            if (other || stale) startOver()
+                        }
                     } else {
                         // The whole file came back: start from the top.
                         offset = 0L
+                        initial = 0L
                         total = resp.body?.contentLength()?.takeIf { it > 0 } ?: -1L
                     }
+                    expected = total.takeIf { it > 0 }
                     probe = ProbeResult(total, true, parseContentDisposition(resp.header("Content-Disposition")), type)
-                    dao.deleteSegments(job.id)
-                    dao.insertSegments(listOf(SegmentEntity(jobId = job.id, idx = 0, startByte = 0L, stopByte = total.takeIf { it > 0 }, doneBytes = offset)))
+                    validator = found.validator
                     val stream = (resp.body ?: throw IOException("Empty HTTP response body")).byteStream()
                     val buffer = ByteArray(128 * 1024)
                     var lastMs = 0L
                     RandomAccessFile(tempFile, "rw").use { raf ->
-                        if (offset == 0L) raf.setLength(0)
+                        raf.setLength(offset)
+                        dao.deleteSegments(job.id)
+                        dao.insertSegments(listOf(SegmentEntity(jobId = job.id, idx = 0, startByte = 0L, stopByte = expected, doneBytes = offset)))
+                        dao.setResumeTag(job.id, validator?.let { "$it\n$link" })
                         raf.seek(offset)
                         try {
                             while (true) {
@@ -504,6 +636,7 @@ object SegmentedDownloader {
                                 if (read == -1) break
                                 raf.write(buffer, 0, read)
                                 offset += read
+                                SpeedLimit.shared.acquire(read.toLong())
                                 val now = System.currentTimeMillis()
                                 if (now - lastMs >= 250L) {
                                     lastMs = now
@@ -525,16 +658,14 @@ object SegmentedDownloader {
                 delay(500L * attempt)
             }
         }
-        check(tempFile.length() > 0) { "The server sent an empty file." }
-        val finalFile = File(workDir, fileName(job, probe, urlName))
-        finalFile.delete()
-        check(tempFile.renameTo(finalFile)) { "Could not rename the downloaded file." }
-        return finalFile
+        return finish(job, workDir, tempFile, probe, urlName)
     }
 
     private class ConnectionRefused : Exception("The server refused parallel connections.")
 
     private class RangeIgnored : Exception("The server ignored the byte range request.")
+
+    private class FileChanged : Exception("The file changed on the server.")
 
     private const val MAX_ATTEMPTS = 4
     private const val MAX_HOPS = 8
@@ -594,14 +725,37 @@ object SegmentedDownloader {
         val totalBytes: Long,
         val supportsRanges: Boolean,
         val fileName: String?,
-        val contentType: String? = null
+        val contentType: String? = null,
+        val etag: String? = null,
+        val lastModified: String? = null
+    ) {
+        /** What If-Range may carry: a strong ETag, else the date. */
+        val validator: String? get() = etag ?: lastModified
+    }
+
+    private fun versionOf(resp: Response) = ProbeResult(
+        -1L, false, null,
+        etag = resp.header("ETag")?.takeUnless { it.startsWith("W/") },
+        lastModified = resp.header("Last-Modified")
     )
 
+    /**
+     * Size and range support of the file. With [keepData] (bytes are saved) only a successful answer is an
+     * answer: anything else throws, so a server that cannot be reached never costs the download.
+     */
     private fun probeUrl(
         net: Net,
-        url: String,
-        headers: Map<String, String>
+        job: DownloadJob,
+        headers: Map<String, String>,
+        keepData: Boolean
     ): ProbeResult {
+        val url = job.url
+        fun result(resp: Response, total: Long, ranges: Boolean) = versionOf(resp).copy(
+            totalBytes = total,
+            supportsRanges = ranges,
+            fileName = parseContentDisposition(resp.header("Content-Disposition")),
+            contentType = mediaType(resp)
+        )
         // A refused or failed HEAD is never fatal: the ranged GET below decides.
         runCatching {
             net.open("HEAD", url, headers, null).use { opened ->
@@ -609,31 +763,34 @@ object SegmentedDownloader {
                 if (resp.isSuccessful) {
                     val len = resp.header("Content-Length")?.toLongOrNull() ?: -1L
                     val ranges = resp.header("Accept-Ranges")?.equals("bytes", true) == true
-                    val dispName = parseContentDisposition(resp.header("Content-Disposition"))
-                    if (len > 0 && ranges) {
-                        return ProbeResult(len, true, dispName, mediaType(resp))
-                    }
+                    if (len > 0 && ranges) return result(resp, len, true)
                 }
             }
         }
 
         // Fallback: some CDNs block HEAD or omit Accept-Ranges; probe with a 1-byte Range GET
-        runCatching {
+        try {
             net.open("GET", url, headers, "bytes=0-0").use { opened ->
                 val resp = opened.response
-                val dispName = parseContentDisposition(resp.header("Content-Disposition"))
                 if (resp.code == 206) {
-                    val contentRange = resp.header("Content-Range")
-                    val total = contentRange?.substringAfterLast('/')?.toLongOrNull() ?: -1L
-                    return ProbeResult(total, true, dispName, mediaType(resp))
+                    val total = resp.header("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: -1L
+                    return result(resp, total, true)
                 }
                 if (resp.isSuccessful) {
-                    val len = resp.header("Content-Length")?.toLongOrNull() ?: -1L
-                    return ProbeResult(len, false, dispName, mediaType(resp))
+                    return result(resp, resp.header("Content-Length")?.toLongOrNull() ?: -1L, false)
+                }
+                if (keepData) {
+                    if (resp.code == 429 || resp.code >= 500) throw overloaded(url, resp)
+                    reportPushback(url, resp.code, resp.header("Retry-After"))
+                    opened.recordFailure()
+                    error(refused(resp.code, job))
                 }
             }
+        } catch (e: IOException) {
+            if (keepData) throw e
         }
 
+        // Nothing saved to lose: the download itself will say what is wrong.
         return ProbeResult(-1L, false, null)
     }
 

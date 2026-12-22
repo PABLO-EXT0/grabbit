@@ -25,6 +25,7 @@ import com.grabbit.android.data.prefs.SettingsRepository
 import com.grabbit.android.engine.VideoCompressor
 import com.grabbit.android.engine.InBrowserDownloader
 import com.grabbit.android.engine.SegmentedDownloader
+import com.grabbit.android.engine.SpeedLimit
 import com.grabbit.android.engine.YtDlpEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -72,6 +73,13 @@ class DownloadManager(
     private var defaultSiteConcurrent: Int = 0
     @Volatile
     private var siteConcurrencySet: Boolean = false
+
+    init {
+        // Running downloads follow a change of the Speed Limit at once (yt-dlp ones from their next start).
+        scope.launch {
+            settingsRepository.settings.collect { SpeedLimit.shared.setRate(SpeedLimit.rateFor(it.speedPreset)) }
+        }
+    }
 
     fun setSiteOrder(order: List<String>) {
         siteOrder = order
