@@ -199,3 +199,15 @@ def test_signing_with_a_java_keystore(monkeypatch, tmp_path, trusted):
         with pytest.raises(SystemExit, match="not the one the app trusts"):
             sign_sums.main([str(sums)])
         assert not (tmp_path / "SHA256SUMS.sig").exists()
+
+
+def test_every_build_carries_the_app_s_pictures_and_fonts():
+    """The app runs without them, only looking wrong, so nothing else notices one left out."""
+    files = {p.relative_to(ROOT / "grabbit" / "app") for p in (ROOT / "grabbit/app").rglob("*.*")}
+    data = {p.parts[0] for p in files if p.suffix in (".png", ".ttf")}
+    assert data == {"icon.png", "icons", "fonts"}
+    linux = (ROOT / "scripts" / "package.sh").read_text()
+    windows = (ROOT / "packaging" / "windows.spec").read_text()
+    for name in data:
+        assert f"grabbit/app/{name}:" in linux, name
+        assert f'"app" / "{name}"' in windows, name
