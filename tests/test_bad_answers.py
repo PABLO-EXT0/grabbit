@@ -91,13 +91,15 @@ async def test_a_web_page_can_still_be_downloaded(manager, server, out):
 
 @pytest.mark.parametrize("answer", ["page", "page without ranges", "no ranges"])
 async def test_a_bad_answer_on_resume_keeps_the_partial_file(manager, server, out, answer):
-    data = os.urandom(1 << 20)
+    # Big enough that the pause lands long before the end, even on a slow runner.
+    data = os.urandom(8 << 20)
     server.files["v.mp4"] = data
     server.delay = 0.1
     job_id = manager.add(server.url("v.mp4"), {}, out)
     await until(lambda: manager.get(job_id).path and manager._db.segments(job_id))
     await until(lambda: sum(s.done for s in manager._db.segments(job_id)) > 100_000)
     await manager.pause(job_id)
+    assert manager.get(job_id).status == "paused"  # the case needs a partial file
     part = manager.get(job_id).path.with_name("v.mp4.part")
     kept = part.read_bytes()
     done = sum(s.done for s in manager._db.segments(job_id))
