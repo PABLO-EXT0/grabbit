@@ -302,6 +302,8 @@ def menu_of(window, where):
     menu = window.findChildren(QMenu, options=Qt.FindChildOption.FindDirectChildrenOnly)[-1]
     texts = [a.text() for a in menu.actions()]
     menu.close()
+    # Delete it now: left pending, it outlives its window and a later event loop segfaults.
+    QApplication.sendPostedEvents(menu, QEvent.Type.DeferredDelete)
     return texts
 
 
