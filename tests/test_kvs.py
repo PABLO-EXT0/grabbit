@@ -222,6 +222,24 @@ async def test_a_page_needing_the_referer_downloads_through_the_manager(site, tm
     assert site.log[0][1]["cookie"] == "a=1"
 
 
+async def test_a_media_hosts_cookie_is_not_sent_to_the_page(site, tmp_path):
+    """After "try with yt-dlp" the job's address and cookie are the media server's."""
+    page = video_page(site, 8).replace("127.0.0.1", "localhost")
+    site.mp4s = {p: urlsplit(v).path for p, v in site.mp4s.items()}
+    async with Manager(tmp_path / "jobs.db", backoff=0.01, interval=0.05) as manager:
+        manager.add(
+            site.base + "/stream.m3u8",
+            {"Cookie": "cdn=secret", "Authorization": "Bearer secret"},
+            str(tmp_path / "out") + "/",
+            kind="ytdlp",
+            page_url=page,
+        )
+        await drain(manager, 30)
+    asked = [h for _, h in site.log if h["host"].startswith("localhost")]
+    assert asked
+    assert not any("cookie" in h or "authorization" in h for h in asked)
+
+
 async def test_a_direct_link_without_the_referer_is_refused(site):
     url = video_page(site, 6)
     path = next(iter(site.mp4s))
@@ -557,3 +575,20 @@ def test_profile_pagers_go_to_page_page_param_and_path_pages():
     )
     assert kvs.next_pages(plain, PROFILE, PROFILE) == [PROFILE + "page/2/", PROFILE + "page/3/"]
     assert kvs.next_pages(plain, PROFILE, PROFILE + "page/2/") == [PROFILE + "page/3/"]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        '<link rel="next" href="http://s.test/tags/a/?from=2">',
+        '<div class="pagination"><a href="http://s.test/tags/a/?from=2">2</a></div>',
+        '<a href="http://s.test/tags/a/2/" aria-label="Go to page 2">2</a>',
+    ],
+)
+def test_an_https_list_never_pages_over_plain_http(extra):
+    base = "https://s.test/tags/a/"
+    assert kvs.next_pages(listing([1], extra), base, base) == []
+    safe = kvs.next_pages(listing([1], extra.replace("http://", "https://")), base, base)
+    assert safe and all(address.startswith("https://") for address in safe)
+    plain = base.replace("https", "http")
+    assert kvs.next_pages(listing([1], extra), plain, plain)

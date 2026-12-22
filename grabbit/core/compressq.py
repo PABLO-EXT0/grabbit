@@ -5,13 +5,20 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import sqlite3
 from collections import deque
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from .compress import compress_video, output_suffix, remove_stale_tmp
+from .compress import (
+    BACKUP_SUFFIX,
+    TMP_SUFFIX,
+    compress_video,
+    output_suffix,
+    remove_stale_tmp,
+)
 from .db import Database
 from .osutil import find_tool, replace
 from .segmenter import unique_path
@@ -39,6 +46,67 @@ class CompressQueue:
         self._pending: deque[int] = deque()
         self._worker: asyncio.Task | None = None
         self._current: int | None = None
+        self.sweep()
+
+    def sweep(self) -> None:
+        """Clean up after a compression that was killed: put a stranded original back and
+        delete half-written copies. Jobs another process is working on are left alone."""
+        listings: dict[Path, set[str]] = {}
+
+        def names(folder: Path) -> set[str]:
+            if folder not in listings:
+                try:
+                    listings[folder] = set(os.listdir(folder))
+                except OSError:  # gone, or a drive that is not there
+                    listings[folder] = set()
+            return listings[folder]
+
+        try:
+            jobs = self.db.list()
+        except sqlite3.Error as error:
+            log.warning("could not look for leftovers of compression: %r", error)
+            return
+        for job in jobs:
+            if not job.path:
+                continue
+            found = names(job.path.parent)
+            name = job.path.name
+            leftovers = {name + TMP_SUFFIX, name + ".part" + TMP_SUFFIX, name + BACKUP_SUFFIX}
+            # ".bak" alone is what older versions made; it is only used when the file is missing
+            stranded = job.status == "done" and name not in found and name + ".bak" in found
+            if not stranded and not leftovers & found:
+                continue
+            lock = self._lock(job.id)
+            if lock is None:
+                continue
+            try:
+                self._tidy(job.id)
+            except (OSError, KeyError, sqlite3.Error) as error:
+                log.warning("job %s: could not clean up after compression: %r", job.id, error)
+            finally:
+                lock.close()  # type: ignore[attr-defined]
+
+    def _tidy(self, job_id: int) -> None:
+        job = self.db.get(job_id)  # read again, now that no one else is changing it
+        path = job.path
+        if not path:
+            return
+        backup = path.with_name(path.name + BACKUP_SUFFIX)
+        old_backup = path.with_name(path.name + ".bak")
+        if job.status == "done" and not os.path.lexists(path):
+            for candidate in (backup, old_backup):
+                if candidate.is_file():
+                    replace(candidate, path)
+                    log.info("job %s: restored the original after an interrupted swap", job_id)
+                    break
+        elif job.status == "done" and backup.is_file():
+            # The new file stays only if the database already describes it.
+            if job.kind == "file" and job.compressed_from and job.size == path.stat().st_size:
+                backup.unlink()
+            else:
+                replace(backup, path)
+        for part in (path, path.with_name(path.name + ".part")):
+            remove_stale_tmp(part)
 
     def subscribe(self, maxsize: int = 1000) -> asyncio.Queue[CompressEvent]:
         queue: asyncio.Queue[CompressEvent] = asyncio.Queue(maxsize)
@@ -202,7 +270,7 @@ class CompressQueue:
         target = old
         if old.suffix.lower() != suffix:
             target = unique_path(old.with_suffix(suffix), self.db.claimed_paths(job_id))
-        backup = old.with_name(old.name + ".bak") if target == old else None
+        backup = old.with_name(old.name + BACKUP_SUFFIX) if target == old else None
         after = await asyncio.to_thread(_put, tmp, old, target, backup)
         fields: dict = {"compressed_from": job.compressed_from or before}
         if job.kind == "file":

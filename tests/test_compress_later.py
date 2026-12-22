@@ -479,3 +479,54 @@ def test_compress_page_banner_savings_and_inline_preset(tmp_path):
         assert "→" in tile().state and "(-43%)" in tile().state
     finally:
         page.close()
+
+
+def _finished(manager, path, size, **fields):
+    job_id = manager.add(f"http://127.0.0.1:1/{path.name}", dest=path.parent)
+    manager._db.update(job_id, status="done", path=str(path), size=size, **fields)
+    return job_id
+
+
+@pytest.mark.parametrize("backup", [".compress.bak", ".bak"])
+async def test_a_swap_killed_halfway_gets_the_original_back(tmp_path, backup):
+    out = tmp_path / "clip.mp4"
+    async with Manager(tmp_path / "j.db") as manager:
+        manager.hold(True)
+        _finished(manager, out, 8)
+    (tmp_path / f"clip.mp4{backup}").write_bytes(b"original")
+    (tmp_path / "clip.mp4.compress.tmp").write_bytes(b"half")
+    Manager(tmp_path / "j.db")
+    assert out.read_bytes() == b"original"
+    assert sorted(p.name for p in tmp_path.glob("clip*")) == ["clip.mp4"]
+
+
+@pytest.mark.parametrize(
+    ("size", "compressed_from", "kept"), [(8, None, b"original"), (3, 8, b"new")]
+)
+async def test_a_swap_killed_before_the_cleanup(tmp_path, size, compressed_from, kept):
+    out = tmp_path / "clip.mp4"
+    async with Manager(tmp_path / "j.db") as manager:
+        manager.hold(True)
+        _finished(manager, out, size, compressed_from=compressed_from)
+    out.write_bytes(b"new")
+    (tmp_path / "clip.mp4.compress.bak").write_bytes(b"original")
+    Manager(tmp_path / "j.db")
+    assert out.read_bytes() == kept
+    assert sorted(p.name for p in tmp_path.glob("clip*")) == ["clip.mp4"]
+
+
+async def test_the_sweep_removes_leftovers_but_not_of_a_job_in_use(tmp_path):
+    out = tmp_path / "clip.mp4"
+    async with Manager(tmp_path / "j.db") as manager:
+        manager.hold(True)
+        job_id = manager.add("http://127.0.0.1:1/clip.mp4", dest=tmp_path)
+        manager._db.update(job_id, status="paused", path=str(out))
+        leftover = tmp_path / "clip.mp4.part.compress.tmp"
+        leftover.write_bytes(b"half")
+        (tmp_path / "clip.mp4.bak").write_bytes(b"the user's own")
+        with manager._queue._lock(job_id):  # another process is compressing it
+            manager._compress.sweep()
+            assert leftover.exists()
+        manager._compress.sweep()
+        assert not leftover.exists()
+        assert (tmp_path / "clip.mp4.bak").exists() and not out.exists()
