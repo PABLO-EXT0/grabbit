@@ -8,6 +8,8 @@ from grabbit.core.api import Manager
 from grabbit.core.segmenter import split
 from tests.helpers import drain, sha256, until
 
+MB = 1024 * 1024
+
 
 @pytest.fixture
 async def manager(tmp_path):
@@ -48,7 +50,9 @@ async def test_multi_segment_matches_sha256(manager, file_server, test_files, ou
 async def test_segment_count_is_configurable(manager, file_server, test_files, out):
     job = await fetch(manager, file_server.url("1mb.bin"), out, segments=3)
     assert sha256(job.path) == sha256(test_files["1mb.bin"])
-    assert len(ranges(file_server)) == 3
+    # a connection that finishes early takes over part of a slower one: a range more, never less
+    first = {f"bytes={s.start}-{s.stop - 1}" for s in split(MB, 3)}
+    assert first <= set(ranges(file_server))
 
 
 @pytest.mark.parametrize("advertise", [False, True])
