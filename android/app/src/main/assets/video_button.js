@@ -16,10 +16,28 @@
     var root = host.attachShadow({ mode: 'closed' });
     var btn = document.createElement('button');
     btn.type = 'button';
-    btn.textContent = 'Download';
-    btn.style.cssText = 'position:static;display:block;white-space:nowrap;pointer-events:auto;cursor:pointer;' +
-      'border:0;border-radius:16px;padding:8px 14px;font:600 13px sans-serif;' +
-      'background:#d4af37;color:#000;box-shadow:0 1px 4px rgba(0,0,0,.6);';
+    btn.style.cssText = 'position:static;display:flex;align-items:center;gap:8px;white-space:nowrap;pointer-events:auto;' +
+      'cursor:pointer;box-sizing:border-box;min-height:44px;margin:0;border:0;border-radius:4px;padding:0 16px 0 12px;' +
+      'font:700 15px/1.2 system-ui,sans-serif;background:#0B090E;color:#FFFFFF;';
+    var SVG = 'http://www.w3.org/2000/svg';
+    var glyph = document.createElementNS(SVG, 'svg');
+    glyph.setAttribute('viewBox', '0 0 24 24');
+    glyph.setAttribute('aria-hidden', 'true');
+    glyph.style.cssText = 'width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2.2;' +
+      'stroke-linecap:round;stroke-linejoin:round;pointer-events:none;';
+    var path = document.createElementNS(SVG, 'path');
+    path.setAttribute('d', 'M12 3v12m0 0-5-5m5 5 5-5M5 21h14');
+    glyph.appendChild(path);
+    btn.appendChild(glyph);
+    btn.appendChild(document.createTextNode('Download'));
+    // Pink while pressed. The app decides what happens next, so the words stay as they are.
+    var calm;
+    function flash() {
+      btn.style.background = '#FF4A8D';
+      btn.style.color = '#23000F';
+      clearTimeout(calm);
+      calm = setTimeout(function () { btn.style.background = '#0B090E'; btn.style.color = '#FFFFFF'; }, 900);
+    }
     // preventDefault on touchstart cancels the synthesized click on Android, so the old handler never fired.
     // Fire from touchend/pointerup/click (whichever arrives first; deduped), and only stop propagation elsewhere.
     var lastFire = 0;
@@ -94,6 +112,7 @@
       var now = Date.now();
       if (now - lastFire < 500) { report('dup ' + e.type); return; }
       lastFire = now;
+      flash();
       report('tap ' + e.type + ' trusted=' + e.isTrusted);
       // A KVS page already holds its decoded video links: download those, never the page via yt-dlp.
       try { if (typeof window.__grabbitKvsTap === 'function' && window.__grabbitKvsTap()) return; } catch (errKvs) { /* fall through */ }
