@@ -325,6 +325,7 @@ class MainWindow(QMainWindow):
         self.pictures = pictures.of(service)
         self.pictures.changed.connect(self._picture_found)
         self._jobs: list[Job] = []  # as of the last refresh
+        self._logged: dict[int, tuple] | None = None  # what the log has already said
         self.focus_id = 0  # the download on the big picture
         self._typed_quality: int | None = None  # chosen for the links in the field
         self._disk_checked = 0.0
@@ -381,6 +382,15 @@ class MainWindow(QMainWindow):
         self.scheduler = SchedulerPage(service)
         self.settings_page = SettingsPage(service)
         self.playlists_page.retry_failed_requested.connect(self._retry_failed)
+        self.playlists_page.retry_requested.connect(self._retry_these)
+        self.playlists_page.list_requested.connect(self._list_playlist)
+        for page in (self.history, self.playlists_page):
+            page.chosen.connect(self.focus_job)
+            page.menu.connect(self._stage_menu)
+        self.history.clear_requested.connect(self._clear_completed)
+        self.sites_page.order_changed.connect(self.refresh)
+        self.sites_page.only_requested.connect(self._only_site)
+        self.sites_page.others_requested.connect(self._other_sites)
 
         self.pages = QStackedWidget()
         for page in (
@@ -936,6 +946,54 @@ class MainWindow(QMainWindow):
         self.select_job(job_id)
         self._open_folder()
 
+    # --- what the other pages ask for
+
+    def _list_playlist(self, url: str) -> None:
+        self.open_playlist(url)
+
+    def _retry_these(self, ids: list[int]) -> None:
+        self._start(self.service.manager.resume, ids)
+
+    def _only_site(self, host: str) -> None:
+        self._start_coro(self._do_resume_only_site(host))
+
+    def _other_sites(self, host: str) -> None:
+        self._start_coro(self._do_pause_except_site(host))
+
+    def _refresh_page(self, jobs: list[Job]) -> None:
+        """Keep the page on screen current; the others catch up when they are opened."""
+        page = self.pages.currentWidget()
+        if page is self.history:
+            self.history.sync(jobs)
+        elif page is self.playlists_page:
+            self.playlists_page.refresh(jobs)
+        elif page is self.sites_page:
+            self.sites_page.refresh()
+
+    def _log_events(self, jobs: list[Job]) -> None:
+        """Write what started, finished, failed or has to wait into the Sites page's log."""
+        first = self._logged is None
+        before = self._logged or {}
+        self._logged = {}
+        for job in jobs:
+            busy = self.service.manager.rate_limit_wait(job) > 0
+            now = self._logged[job.id] = (job.status, busy)
+            was = before.get(job.id, ("", False))
+            if first or now == was:
+                continue
+            site = joblist.site_of(job) or "direct"
+            name = joblist.name(job)
+            if busy and not was[1]:
+                if not any(s == ("queued", True) and i != job.id for i, s in before.items()):
+                    self.sites_page.append_log(f"{site}: site busy, trying again shortly")
+            elif now[0] != was[0]:
+                if now[0] == "running":
+                    self.sites_page.append_log(f"{site}: started {name}")
+                elif now[0] == "done":
+                    self.sites_page.append_log(f"{site}: finished {name}")
+                elif now[0] == "failed":
+                    self.sites_page.append_log(f"{site}: failed {name} ({job.error})")
+
     # --- links typed into the field
 
     def _typed_links(self) -> list[str]:
@@ -1018,7 +1076,8 @@ class MainWindow(QMainWindow):
         downloaded = live.downloaded if live else job.downloaded
         ratio = percent(downloaded, job.size, job.status)
         wait = self.service.manager.rate_limit_wait(job)
-        pacing = f"Cooldown {int(wait + 0.99)}s" if wait > 0 else ""
+        pacing = f"Site busy, trying again in {int(wait + 0.99)} s" if wait > 0 else ""
+        filled, marks = self._parts(job, ratio)
         self.inspector.set_job(
             {
                 "id": job.id,
@@ -1029,6 +1088,8 @@ class MainWindow(QMainWindow):
                 "progress": int(100 * min(ratio or 0, 1)),
                 "url": job.page_url or job.url,
                 "pacing": pacing,
+                "filled": filled,
+                "marks": marks,
                 "error": printable(job.error) if job.error else "",
             }
         )
@@ -1343,7 +1404,9 @@ class MainWindow(QMainWindow):
         self._update_actions()
         self._summarize(jobs)
         self._announce(jobs)
+        self._log_events(jobs)
         self._refresh_now()
+        self._refresh_page(jobs)
         done_ids = {job.id for job in jobs if job.status == "done"}
         if self._done_ids is not None and (done_ids - self._done_ids):
             self.compress_page.reload()

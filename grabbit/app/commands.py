@@ -22,26 +22,26 @@ class CommandPalette(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Command palette")
         self.setObjectName("palette")
-        self.setMinimumWidth(480)
+        self.setMinimumWidth(560)
         self.commands = commands
 
-        self.hint = QLabel("Commands · ↑/↓ to navigate, Enter to run")
-        self.hint.setObjectName("micro")
+        self.hint = QLabel("Arrow keys to move, Enter to run")
+        self.hint.setObjectName("meta")
 
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Type a command…")
+        self.search.setPlaceholderText("Type a command")
         self.search.setAccessibleName("Command")
 
         self.list = QListWidget()
-        self.list.setMinimumHeight(260)
+        self.list.setMinimumHeight(380)
         self.list.setSpacing(2)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 14, 14, 14)
-        layout.setSpacing(8)
-        layout.addWidget(self.hint)
+        layout.setContentsMargins(16, 16, 16, 12)
+        layout.setSpacing(10)
         layout.addWidget(self.search)
         layout.addWidget(self.list)
+        layout.addWidget(self.hint)
 
         self.search.textChanged.connect(self._filter)
         self.search.returnPressed.connect(self.run)
