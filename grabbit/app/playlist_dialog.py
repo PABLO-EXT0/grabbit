@@ -10,8 +10,11 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
+    QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
+    QFormLayout,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -20,13 +23,17 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSpinBox,
+    QVBoxLayout,
+    QWidget,
 )
 
 from grabbit.core import playlist
 from grabbit.core.__main__ import printable
 
-from .dialogs import _Form, chosen_height, quality_box
+from .dialogs import _Folders, chosen_height, heading, quality_box
+from .pageui import Segmented
 from .service import AppService
+from .widgets import FlowLayout
 
 CHECKED, UNCHECKED = Qt.CheckState.Checked, Qt.CheckState.Unchecked
 
@@ -39,68 +46,118 @@ def duration_text(seconds: float) -> str:
     return f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes}:{seconds:02}"
 
 
-class PlaylistDialog(_Form):
-    """The OK button first lists the videos, then adds the checked ones."""
+class PlaylistDialog(_Folders, QDialog):
+    """The main button first lists the videos, then adds the checked ones."""
 
     def __init__(self, service: AppService, parent, url: str = ""):
-        super().__init__("Add playlist or channel", parent)  # parent: the MainWindow
+        super().__init__(parent)  # parent: the MainWindow
+        self.setWindowTitle("Add playlist or channel")
         self.service = service
         self.found: playlist.Playlist | None = None
         self.task: asyncio.Task | None = None
         self.listing = False
         self.url = QLineEdit(url)
-        self.url.setPlaceholderText("https://…")
+        self.url.setPlaceholderText("Paste a playlist or channel link")
+        self.url.setAccessibleName("Playlist or channel link")
         self.limit = QComboBox()
         for limit in playlist.LIMITS:
             self.limit.addItem(f"{limit} videos", limit)
         self.limit.setCurrentIndex(max(0, self.limit.findData(service.settings.playlist_limit)))
         self.filter = QLineEdit()
-        self.filter.setPlaceholderText("Part of a title")
+        self.filter.setPlaceholderText("Filter by title")
+        self.filter.setAccessibleName("Filter by title")
         self.filter.setClearButtonEnabled(True)
-        self.selection_mode = QComboBox()
-        self.selection_mode.addItem("Manual selection", "manual")
-        self.selection_mode.addItem("First N videos", "first")
-        self.selection_mode.addItem("Storage budget", "budget")
+        self.selection_mode = Segmented(
+            (("By hand", "manual"), ("First few", "first"), ("To fit a size", "budget")),
+            "Choose by",
+        )
         self.first_n = QSpinBox()
         self.first_n.setRange(1, playlist.LIMITS[-1])
         self.first_n.setValue(50)
+        self.first_n.setSuffix(" videos")
+        self.first_n.setAccessibleName("How many")
         self.budget = QDoubleSpinBox()
         self.budget.setRange(0.1, 100000)
         self.budget.setDecimals(1)
         self.budget.setSingleStep(0.5)
         self.budget.setValue(5.0)
         self.budget.setSuffix(" GB")
+        self.budget.setAccessibleName("Size to fit")
         self.budget_label = QLabel()
+        self.budget_label.setObjectName("meta")
         self.budget_label.setWordWrap(True)
         self.list = QListWidget()
         self.list.setUniformItemSizes(True)  # thousands of rows
-        self.list.setMinimumHeight(240)
+        self.list.setMinimumHeight(120)
+        self.list.setAccessibleName("Videos")
         self.select_all = QPushButton("Select &all")
         self.select_none = QPushButton("Select n&one")
-        selection = QHBoxLayout()
         for button in (self.select_all, self.select_none):
             button.setAutoDefault(False)
-            selection.addWidget(button)
-        selection.addStretch()
         self.quality = quality_box(service.settings.quality)
+        self.quality.setAccessibleName("Quality")
         self.status = QLabel()
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
-        self.form.addRow("&URL", self.url)
-        self.form.addRow("List &up to", self.limit)
-        self.form.addRow("&Filter", self.filter)
-        self.form.addRow("Select by", self.selection_mode)
-        self.form.addRow("First", self.first_n)
-        self.form.addRow("Budget", self.budget)
-        self.form.addRow(self.budget_label)
-        videos = QLabel("&Videos")
-        videos.setBuddy(self.list)
-        self.form.addRow(videos, self.list)
-        self.form.addRow("", selection)
-        self.form.addRow("&Quality", self.quality)
+        self.total = QLabel()
+        self.total.setObjectName("total")
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        body = QVBoxLayout()
+        body.setContentsMargins(26, 20, 26, 12)
+        body.setSpacing(10)
+        outer.addLayout(body, 1)
+        body.addWidget(heading(self.windowTitle()))
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addWidget(self.url, 1)
+        upto = QLabel("List up to")
+        upto.setObjectName("meta")
+        upto.setBuddy(self.limit)
+        row.addWidget(upto)
+        row.addWidget(self.limit)
+        body.addLayout(row)
+        tools = QWidget()
+        flow = FlowLayout(tools, spacing=8)
+        self.filter.setFixedWidth(220)
+        for widget in (
+            self.selection_mode,
+            self.first_n,
+            self.budget,
+            self.select_all,
+            self.select_none,
+            self.filter,
+        ):
+            flow.addWidget(widget)
+        body.addWidget(tools)
+        body.addWidget(self.budget_label)
+        body.addWidget(self.list, 1)
+        body.addWidget(self.status)
+        self.form = QFormLayout()
         self.folder = self.folder_row("&Save to", str(service.settings.folder))
-        self.form.addRow(self.status)
-        self.form.addRow(self.buttons)
+        body.addLayout(self.form)
+
+        tray = QFrame()
+        tray.setObjectName("tray")
+        foot = QHBoxLayout(tray)
+        foot.setContentsMargins(26, 12, 26, 12)
+        foot.setSpacing(12)
+        foot.addWidget(self.total, 1)
+        foot.addWidget(self.quality)
+        Button = QDialogButtonBox.StandardButton
+        self.buttons = QDialogButtonBox(Button.Ok | Button.Cancel)
+        self.buttons.button(Button.Ok).setObjectName("accentBtn")
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        foot.addWidget(self.buttons)
+        outer.addWidget(tray)
+        room = parent.size() if parent else None
+        width = min(900, room.width() - 24) if room else 900
+        height = min(700, room.height() - 24) if room else 700
+        self.resize(max(560, width), max(520, height))
+
         self.url.textChanged.connect(self._forget)  # bound methods only: see MainWindow
         self.limit.currentIndexChanged.connect(self._forget)
         self.filter.textChanged.connect(self._apply_filter)
@@ -160,7 +217,7 @@ class PlaylistDialog(_Form):
         for entry in found.entries:
             text = printable(entry.title or playlist.file_name(entry, numbered=False))
             if entry.duration:
-                text += f" — {duration_text(entry.duration)}"
+                text += f", {duration_text(entry.duration)}"
             already = self.service.has_entry(entry, listed)
             if already:
                 known += 1
@@ -301,14 +358,15 @@ class PlaylistDialog(_Form):
             if self.selection_mode.currentData() == "budget":
                 rows, estimated, unknown = self._budget_rows()
                 self.budget_label.setText(
-                    f"{len(rows)} selected · ~{self.size_text(estimated)}"
-                    + (f" · {unknown} skipped: size unknown" if unknown else "")
+                    f"{len(rows)} selected, about {self.size_text(estimated)}"
+                    + (f", {unknown} skipped: size unknown" if unknown else "")
                 )
             else:
                 self.budget_label.clear()
             plural = "" if count == 1 else "s"
             ok.setText("Add this video" if self.found.single else f"Add {count} download{plural}")
             ok.setEnabled(count > 0)
+        self.total.setText(self._total_text(count) if self.found else "")
         for widget in (self.filter, self.list, self.select_all, self.select_none):
             widget.setEnabled(bool(self.found))
         self.selection_mode.setEnabled(bool(self.found) and not self.found.single)
@@ -317,6 +375,17 @@ class PlaylistDialog(_Form):
         self.budget_label.setVisible(
             bool(self.found) and self.selection_mode.currentData() == "budget"
         )
+
+    def _total_text(self, count: int) -> str:
+        """How many are picked and roughly how big they are."""
+        sizes = [
+            self.estimate_bytes(self.found.entries[row], chosen_height(self.quality))
+            for row in self._checked()
+        ]
+        text = f"{count} video{'' if count == 1 else 's'}"
+        if known := sum(size or 0 for size in sizes):
+            text += f", about {self.size_text(known)}"
+        return text
 
     def _add(self) -> None:
         rows = self._checked()

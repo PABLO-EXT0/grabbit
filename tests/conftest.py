@@ -3,6 +3,7 @@
 import gc
 import os
 import re
+import sys
 import tempfile
 import threading
 import time
@@ -12,11 +13,22 @@ from pathlib import Path
 import pytest
 
 MB = 1024 * 1024
+QEVENT_DEFERRED_DELETE = 52  # not imported: most tests run without Qt
 
 # Shiboken 6.12 queues the Qt objects a collection finds on another thread and walks that queue
 # unguarded; another one found meanwhile moves it, and Python segfaults. Tests drop whole windows as
 # garbage and serve files from threads, so collect only here, on the main thread, between tests.
 gc.disable()
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_teardown():
+    # A closed dialog waits for the event loop to delete it, and its connections may hold the last
+    # reference to its window. Finish it while the test still holds the window: later, deleting the
+    # dialog frees the window, which deletes the dialog again. The app keeps its window until exit.
+    widgets = sys.modules.get("PySide6.QtWidgets")
+    if widgets and (app := widgets.QApplication.instance()):
+        app.sendPostedEvents(None, QEVENT_DEFERRED_DELETE)
 
 
 def pytest_runtest_logfinish():
@@ -207,6 +219,8 @@ def runtime_dir(monkeypatch):
         monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
         # nor ask GitHub whether there is a newer version
         monkeypatch.setenv("GRABBIT_NO_UPDATE_CHECK", "1")
+        # nor ask a site for the picture of a download
+        monkeypatch.setenv("GRABBIT_NO_PICTURE_LOOKUPS", "1")
         yield Path(path)
 
 
@@ -214,6 +228,13 @@ def runtime_dir(monkeypatch):
 def home(tmp_path_factory, monkeypatch):
     """An empty home: no test may find the real Firefox profile and its cookies."""
     path = tmp_path_factory.mktemp("home")
-    for name in ("HOME", "USERPROFILE", "XDG_CONFIG_HOME", "APPDATA", "LOCALAPPDATA"):
+    for name in (
+        "HOME",
+        "USERPROFILE",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "APPDATA",
+        "LOCALAPPDATA",
+    ):
         monkeypatch.setenv(name, str(path))
     return path

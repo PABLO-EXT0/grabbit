@@ -93,11 +93,13 @@ def bar(window, row=0):
 
 
 def status_is(window, status):
-    return window.table.rowCount() == 1 and text(window, columns.STATUS) == status
+    return window.table.rowCount() == 1 and text(window, columns.STATUS) == status.capitalize()
 
 
 def text_starts(window, prefix):
-    return window.table.rowCount() == 1 and text(window, columns.STATUS).startswith(prefix)
+    return window.table.rowCount() == 1 and text(window, columns.STATUS).startswith(
+        prefix[:1].upper() + prefix[1:]
+    )
 
 
 # --- streams
@@ -446,12 +448,12 @@ async def test_missing_file_is_marked_and_cleared(window, service, file_server, 
     path = service.manager.get(job_id).path
     moved = path.rename(tmp_path / "away.bin")
     await window.check_files()
-    assert text(window, columns.STATUS) == "done: file missing"
+    assert text(window, columns.STATUS) == "Done, file missing"
     window.table.selectRow(0)
     assert window.redownload_action.isEnabled() and not window.file_action.isEnabled()
     moved.rename(path)
     await window.check_files()
-    assert text(window, columns.STATUS) == "done"
+    assert text(window, columns.STATUS) == "Done"
     assert window.file_action.isEnabled() and window.rename_action.isEnabled()
 
 

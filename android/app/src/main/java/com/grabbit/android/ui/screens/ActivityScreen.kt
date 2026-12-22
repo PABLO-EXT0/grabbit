@@ -2,11 +2,7 @@ package com.grabbit.android.ui.screens
 
 import android.os.Environment
 import android.os.StatFs
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,51 +11,32 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Cookie
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.WifiOff
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.grabbit.android.core.Categories
+import com.grabbit.android.core.HostPacer
+import com.grabbit.android.core.Pacing
 import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.model.JobStatus
 import com.grabbit.android.service.SiteQueueOps
 import com.grabbit.android.ui.theme.GrabbitColors
-import com.grabbit.android.ui.theme.glassPanel
+import com.grabbit.android.ui.common.FlatButton
+import com.grabbit.android.ui.common.PageTitle
+import com.grabbit.android.ui.common.BigPage
+import com.grabbit.android.ui.common.Segmented
+import kotlinx.coroutines.delay
 
 private data class HostSummary(
     val host: String,
@@ -71,7 +48,12 @@ private data class HostSummary(
     val speedBytesPerSec: Long
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+private val AT_ONCE = listOf<Pair<Int?, String>>(null to "Auto", 1 to "1", 2 to "2", 3 to "3")
+
+/** Ms until a site that pushed back may be asked again, null while it is fine. Read only. */
+private fun pacerWaitMs(host: String, pacer: HostPacer = Pacing.shared): Long? =
+    if (pacer.widened(host)) pacer.waitMs(host) else null
+
 @Composable
 fun ActivityScreen(
     jobs: List<DownloadJob>,
@@ -82,7 +64,8 @@ fun ActivityScreen(
     heldForWifi: Boolean = false,
     onResumeOnlySite: (String) -> Unit = {},
     onPauseExceptSite: (String) -> Unit = {},
-    onRetryAllFailed: () -> Unit = {}
+    onRetryAllFailed: () -> Unit = {},
+    siteWaitMs: (String) -> Long? = { pacerWaitMs(it) }
 ) {
     val runningJobs = remember(jobs) { jobs.filter { it.status == JobStatus.RUNNING } }
     val queuedCount = remember(jobs) { jobs.count { it.status == JobStatus.QUEUED } }
@@ -144,514 +127,177 @@ fun ActivityScreen(
         ).take(25)
     }
 
-    Scaffold(
-        containerColor = Color.Transparent,
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Transparent,
-                    titleContentColor = GrabbitColors.Text
-                ),
-                title = { Text("Activity", fontWeight = FontWeight.Bold) },
-                actions = {
-                    if (heldForWifi) {
-                        Surface(
-                            modifier = Modifier.padding(end = 12.dp),
-                            shape = RoundedCornerShape(999.dp),
-                            color = GrabbitColors.Warning.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, GrabbitColors.Warning.copy(alpha = 0.4f))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.WifiOff,
-                                    contentDescription = null,
-                                    tint = GrabbitColors.Warning,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    "Wi-Fi hold",
-                                    color = GrabbitColors.Warning,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        }
-                    }
-                }
-            )
+    // A site's wait counts down once a second while something is queued or running.
+    var tick by remember { mutableIntStateOf(0) }
+    val live = queuedCount > 0 || runningJobs.isNotEmpty()
+    LaunchedEffect(live) {
+        while (live) {
+            delay(1_000)
+            tick++
         }
-    ) { padding ->
+    }
+
+    val summary = listOfNotNull(
+        countsLine(runningJobs.size, queuedCount, pausedCount, failedCount).ifEmpty { "Nothing going on" },
+        "${Categories.formatBytes(totalSpeed)}/s".takeIf { totalSpeed > 0L },
+        freeBytes?.let { "${Categories.formatBytes(it)} free" }
+    ).joinToString(", ")
+
+    BigPage {
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)
         ) {
-            item(key = "kpi-grid") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        KpiCard(
-                            modifier = Modifier.weight(1f),
-                            icon = Icons.Default.Speed,
-                            label = "Active speed",
-                            value = if (totalSpeed > 0L) "${Categories.formatBytes(totalSpeed)}/s" else "0 B/s",
-                            subtitle = "${runningJobs.size} running",
-                            accent = if (runningJobs.isNotEmpty()) GrabbitColors.Accent else GrabbitColors.Muted
-                        )
-                        KpiCard(
-                            modifier = Modifier.weight(1f),
-                            icon = Icons.Default.Schedule,
-                            label = "Queued / Paused",
-                            value = "$queuedCount / $pausedCount",
-                            subtitle = "${queuedCount + pausedCount} waiting",
-                            accent = if (queuedCount > 0) GrabbitColors.Warning else GrabbitColors.Muted
+            item(key = "head") {
+                Column {
+                    PageTitle("Sites", summary, Modifier.padding(top = 20.dp, bottom = 16.dp))
+                    if (heldForWifi) {
+                        Text(
+                            "Waiting for Wi-Fi before downloading.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = GrabbitColors.Warning,
+                            modifier = Modifier.padding(bottom = 12.dp)
                         )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        KpiCard(
-                            modifier = Modifier
-                                .weight(1f)
-                                .then(
-                                    if (failedCount > 0) Modifier.clickable(onClick = onRetryAllFailed)
-                                    else Modifier
-                                ),
-                            icon = if (failedCount > 0) Icons.Default.ErrorOutline else Icons.Default.CheckCircle,
-                            label = "Failed / Alerts",
-                            value = failedCount.toString(),
-                            subtitle = if (failedCount > 0) "Tap to retry all" else "All clear",
-                            accent = if (failedCount > 0) GrabbitColors.Danger else GrabbitColors.Success
-                        )
-                        KpiCard(
-                            modifier = Modifier.weight(1f),
-                            icon = Icons.Default.Storage,
-                            label = "Free storage",
-                            value = freeBytes?.let { Categories.formatBytes(it) } ?: "—",
-                            subtitle = "On device",
-                            accent = GrabbitColors.Text
+                    if (failedCount > 0) {
+                        FlatButton(
+                            "Retry ${plural(failedCount, "failed download")}",
+                            onClick = onRetryAllFailed,
+                            main = true,
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
                         )
                     }
-                }
-            }
-
-            item(key = "cookie-status") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .glassPanel(RoundedCornerShape(14.dp), GrabbitColors.Glass, GrabbitColors.Edge)
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        Icons.Default.Cookie,
-                        contentDescription = null,
-                        tint = GrabbitColors.Accent,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "cookies.txt",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = GrabbitColors.Text,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            cookieStatus.ifBlank { "No sign-in cookies saved." },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = GrabbitColors.Muted,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-
-            item(key = "host-pacing") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .glassPanel(RoundedCornerShape(16.dp), GrabbitColors.Glass, GrabbitColors.Edge)
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            "Host pacing & priority",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = GrabbitColors.Text,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            "${hostSummaries.size} active",
-                            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
-                            fontSize = 12.sp,
-                            color = GrabbitColors.Muted
-                        )
-                    }
-
                     if (hostSummaries.isEmpty()) {
                         Text(
-                            "No active, queued, or failed hosts right now.",
-                            style = MaterialTheme.typography.bodySmall,
+                            "No site has anything running, waiting or failed.",
+                            style = MaterialTheme.typography.bodyLarge,
                             color = GrabbitColors.Muted
                         )
-                    } else {
-                        hostSummaries.forEachIndexed { index, summary ->
-                            if (index > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(1.dp)
-                                        .background(GrabbitColors.Edge)
-                                )
-                            }
-                            HostSummaryRow(
-                                summary = summary,
-                                concurrencyLimit = siteConcurrency[summary.host],
-                                onSetConcurrency = { onSetSiteConcurrency(summary.host, it) },
-                                onResumeOnly = { onResumeOnlySite(summary.host) },
-                                onPauseOthers = { onPauseExceptSite(summary.host) }
-                            )
-                        }
                     }
                 }
             }
+            items(hostSummaries, key = { "site-${it.host}" }) { site ->
+                val busy = remember(tick, jobs) { busyLine(siteWaitMs(site.host)) }
+                SiteBlock(
+                    summary = site,
+                    busy = busy,
+                    limit = siteConcurrency[site.host],
+                    onLimit = { onSetSiteConcurrency(site.host, it) },
+                    onOnly = { onResumeOnlySite(site.host) },
+                    onPauseOthers = { onPauseExceptSite(site.host) }
+                )
+            }
 
-            item(key = "diagnostics-header") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+            item(key = "events-header") { SectionTitle("What happened") }
+            if (recentEvents.isEmpty()) {
+                item(key = "events-empty") {
                     Text(
-                        "Live diagnostics",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = GrabbitColors.Text,
-                        fontWeight = FontWeight.SemiBold
+                        "Downloads and problems show up here.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = GrabbitColors.Muted
                     )
+                }
+            } else {
+                items(recentEvents, key = { "ev-${it.id}" }) { EventRow(it) }
+            }
+
+            item(key = "cookies") {
+                Column {
+                    SectionTitle("Sign-in file")
+                    Text(cookieStatus.ifBlank { "No sign-in cookies saved." }, style = MaterialTheme.typography.bodyLarge)
                     Text(
-                        "${recentEvents.size} events",
-                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
-                        fontSize = 12.sp,
+                        "Add or remove cookies.txt in Settings.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = GrabbitColors.Muted
                     )
                 }
             }
-
-            if (recentEvents.isEmpty()) {
-                item(key = "diagnostics-empty") {
-                    Text(
-                        "Downloads and alerts will appear here as they run.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = GrabbitColors.Muted,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .glassPanel(RoundedCornerShape(14.dp), GrabbitColors.Glass, GrabbitColors.Edge)
-                            .padding(14.dp)
-                    )
-                }
-            } else {
-                items(recentEvents, key = { "ev-${it.id}" }) { job ->
-                    DiagnosticRow(job = job)
-                }
-            }
-
-            item(key = "bottom-spacer") {
-                Spacer(Modifier.height(8.dp))
-            }
         }
     }
 }
 
 @Composable
-private fun KpiCard(
-    modifier: Modifier = Modifier,
-    icon: ImageVector,
-    label: String,
-    value: String,
-    subtitle: String,
-    accent: Color
-) {
-    Column(
-        modifier = modifier
-            .glassPanel(RoundedCornerShape(16.dp), GrabbitColors.Glass, GrabbitColors.Edge)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
-            Text(
-                label,
-                style = MaterialTheme.typography.labelMedium,
-                color = GrabbitColors.Muted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Text(
-            value,
-            style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
-            color = accent,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            subtitle,
-            style = MaterialTheme.typography.bodySmall,
-            color = GrabbitColors.Muted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
+private fun SectionTitle(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.headlineSmall,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 14.dp)
+    )
 }
 
 @Composable
-private fun HostSummaryRow(
+private fun SiteBlock(
     summary: HostSummary,
-    concurrencyLimit: Int?,
-    onSetConcurrency: (Int?) -> Unit,
-    onResumeOnly: () -> Unit,
+    busy: String?,
+    limit: Int?,
+    onLimit: (Int?) -> Unit,
+    onOnly: () -> Unit,
     onPauseOthers: () -> Unit
 ) {
-    val parts = buildList {
-        if (summary.running > 0) add("${summary.running} run")
-        if (summary.queued > 0) add("${summary.queued} queued")
-        if (summary.paused > 0) add("${summary.paused} paused")
-        if (summary.failed > 0) add("${summary.failed} failed")
-        if (summary.speedBytesPerSec > 0L) add("${Categories.formatBytes(summary.speedBytesPerSec)}/s")
-    }.joinToString(" · ")
-
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (summary.rank != null) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = GrabbitColors.AccentSoft,
-                    border = BorderStroke(1.dp, GrabbitColors.Accent.copy(alpha = 0.45f))
-                ) {
-                    Text(
-                        "#${summary.rank}",
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                        color = GrabbitColors.AccentInk,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
-                    )
-                }
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    summary.host,
-                    color = GrabbitColors.Text,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    parts,
-                    color = GrabbitColors.Muted,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column {
             Text(
-                "Per site:",
-                style = MaterialTheme.typography.labelSmall,
-                color = GrabbitColors.Muted
+                summary.host,
+                // A long name takes the smaller size so it does not break mid-word on a narrow phone.
+                style = if (summary.host.length > 15) MaterialTheme.typography.headlineSmall
+                else MaterialTheme.typography.headlineMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
-            listOf(null to "Auto", 1 to "1", 2 to "2", 3 to "3").forEach { (limit, label) ->
-                val selected = concurrencyLimit == limit
-                FilterChip(
-                    selected = selected,
-                    onClick = { onSetConcurrency(limit) },
-                    label = {
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                        )
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        containerColor = GrabbitColors.Elevated,
-                        labelColor = GrabbitColors.Text,
-                        selectedContainerColor = GrabbitColors.Accent,
-                        selectedLabelColor = GrabbitColors.AccentText
-                    ),
-                    border = FilterChipDefaults.filterChipBorder(
-                        enabled = true,
-                        selected = selected,
-                        borderColor = GrabbitColors.Edge,
-                        selectedBorderColor = GrabbitColors.Accent
-                    )
-                )
-            }
+            val counts = listOfNotNull(
+                countsLine(summary.running, summary.queued, summary.paused, summary.failed),
+                "${Categories.formatBytes(summary.speedBytesPerSec)}/s".takeIf { summary.speedBytesPerSec > 0L },
+                summary.rank?.let { "number $it in line" }
+            ).joinToString(", ")
+            Text(counts, style = MaterialTheme.typography.bodyMedium, color = GrabbitColors.Muted)
+            if (busy != null) Text(busy, style = MaterialTheme.typography.titleSmall, color = GrabbitColors.Warning)
+        }
+        Row {
+            Text(
+                "At once",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(top = 14.dp, end = 12.dp)
+            )
+            // A limit set elsewhere that is not one of these simply shows none as chosen.
+            Segmented(AT_ONCE, limit, onLimit)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SmallActionPill(
-                icon = Icons.Default.PlayArrow,
-                label = "Resume only",
-                tint = GrabbitColors.Accent,
-                onClick = onResumeOnly
-            )
-            SmallActionPill(
-                icon = Icons.Default.Pause,
-                label = "Pause others",
-                tint = GrabbitColors.Muted,
-                onClick = onPauseOthers
-            )
+            FlatButton("Only this one", onClick = onOnly, modifier = Modifier.weight(1f))
+            FlatButton("Pause the others", onClick = onPauseOthers, modifier = Modifier.weight(1f))
         }
     }
 }
 
 @Composable
-private fun SmallActionPill(
-    icon: ImageVector,
-    label: String,
-    tint: Color,
-    onClick: () -> Unit
-) {
-    Surface(
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(999.dp),
-        color = GrabbitColors.Elevated,
-        border = BorderStroke(1.dp, GrabbitColors.Edge)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(14.dp))
-            Text(label, color = GrabbitColors.Text, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-        }
-    }
-}
-
-@Composable
-private fun DiagnosticRow(job: DownloadJob) {
+private fun EventRow(job: DownloadJob) {
     val host = remember(job.url, job.pageUrl) {
         SiteQueueOps.normalizeSiteHost(job.pageUrl?.takeIf { it.isNotBlank() } ?: job.url)
             .ifBlank { "direct" }
     }
-    val (dotColor, icon, statusText) = when (job.status) {
-        JobStatus.RUNNING -> Triple(
-            GrabbitColors.Accent,
-            Icons.Default.Download,
-            buildString {
-                append("${job.progressPercent.toInt()}%")
-                if (job.speedBytesPerSec > 0L) append(" · ${Categories.formatBytes(job.speedBytesPerSec)}/s")
-            }
-        )
-        JobStatus.FAILED -> Triple(
-            GrabbitColors.Danger,
-            Icons.Default.ErrorOutline,
-            job.error?.takeIf { it.isNotBlank() } ?: "Failed"
-        )
-        JobStatus.DONE -> Triple(
-            GrabbitColors.Success,
-            Icons.Default.CheckCircle,
-            if (job.totalBytes > 0L) "Done · ${Categories.formatBytes(job.totalBytes)}" else "Done"
-        )
-        JobStatus.PAUSED -> Triple(
-            GrabbitColors.Warning,
-            Icons.Default.Pause,
-            "Paused · ${job.progressPercent.toInt()}%"
-        )
-        JobStatus.QUEUED -> Triple(
-            GrabbitColors.Muted,
-            Icons.Default.Schedule,
-            "Queued"
-        )
-        JobStatus.CANCELLED -> Triple(
-            GrabbitColors.Muted,
-            Icons.Default.ErrorOutline,
-            "Cancelled"
-        )
+    val speed = if (job.speedBytesPerSec > 0L) ", ${Categories.formatBytes(job.speedBytesPerSec)}/s" else ""
+    val status = when (job.status) {
+        JobStatus.RUNNING -> "${job.progressPercent.toInt()}%$speed"
+        JobStatus.FAILED -> job.error?.takeIf { it.isNotBlank() } ?: "Failed"
+        JobStatus.DONE -> if (job.totalBytes > 0L) "Saved, ${Categories.formatBytes(job.totalBytes)}" else "Saved"
+        JobStatus.PAUSED -> "Paused at ${job.progressPercent.toInt()}%"
+        JobStatus.QUEUED -> "Waiting"
+        JobStatus.CANCELLED -> "Cancelled"
     }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .glassPanel(RoundedCornerShape(12.dp), GrabbitColors.Glass, GrabbitColors.Edge)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(dotColor.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(icon, contentDescription = null, tint = dotColor, modifier = Modifier.size(16.dp))
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                job.title.ifBlank { job.url },
-                color = GrabbitColors.Text,
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(2.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    host,
-                    color = GrabbitColors.Muted,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.width(96.dp)
-                )
-                Text(
-                    statusText,
-                    color = if (job.status == JobStatus.FAILED) GrabbitColors.Danger else GrabbitColors.Muted,
-                    fontSize = 11.sp,
-                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            job.title.ifBlank { job.url },
+            style = MaterialTheme.typography.titleSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            "$status, $host",
+            style = MaterialTheme.typography.bodySmall,
+            color = if (job.status == JobStatus.FAILED) GrabbitColors.Danger else GrabbitColors.Muted,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.height(12.dp))
     }
 }

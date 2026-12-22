@@ -101,6 +101,7 @@ async def run(
                 app.commitDataRequest.disconnect(window.allow_close)
                 window.quit()
                 await window.close_playlists()
+                await window.pictures.close()
                 if tray:
                     tray.icon.hide()
 

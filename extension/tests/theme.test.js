@@ -4,48 +4,43 @@ import { test } from "node:test";
 
 const read = (file) => readFileSync(new URL(file, import.meta.url), "utf8");
 
-const OBSIDIAN_GOLD = {
-  bg: "#0F1013",
-  surface: "#18191D",
-  elevated: "#22242A",
-  border: "#2C2F36",
-  text: "#F5F2EB",
-  "text-muted": "#B6B2AA",
-  accent: "#FFC847",
-  "accent-hover": "#FFD56B",
-  "accent-soft": "#3A2F14",
-  "on-accent": "#17130A",
-  "accent-ink": "#FFC847",
-  "accent-2": "#67D5E8",
-  success: "#69D39A",
-  warning: "#FFD166",
-  danger: "#FF8585",
+const BIG_SCREEN = {
+  bg: "#0B090E",
+  panel: "#1A171F",
+  lift: "#2A2631",
+  border: "#4A4454",
+  text: "#FFFFFF",
+  muted: "#B9B3C2",
+  hot: "#FF4A8D",
+  "on-hot": "#23000F",
+  bad: "#FF8A70",
+  warn: "#FFD58A",
+  paper: "#FFFFFF",
 };
 
-test("popup.css uses Smoked Obsidian Gold dark-only tokens and glass styling", () => {
+test("popup.css uses the Big screen dark-only tokens, flat, with its own fonts", () => {
   const css = read("../popup.css");
-  for (const [name, value] of Object.entries(OBSIDIAN_GOLD)) {
+  for (const [name, value] of Object.entries(BIG_SCREEN)) {
     assert.match(css, new RegExp(`--${name}:\\s*${value};`, "i"), `missing token --${name}`);
   }
   assert.match(css, /color-scheme:\s*dark;/i);
-  assert.match(css, /backdrop-filter:\s*blur\(/i);
-  assert.match(css, /--glass:\s*rgba\(31,\s*32,\s*36,\s*0\.76\);/i);
-  assert.match(css, /--glass-strong:\s*rgba\(24,\s*25,\s*29,\s*0\.94\);/i);
-  assert.match(css, /--edge:\s*rgba\(255,\s*255,\s*255,\s*0\.16\);/i);
-  assert.match(css, /--glow:\s*rgba\(255,\s*200,\s*71,\s*0\.20\);/i);
+  for (const file of ["GrabbitSans-Regular", "GrabbitSans-Bold", "GrabbitDisplay-Bold"]) {
+    assert.match(css, new RegExp(`url\\(fonts/${file}\\.woff2\\)`));
+  }
+  assert.doesNotMatch(css, /backdrop-filter|radial-gradient|box-shadow|text-transform/i);
   assert.doesNotMatch(css, /prefers-color-scheme:\s*light/i);
   assert.doesNotMatch(css, /\[data-theme="light"\]/i);
 });
 
-test("content.js locks TOKENS to dark-only Smoked Obsidian Gold with no hard-coded colours outside TOKENS", () => {
+test("content.js locks TOKENS to the dark palette with no hard-coded colours outside TOKENS", () => {
   const js = read("../content.js");
-  for (const key of ["bg", "surface", "elevated", "border", "text", "textMuted", "accent", "hover", "accentSoft", "onAccent", "accent2", "success", "warning", "danger"]) {
+  for (const key of ["bg", "surface", "elevated", "border", "text", "textMuted", "accent", "hover", "onAccent", "paper", "warning", "danger"]) {
     assert.match(js, new RegExp(`\\b${key}:\\s*"#[0-9a-f]{6}"`, "i"), `missing TOKENS.${key}`);
   }
-  assert.match(js, /bg:\s*"#0F1013"/i);
-  assert.match(js, /surface:\s*"#18191D"/i);
-  assert.match(js, /accent:\s*"#FFC847"/i);
-  assert.match(js, /onAccent:\s*"#17130A"/i);
+  assert.match(js, /bg:\s*"#0B090E"/i);
+  assert.match(js, /surface:\s*"#1A171F"/i);
+  assert.match(js, /accent:\s*"#FF4A8D"/i);
+  assert.match(js, /onAccent:\s*"#23000F"/i);
   assert.doesNotMatch(js, /prefers-color-scheme:\s*light/i);
   assert.doesNotMatch(js, /\blight:\s*\{/);
   assert.doesNotMatch(js, /\btheme\b/);
@@ -55,6 +50,8 @@ test("content.js locks TOKENS to dark-only Smoked Obsidian Gold with no hard-cod
   const outside = js.slice(0, start) + js.slice(end);
   assert.doesNotMatch(outside, /#[0-9a-f]{6}\b/i);
   assert.match(js, /var\(--gb-accent\)/);
+  // web pages get the system font: nothing of the extension is exposed to them
+  assert.doesNotMatch(read("../manifest.json"), /web_accessible_resources/);
 });
 
 test("popup.html removes theme selector and exposes queue bar, send-all, and prioritize-site controls", () => {

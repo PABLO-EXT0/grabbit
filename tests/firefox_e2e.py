@@ -243,9 +243,9 @@ def check(m: Marionette, home: Path, server: FileServer) -> None:
         box = m.script(
             """
             const r = document.querySelector("video").getBoundingClientRect();
-            const el = document.elementFromPoint(r.right - 40, r.top + 20);
+            const el = document.elementFromPoint(r.right - 90, r.top + 20);
             if (el.tagName !== "DIV") return null;
-            return [Math.round(r.right - 40), Math.round(r.top + 22)];
+            return [Math.round(r.right - 90), Math.round(r.top + 22)];
             """
         )
         if not box:

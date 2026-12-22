@@ -8,7 +8,11 @@ root = Path(SPECPATH).parent
 analysis = Analysis(
     [str(root / "packaging" / "entry.py")],
     pathex=[str(root)],
-    datas=[(str(root / "grabbit" / "app" / "icon.png"), "grabbit/app")],
+    datas=[
+        (str(root / "grabbit" / "app" / "icon.png"), "grabbit/app"),
+        (str(root / "grabbit" / "app" / "icons"), "grabbit/app/icons"),
+        (str(root / "grabbit" / "app" / "fonts"), "grabbit/app/fonts"),
+    ],
     hiddenimports=["yt_dlp"],  # the bundled yt-dlp, run as yt-dlp.exe
 )
 modules = PYZ(analysis.pure)
