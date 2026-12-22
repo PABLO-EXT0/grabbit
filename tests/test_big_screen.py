@@ -8,7 +8,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QBuffer, QByteArray, QEvent, Qt
+from PySide6.QtCore import QBuffer, QByteArray, QEvent, QSize, Qt
 from PySide6.QtGui import QImage, QKeyEvent
 from PySide6.QtWidgets import QApplication, QMenu
 
@@ -433,3 +433,17 @@ def test_compress_drops_a_video_that_left_the_list(idle, manager, tmp_path):
     manager._db.delete(job)
     idle.refresh()
     assert idle.compress_page.grid.tiles == []
+
+
+def test_the_percent_fits_in_the_lowest_window(idle, manager, qapp):
+    job_id = add(manager, "a.mp4")
+    manager._db.update(job_id, status="paused", size=1000, downloaded=610)
+    idle.show()
+    idle.refresh()
+    idle.focus_job(job_id)
+    for size in (idle.minimumSize(), QSize(820, 420), QSize(1280, 800)):
+        idle.resize(size)
+        qapp.processEvents()
+        number = idle.now.percent
+        assert number.isVisible() and number.height() >= number.sizeHint().height(), size
+        assert idle.now.title.geometry().bottom() <= idle.now.state.geometry().top(), size

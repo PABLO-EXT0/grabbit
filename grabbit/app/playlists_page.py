@@ -76,6 +76,10 @@ class _Reel(QWidget):
         side = margin_for(self.window().width())
         self.top.setContentsMargins(side, 0, side, 0)
         self.line_row.setContentsMargins(side, 0, side, 0)
+        # The pictures run to the window's edge; their scrollbar keeps to the page's margins.
+        self.scroll.horizontalScrollBar().setStyleSheet(
+            f"QScrollBar:horizontal {{ margin: 0 {side}px; }}"
+        )
 
     def fill(self, name: str, jobs: list[Job]) -> None:
         done = sum(1 for job in jobs if job.status == "done")
