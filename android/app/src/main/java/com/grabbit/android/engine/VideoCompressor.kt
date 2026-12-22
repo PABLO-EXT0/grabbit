@@ -29,6 +29,9 @@ object VideoCompressor {
     private const val TAG = "VideoCompressor"
     private val VIDEO_EXT = setOf("mp4", "mkv", "webm", "mov")
 
+    /** Whether [compress] would look at this file at all. */
+    fun isVideo(path: String): Boolean = path.substringAfterLast('.', "").lowercase() in VIDEO_EXT
+
     /** Target bitrate in bits/s from pixels, capped at the source bitrate. */
     internal fun targetBitrate(width: Int, height: Int, fps: Float, bpp: Double, sourceBitrate: Long?): Int {
         val raw = (bpp * width * height * fps).toLong().coerceAtLeast(100_000L)
@@ -48,7 +51,7 @@ object VideoCompressor {
         onFailure: (String) -> Unit = {},
     ): String {
         val src = File(path)
-        if (mode == CompressMode.OFF || !src.isFile || src.extension.lowercase() !in VIDEO_EXT) return path
+        if (mode == CompressMode.OFF || !src.isFile || !isVideo(src.name)) return path
         val tmp = File(src.parentFile, ".${src.nameWithoutExtension}.grabbit-compress.mp4")
         try {
             val bitrate = withContext(Dispatchers.IO) { probeBitrate(src, mode) } ?: return path
