@@ -86,6 +86,12 @@ interface JobDao {
     @Query("UPDATE jobs SET compressPreset = :preset WHERE id = :id")
     suspend fun setCompressPreset(id: Long, preset: String?)
 
+    @Query("SELECT resumeTag FROM jobs WHERE id = :id")
+    suspend fun getResumeTag(id: Long): String?
+
+    @Query("UPDATE jobs SET resumeTag = :tag WHERE id = :id")
+    suspend fun setResumeTag(id: Long, tag: String?)
+
     @Query("DELETE FROM jobs WHERE id = :id")
     suspend fun deleteById(id: Long)
 
@@ -117,7 +123,7 @@ interface JobDao {
 
 @Database(
     entities = [DownloadJob::class, SegmentEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -129,5 +135,12 @@ abstract class GrabbitDatabase : RoomDatabase() {
 val MIGRATION_1_2 = object : Migration(1, 2) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE jobs ADD COLUMN compressPreset TEXT")
+    }
+}
+
+/** v2 -> v3: which version of the server's file a partial download holds. Existing rows get NULL (size only). */
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE jobs ADD COLUMN resumeTag TEXT")
     }
 }
