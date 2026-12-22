@@ -34,6 +34,7 @@ class ThemeTest {
         assertEquals(Color(0xFF1A171F), DarkPalette.glass)
         assertEquals(Color(0xFF1A171F), DarkPalette.glassStrong)
         assertEquals(Color.Transparent, DarkPalette.glow)
+        assertEquals(Color.Transparent, DarkPalette.edge)
         assertEquals(DarkPalette.glass, LightPalette.glass)
     }
 }
