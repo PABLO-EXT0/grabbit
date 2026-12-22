@@ -10,6 +10,7 @@ import pytest
 from grabbit.core import compress, osutil
 from grabbit.core.api import Manager
 from grabbit.core.settings import Settings
+from tests.helpers import until
 
 from .media import AAC, AUDIO, ffmpeg
 
@@ -55,26 +56,44 @@ def test_old_settings_json_keeps_everything():
     assert Settings.from_json('{"compress_after_download": "yes"}') == Settings()
 
 
-async def test_no_auto_compress_when_flag_off(tmp_path, monkeypatch):
+async def test_no_auto_compress_when_flag_off(tmp_path, file_server, monkeypatch):
+    seen = _fake_compress(monkeypatch, compress.Result("skipped", "test"))
     async with Manager(tmp_path / "j.db") as manager:
-        called = []
-
-        async def fake(*a, **k):
-            called.append(a)
-
-        monkeypatch.setattr("grabbit.core.queue.compress_video", fake)
-        job_id = manager.add("http://127.0.0.1:1/x.mp4", dest=tmp_path)
-        manager._db.update(job_id, status="running", path=str(tmp_path / "x.mp4"))
-        (tmp_path / "x.mp4.part").write_bytes(b"x")
         settings = manager.settings
         settings.compress = "balanced"
         manager.save_settings(settings)
-        await manager._queue._compress(job_id)
-        assert not called
+        await _download(manager, file_server, tmp_path)
+        assert not seen
         settings.compress_after_download = True
         manager.save_settings(settings)
-        await manager._queue._compress(job_id)
-        assert called or shutil.which("ffmpeg") is None
+        await _download(manager, file_server, tmp_path)
+    assert [preset for _, preset in seen] == ["balanced"]
+
+
+def _fake_compress(monkeypatch, result, gate=None):
+    seen = []
+
+    async def fake(src, preset, *args, **kwargs):
+        seen.append((src.name, preset))
+        if gate:
+            await gate.wait()
+        return result
+
+    monkeypatch.setattr("grabbit.core.compressq.compress_video", fake)
+    monkeypatch.setenv("GRABBIT_FFMPEG", sys.executable)  # any existing executable
+    return seen
+
+
+def _auto_on(manager, preset="balanced"):
+    settings = manager.settings
+    settings.compress, settings.compress_after_download = preset, True
+    manager.save_settings(settings)
+
+
+async def _download(manager, file_server, tmp_path):
+    job_id = manager.add(file_server.url("1mb.bin"), None, tmp_path)
+    await asyncio.wait_for(manager.wait_idle(), 30)
+    return job_id
 
 
 def _done_video(manager, tmp_path, name="clip.mp4"):
@@ -212,47 +231,66 @@ async def test_only_done_jobs_with_files(tmp_path):
             manager.compress_later([queued], "off")
 
 
-async def _auto_job(tmp_path, manager):
-    job_id = manager.add("http://127.0.0.1:1/x.mp4", dest=tmp_path)
-    manager._db.update(job_id, status="running", path=str(tmp_path / "x.mp4"))
-    (tmp_path / "x.mp4.part").write_bytes(b"x")
-    settings = manager.settings
-    settings.compress = "balanced"
-    settings.compress_after_download = True
-    manager.save_settings(settings)
-    return job_id
-
-
-async def test_failed_auto_compress_returns_message(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("result", "note"),
+    [
+        (compress.Result("failed", "ffmpeg exited 1"), "Auto-compress failed"),
+        (compress.Result("skipped", "no smaller"), None),
+    ],
+)
+async def test_auto_compress_says_only_that_it_failed(
+    tmp_path, file_server, monkeypatch, result, note
+):
+    _fake_compress(monkeypatch, result)
     async with Manager(tmp_path / "j.db") as manager:
-        job_id = await _auto_job(tmp_path, manager)
-
-        async def failing(*a, **k):
-            return compress.Result("failed", "ffmpeg exited 1")
-
-        monkeypatch.setattr("grabbit.core.queue.compress_video", failing)
-        note = await manager._queue._compress(job_id)
-        assert note.startswith("Auto-compress failed") and "ffmpeg exited 1" in note
-        assert job_id not in manager._queue._compressed  # Fix 1: nothing swapped in
+        _auto_on(manager)
+        job = manager.get(await _download(manager, file_server, tmp_path))
+        assert job.status == "done" and not job.compress_queued
+        assert (job.error or "").startswith(note) if note else job.error is None
 
 
-async def test_missing_ffmpeg_returns_message(tmp_path, monkeypatch):
+async def test_missing_ffmpeg_returns_message(tmp_path, file_server, monkeypatch):
     async with Manager(tmp_path / "j.db") as manager:
-        job_id = await _auto_job(tmp_path, manager)
+        _auto_on(manager)
         monkeypatch.setenv("GRABBIT_FFMPEG", str(tmp_path / "no-such-ffmpeg"))
-        note = await manager._queue._compress(job_id)
-        assert note.startswith("Auto-compress failed") and "ffmpeg" in note
+        error = manager.get(await _download(manager, file_server, tmp_path)).error
+        assert error.startswith("Auto-compress failed") and "ffmpeg" in error
 
 
-async def test_skipped_auto_compress_is_silent(tmp_path, monkeypatch):
+async def test_compressing_holds_no_download_slot_and_survives_a_restart(
+    tmp_path, file_server, monkeypatch
+):
+    gate = asyncio.Event()  # the first compression never ends by itself
+    seen = _fake_compress(monkeypatch, compress.Result("skipped", "test"), gate)
     async with Manager(tmp_path / "j.db") as manager:
-        job_id = await _auto_job(tmp_path, manager)
+        manager.max_jobs = 1
+        _auto_on(manager)
+        first = manager.add(file_server.url("1mb.bin"), None, tmp_path)
+        second = manager.add(file_server.url("1mb.bin"), None, tmp_path)
+        await until(lambda: manager.get(second).status == "done")
+        assert len(seen) == 1 and manager.get(first).status == "done"  # one at a time
+    gate.set()
+    async with Manager(tmp_path / "j.db") as manager:
+        await asyncio.wait_for(manager.wait_idle(), 30)
+        assert not any(job.compress_queued for job in manager.list())
+    assert len(seen) == 3  # the interrupted one again, then the one that waited
 
-        async def skipped(*a, **k):
-            return compress.Result("skipped", "no smaller")
 
-        monkeypatch.setattr("grabbit.core.queue.compress_video", skipped)
-        assert await manager._queue._compress(job_id) == ""
+async def test_removing_a_job_being_compressed_stops_that_one_only(
+    tmp_path, file_server, monkeypatch
+):
+    gate = asyncio.Event()
+    seen = _fake_compress(monkeypatch, compress.Result("skipped", "test"), gate)
+    async with Manager(tmp_path / "j.db") as manager:
+        manager.max_jobs = 1  # so that the first one added is the first to be compressed
+        _auto_on(manager)
+        first = manager.add(file_server.url("1mb.bin"), None, tmp_path)
+        second = manager.add(file_server.url("1mb.bin"), None, tmp_path)
+        await until(lambda: manager.get(second).status == "done" and len(seen) == 1)
+        await asyncio.wait_for(manager.remove(first), 5)
+        await until(lambda: len(seen) == 2)
+        gate.set()
+        await asyncio.wait_for(manager.wait_idle(), 30)
 
 
 def test_compress_tab_preset_is_independent():
@@ -266,25 +304,15 @@ def test_compress_tab_preset_is_independent():
     assert Settings.from_json('{"compress_tab": "bogus"}') == Settings()
 
 
-async def test_auto_compress_uses_settings_preset_not_tab(tmp_path, monkeypatch):
-    seen = []
-
-    async def fake(src, preset, *a, **k):
-        seen.append(preset)
-        return compress.Result("skipped", "test")
-
-    monkeypatch.setattr("grabbit.core.queue.compress_video", fake)
-    monkeypatch.setenv("GRABBIT_FFMPEG", sys.executable)  # any existing executable
+async def test_auto_compress_uses_settings_preset_not_tab(tmp_path, file_server, monkeypatch):
+    seen = _fake_compress(monkeypatch, compress.Result("skipped", "test"))
     async with Manager(tmp_path / "j.db") as manager:
-        job_id = manager.add("http://127.0.0.1:1/x.mp4", dest=tmp_path)
-        manager._db.update(job_id, status="running", path=str(tmp_path / "x.mp4"))
-        (tmp_path / "x.mp4.part").write_bytes(b"x")
         settings = manager.settings
         settings.compress, settings.compress_tab = "small", "light"
         settings.compress_after_download = True
         manager.save_settings(settings)
-        await manager._queue._compress(job_id)
-    assert seen == ["small"]
+        await _download(manager, file_server, tmp_path)
+    assert [preset for _, preset in seen] == ["small"]
 
 
 async def test_queued_preset_is_read_at_run_time(tmp_path, monkeypatch):

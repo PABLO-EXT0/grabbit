@@ -12,12 +12,13 @@ from pathlib import Path
 
 import httpx
 
+from . import media
 from .categories import category
 from .compressq import CompressEvent, CompressQueue
-from .db import Database, Job
+from .db import Database, Job, Segment
 from .osutil import data_dir, find_tool
 from .probe import filename_from
-from .queue import Event, JobQueue, QueueEvent, quality_capable
+from .queue import Event, JobQueue, QueueEvent, quality_capable, site_of
 from .rules import SiteRule, find_rule
 from .schedule import is_active
 from .settings import COMPRESS, SPEED_PRESETS, Settings, normalize_host, normalize_site_order
@@ -31,6 +32,7 @@ __all__ = [
     "Job",
     "Manager",
     "QueueEvent",
+    "Segment",
     "Settings",
     "link_kind",
 ]
@@ -102,6 +104,8 @@ class Manager:
         )
         self._queue.refresh_settings()
         self._compress = CompressQueue(self._db, self._queue._lock)
+        self._queue.compress_job = self._compress.auto
+        self._queue.compressing = lambda: self._compress.busy
 
     async def __aenter__(self):
         self.start()
@@ -112,6 +116,7 @@ class Manager:
 
     def start(self) -> None:
         self._queue.start()
+        self._compress.restore()  # what was waiting or running when Grabbit last stopped
 
     async def close(self) -> None:
         await self._compress.close()
@@ -146,7 +151,10 @@ class Manager:
         self._compress.unsubscribe(queue)
 
     async def wait_idle(self) -> None:
+        """Return once all downloads and the compressions after them have ended."""
         await self._queue.wait_idle()
+        while self._compress.busy:  # noqa: ASYNC110 - a short, rare wait
+            await asyncio.sleep(0.02)
 
     def add(
         self,
@@ -265,6 +273,7 @@ class Manager:
 
         A finished file stays, unless `delete_file` is set.
         """
+        await self._compress.drop(job_id)
         await self._queue.remove(job_id, delete_file)
 
     def redownload(self, job_id: int) -> None:
@@ -320,6 +329,10 @@ class Manager:
             apply_rules=False,
         )
 
+    def go_first(self, job_id: int) -> None:
+        """Start this download before the others that wait (resuming it if paused or failed)."""
+        self._queue.go_first(job_id)
+
     def rename(self, job_id: int, name: str) -> None:
         """Rename a finished download's file. Raises ValueError or OSError."""
         self._queue.rename(job_id, name)
@@ -329,13 +342,13 @@ class Manager:
         self._queue.hold(held)
 
     async def check_files(self) -> set[int]:
-        """Cancel unfinished jobs whose .part file was deleted; return finished jobs whose
-        file is missing. Call it every few seconds."""
+        """Mark unfinished jobs whose .part file was deleted as failed; return finished jobs
+        whose file is missing. Call it every few seconds."""
         return await self._queue.check_files()
 
     def find_duplicates(self, url: str) -> list[Job]:
         """Jobs for exactly this URL, except cancelled ones."""
-        return [j for j in self._db.list() if j.url == url and j.status != "cancelled"]
+        return [j for j in self._db.by_url(url) if j.status != "cancelled"]
 
     def can_use_ytdlp(self, job: Job) -> bool:
         """Whether to offer yt-dlp: a stream that failed (not for DRM) and its page is known."""
@@ -348,6 +361,25 @@ class Manager:
     def get(self, job_id: int) -> Job:
         return self._db.get(job_id)
 
+    def segments(self, job_id: int) -> list[Segment]:
+        """The byte ranges a segmented download is made of and how far each one is (`start`,
+        `stop` exclusive or None, `done`); empty before it starts and for streams."""
+        return self._db.segments(job_id)
+
+    async def thumbnail(self, job_id: int, max_width: int = 1280) -> bytes | None:
+        """A PNG frame of a finished video (or a song's cover); None if there is none."""
+        job = self._db.get(job_id)
+        if job.status != "done" or not job.path:
+            return None
+        return await media.frame(job.path, max_width)
+
+    async def duration(self, job_id: int) -> float | None:
+        """A finished video's or song's length in seconds; None if it can't be told."""
+        job = self._db.get(job_id)
+        if job.status != "done" or not job.path:
+            return None
+        return await media.duration(job.path)
+
     def list(self) -> list[Job]:
         self._queue.recover()
         return self._db.list()
@@ -358,7 +390,7 @@ class Manager:
 
     def links_waiting(self) -> int:
         """How many jobs still wait for the browser's link."""
-        return sum(j.link_state in ("need", "asked") for j in self._db.list("queued"))
+        return self._db.count("queued", ("need", "asked"))
 
     def attach_link(self, job_id: int, url: str, headers: Mapping[str, str] | None = None) -> None:
         """Give a waiting job the file's own address; it starts as soon as a slot is free."""
@@ -380,21 +412,13 @@ class Manager:
 
     def rate_limit_wait(self, job: Job) -> float:
         """Seconds a queued job waits because its site is rate-limiting (0 if it doesn't)."""
-        from .queue import site_of
-
-        return self._queue.cooldown_left(site_of(job)) if job.status == "queued" else 0.0
+        if job.status != "queued" or not self._queue.cooling:
+            return 0.0
+        return self._queue.cooldown_left(site_of(job))
 
     def already_have(self, page_url: str | None) -> bool:
         """True if the video on this page was downloaded before or is queued or running now."""
-        from .db import page_key
-
-        key = page_key(page_url)
-        if not key:
-            return False
-        if self._db.is_finished(page_url):
-            return True
-        live = {"queued", "running", "paused"}
-        return any(j.status in live and page_key(j.page_url) == key for j in self._db.list())
+        return self._db.is_finished(page_url) or self._db.has_page(page_url)
 
     def active(self) -> list[int]:
         """Ids of the jobs this manager is downloading right now."""
@@ -590,18 +614,6 @@ class Manager:
         if value and not os.path.isfile(value):
             raise ValueError(f"no such file: {value}")
         self._db.set_setting("cookies_file", value)
-
-    @property
-    def pace_gap(self) -> float:
-        """Seconds kept between starts on the same site (jittered); 0, the default, for none."""
-        try:
-            return max(0.0, float(self._db.setting("pace_gap", "0")))
-        except ValueError:
-            return 0.0
-
-    @pace_gap.setter
-    def pace_gap(self, seconds: float) -> None:
-        self._db.set_setting("pace_gap", str(max(0.0, float(seconds))))
 
 
 def link_kind(url: str) -> str:
