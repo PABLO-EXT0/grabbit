@@ -160,6 +160,9 @@ class FileMap(QWidget):
                     painter.fillRect(part, QColor(theme.ACCENT))
 
 
+LOW = 480  # a window this low has no room for the biggest letters
+
+
 class _Title(QWidget):
     """The download's title, as large as fits: up to three lines, then cut with an ellipsis."""
 
@@ -198,6 +201,8 @@ class _Title(QWidget):
     def arrange(self) -> None:
         window = self.window()
         big = max(30, min(80, round(min(window.width() / 17, window.height() / 9.5))))
+        if window.height() < LOW:
+            big = min(big, 30)
         lines, font = self._lines(big)
         while len(lines) > 2 and big > 28:
             big = round(big * 0.86)
@@ -580,15 +585,28 @@ class NowPage(QWidget):
         self.facts.setVisible(not self._narrow)
         self.percent.setVisible(show.share is not None)
         if show.share is not None:
-            size = 58 if self._narrow else max(56, min(128, self.height() // 6))
+            self._size_percent()
+        self.map.setVisible(show.status != "done")
+        self.map.show_parts(show.filled, show.marks)
+
+    def _size_percent(self) -> None:
+        """The big number, as large as the window's height leaves room for."""
+        show = self.current
+        if show is not None and show.share is not None:
+            low = self.window().height() < LOW
+            size = 38 if low else 58 if self._narrow else max(56, min(128, self.height() // 6))
             self.percent.setText(
                 f"<span style=\"font-family:'{theme.DISPLAY}'; font-weight:700; "
                 f'font-size:{size}px">{int(show.share * 100)}</span>'
                 f"<span style=\"font-family:'{theme.DISPLAY}'; font-weight:700; "
                 f'font-size:{size // 3}px">%</span>'
             )
-        self.map.setVisible(show.status != "done")
-        self.map.show_parts(show.filled, show.marks)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if event.size().height() != event.oldSize().height():
+            self.title.arrange()
+            self._size_percent()
 
     def show_links(self, count: int, source: str, title: str, quality: int, why: str) -> None:
         """The field holds `count` links: what is about to be added, and in which quality."""
