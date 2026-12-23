@@ -73,8 +73,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val jobs: StateFlow<List<DownloadJob>> = downloadManager.jobs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    private val look = com.grabbit.android.data.prefs.LookMemory(app)
+
     val settings: StateFlow<GrabbitSettings> = settingsRepo.settings
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), GrabbitSettings())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), GrabbitSettings(themeMode = look.last()))
 
     val listPrefs: StateFlow<ListPrefs> = settingsRepo.listPrefs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ListPrefs())
@@ -143,6 +145,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, BrowserState())
 
     init {
+        viewModelScope.launch {
+            settingsRepo.settings.map { it.themeMode }.distinctUntilChanged().collect(look::remember)
+        }
         viewModelScope.launch {
             settingsRepo.settings.map { it.siteOrder }.distinctUntilChanged().collect { order ->
                 downloadManager.setSiteOrder(order)

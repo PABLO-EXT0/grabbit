@@ -17,7 +17,11 @@ import kotlinx.coroutines.flow.map
 
 internal val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "grabbit_settings")
 
+/** Stored by name. */
 enum class ThemeMode { AUTO, DARK, LIGHT }
+
+/** What was stored. It was only ever written when someone picked a look, so nothing stored means the system's. */
+internal fun storedTheme(raw: String?): ThemeMode = ThemeMode.entries.firstOrNull { it.name == raw } ?: ThemeMode.AUTO
 
 /** Re-encode finished videos; [bitsPerPixel] sets the target bitrate (0 = off). */
 enum class CompressMode(val label: String, val bitsPerPixel: Double) {
@@ -36,7 +40,7 @@ data class GrabbitSettings(
     val playlistLimit: Int = 200,
     val wifiOnly: Boolean = false,
     val checkUpdates: Boolean = true,
-    val themeMode: ThemeMode = ThemeMode.DARK,
+    val themeMode: ThemeMode = ThemeMode.AUTO,
     val compress: CompressMode = CompressMode.OFF, // auto-compress after download
     val compressTab: CompressMode? = null, // Compress screen's own preset; null follows [compress]
     val keepAwake: Boolean = false,
@@ -87,7 +91,7 @@ class SettingsRepository(private val context: Context) {
             playlistLimit = prefs[Keys.PLAYLIST_LIMIT] ?: 200,
             wifiOnly = prefs[Keys.WIFI_ONLY] ?: false,
             checkUpdates = prefs[Keys.CHECK_UPDATES] ?: true,
-            themeMode = ThemeMode.entries.firstOrNull { it.name == prefs[Keys.THEME_MODE] } ?: ThemeMode.DARK,
+            themeMode = storedTheme(prefs[Keys.THEME_MODE]),
             compress = CompressMode.entries.firstOrNull { it.name == prefs[Keys.COMPRESS] } ?: CompressMode.OFF,
             compressTab = CompressMode.entries.firstOrNull { it.name == prefs[Keys.COMPRESS_TAB] && it != CompressMode.OFF },
             keepAwake = prefs[Keys.KEEP_AWAKE] ?: false,

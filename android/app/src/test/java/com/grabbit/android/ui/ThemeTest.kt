@@ -3,16 +3,29 @@ package com.grabbit.android.ui
 import androidx.compose.ui.graphics.Color
 import com.grabbit.android.data.prefs.GrabbitSettings
 import com.grabbit.android.data.prefs.ThemeMode
+import com.grabbit.android.data.prefs.storedTheme
 import com.grabbit.android.ui.theme.DarkPalette
+import com.grabbit.android.ui.theme.DayPalette
 import com.grabbit.android.ui.theme.LightPalette
+import com.grabbit.android.ui.theme.NightPalette
+import com.grabbit.android.ui.theme.isNight
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ThemeTest {
     @Test
-    fun themeDefaultsToDark() {
-        assertEquals(ThemeMode.DARK, GrabbitSettings().themeMode)
+    fun themeFollowsTheSystemUnlessChosen() {
+        assertEquals(ThemeMode.AUTO, GrabbitSettings().themeMode)
+        assertEquals(ThemeMode.AUTO, storedTheme(null))
+        assertEquals(ThemeMode.AUTO, storedTheme("SEPIA"))
+        assertEquals(ThemeMode.DARK, storedTheme("DARK"))
+        assertEquals(ThemeMode.LIGHT, storedTheme("LIGHT"))
+        assertTrue(isNight(ThemeMode.AUTO, systemDark = true))
+        assertFalse(isNight(ThemeMode.AUTO, systemDark = false))
+        assertFalse(isNight(ThemeMode.LIGHT, systemDark = true))
+        assertTrue(isNight(ThemeMode.DARK, systemDark = false))
     }
 
     @Test
@@ -22,19 +35,22 @@ class ThemeTest {
 
     @Test
     fun palettesMatchTokens() {
-        assertEquals(Color(0xFF0B090E), DarkPalette.bg)
-        assertEquals(Color(0xFFFF4A8D), DarkPalette.accent)
-        assertEquals(Color(0xFF23000F), DarkPalette.onAccent)
-        assertEquals(DarkPalette, LightPalette)
-        assertTrue(DarkPalette.dark && LightPalette.dark)
+        assertEquals(Color(0xFFFFFFFF), DayPalette.bg)
+        assertEquals(Color(0xFF14142B), DayPalette.text)
+        assertEquals(Color(0xFF0B0B1C), NightPalette.bg)
+        assertEquals(NightPalette, DarkPalette)
+        assertEquals(DayPalette, LightPalette)
+        assertTrue(NightPalette.dark)
+        assertFalse(DayPalette.dark)
     }
 
     @Test
     fun surfacesAreFlat() {
-        assertEquals(Color(0xFF1A171F), DarkPalette.glass)
-        assertEquals(Color(0xFF1A171F), DarkPalette.glassStrong)
-        assertEquals(Color.Transparent, DarkPalette.glow)
-        assertEquals(Color.Transparent, DarkPalette.edge)
-        assertEquals(DarkPalette.glass, LightPalette.glass)
+        for (p in listOf(DayPalette, NightPalette)) {
+            assertEquals(p.surface, p.glass)
+            assertEquals(p.surface, p.glassStrong)
+            assertEquals(Color.Transparent, p.glow)
+            assertEquals(Color.Transparent, p.edge)
+        }
     }
 }
