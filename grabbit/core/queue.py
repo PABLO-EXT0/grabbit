@@ -32,7 +32,7 @@ from .ratelimit import TokenBucket
 from .rules import find_rule
 from .schedule import is_active
 from .segmenter import download, part_path, parts_dir, unique_path
-from .settings import KEY, SPEED_PRESET_LIMITS, Settings, normalize_host
+from .settings import KEY, Settings, normalize_host
 from .streams.base import StreamError
 from .streams.download import download_stream
 from .streams.ytdlp import download_link, download_ytdlp, usable
@@ -185,6 +185,7 @@ class JobQueue:
         self._raw: str | None = None
         self.bucket = TokenBucket()  # the active profile's cap, for every job
         self.profile_buckets: dict[str, TokenBucket] = {}  # caps a site rule gave some jobs
+        self.job_buckets: dict[int, TokenBucket] = {}  # each job's own cap, changed live
         self._on_schedule = True
         self._ran = False
         self.queue_subscribers: set[asyncio.Queue] = set()
@@ -215,18 +216,27 @@ class JobQueue:
             return
         self._raw = raw
         self.settings = Settings.from_json(raw) if raw else Settings()
-        limit = self.settings.profile().limit
-        preset_limit = SPEED_PRESET_LIMITS.get(self.settings.speed_preset, 0)
-        if preset_limit > 0:
-            limit = min(limit, preset_limit) if limit > 0 else preset_limit
-        self.bucket.set_rate(limit)
+        self.bucket.set_rate(self.settings.limit())
         for profile in self.settings.profiles:
             bucket = self.profile_buckets.setdefault(profile.name, TokenBucket())
             bucket.set_rate(profile.limit)
 
     def limiters(self, job: Job) -> tuple[TokenBucket, ...]:
         extra = self.profile_buckets.get(job.speed_profile or "")
-        return (self.bucket, extra) if extra else (self.bucket,)
+        own = self.job_buckets.setdefault(job.id, TokenBucket())
+        return (self.bucket, extra, own) if extra else (self.bucket, own)
+
+    def job_limit(self, job_id: int) -> int:
+        bucket = self.job_buckets.get(job_id)
+        return bucket.rate if bucket else 0
+
+    def set_job_limit(self, job_id: int, limit: int) -> None:
+        """Cap one download's speed (0: no cap of its own), also while it runs. It holds
+        until the download ends or Grabbit is closed."""
+        job = self.db.get(job_id)
+        if job.status in FINISHED:
+            raise ValueError(f"job {job_id} is {job.status}")
+        self.job_buckets.setdefault(job_id, TokenBucket()).set_rate(limit)
 
     @property
     def blocked(self) -> bool:
@@ -531,6 +541,18 @@ class JobQueue:
         with self.db.transaction():
             self.db.update(job_id, priority=self.db.top_priority() + 1)
         self.emit(job_id)
+        self._wake.set()
+
+    def line_up(self, job_ids: list[int]) -> None:
+        """Put these waiting downloads in front of the others that wait, in this order.
+        Whatever stopped waiting in the meantime is left alone."""
+        with self.db.transaction():
+            top = self.db.top_priority()
+            for place, job_id in enumerate(reversed(job_ids), 1):
+                self.db.update(job_id, only_if="queued", priority=top + place)
+        for job_id in job_ids[:1]:
+            with suppress(KeyError):
+                self.emit(job_id)
         self._wake.set()
 
     def rename(self, job_id: int, name: str) -> None:
@@ -1103,6 +1125,8 @@ class JobQueue:
                 self.db.update(job_id, status="queued")
             elif status == "cancelled":
                 self._discard(job_id)
+            if status in FINISHED:
+                self.job_buckets.pop(job_id, None)
             self.emit(job_id)
         finally:
             self._first_reply.pop(job_id, None)

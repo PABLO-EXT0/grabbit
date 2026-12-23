@@ -86,6 +86,9 @@ class Settings:
     compress_after_download: bool = False  # re-encode right after each download (else on demand)
     site_order: list[str] = field(default_factory=list)
     speed_preset: str = "full"
+    # A cap set by hand, in bytes per second (0: none). A field of its own, not a preset or a
+    # profile: older versions sharing the database ignore it, and it replaces nobody's profile.
+    speed_limit: int = 0
     default_site_jobs: int = 0  # 0 follows global max_jobs; else 1..10
     site_concurrency: dict[str, int] = field(default_factory=dict)  # normalized host -> 1..10
 
@@ -117,6 +120,12 @@ class Settings:
         if self.speed_preset not in SPEED_PRESETS:
             raise ValueError(f"speed_preset must be one of {', '.join(SPEED_PRESETS)}")
         if (
+            isinstance(self.speed_limit, bool)
+            or not isinstance(self.speed_limit, int)
+            or self.speed_limit < 0
+        ):
+            raise ValueError("speed_limit must be a number of bytes, 0 or more")
+        if (
             isinstance(self.default_site_jobs, bool)
             or not isinstance(self.default_site_jobs, int)
             or not 0 <= self.default_site_jobs <= 10
@@ -132,6 +141,16 @@ class Settings:
         """The named profile (default: the active one); unknown names mean unlimited."""
         name = name or self.active_profile
         return next((p for p in self.profiles if p.name == name), SpeedProfile(UNLIMITED, 0))
+
+    def limit(self) -> int:
+        """The cap in force, in bytes per second; 0 for none. The lowest of the active
+        profile's, the preset's and the one set by hand."""
+        caps = (
+            self.profile().limit,
+            SPEED_PRESET_LIMITS.get(self.speed_preset, 0),
+            self.speed_limit,
+        )
+        return min((cap for cap in caps if cap > 0), default=0)
 
     def to_json(self) -> str:
         data = _plain(self)
