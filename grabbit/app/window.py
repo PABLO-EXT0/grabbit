@@ -261,38 +261,38 @@ class _Style(QProxyStyle):
 
 
 def apply_palette(app: QApplication, palette: theme.Palette | None = None) -> None:
-    """Style the whole application from the dark palette, the only one."""
+    """Style the whole application from a palette (default: the active one)."""
     from PySide6.QtGui import QPalette
 
-    dark = theme.DARK if palette is None else palette
+    look = palette or theme.current()
     theme.load_fonts()
-    sheet = theme.stylesheet(dark)
-    if app.property("_grabbit_palette") == dark.name and app.styleSheet() == sheet:
+    sheet = theme.stylesheet(look)
+    if app.property("_grabbit_palette") == look.name and app.styleSheet() == sheet:
         return
-    app.setProperty("_grabbit_palette", dark.name)
+    app.setProperty("_grabbit_palette", look.name)
     if not app.property("_grabbit_style"):  # once: replacing a style in use crashes Qt
         app.setProperty("_grabbit_style", True)
         app.setStyle(_Style("Fusion"))
     qt = QPalette()
     Role = QPalette.ColorRole
     for role, color in {
-        Role.Window: dark.surface,
-        Role.WindowText: dark.text,
-        Role.Base: dark.bg,
-        Role.AlternateBase: dark.surface,
-        Role.Text: dark.text,
-        Role.PlaceholderText: dark.muted,
-        Role.Button: dark.elevated,
-        Role.ButtonText: dark.text,
-        Role.ToolTipBase: dark.surface,
-        Role.ToolTipText: dark.text,
-        Role.Highlight: dark.accent,
-        Role.HighlightedText: dark.on_accent,
-        Role.Link: dark.accent_ink,
+        Role.Window: look.surface,
+        Role.WindowText: look.text,
+        Role.Base: look.bg,
+        Role.AlternateBase: look.surface,
+        Role.Text: look.text,
+        Role.PlaceholderText: look.muted,
+        Role.Button: look.elevated,
+        Role.ButtonText: look.text,
+        Role.ToolTipBase: look.surface,
+        Role.ToolTipText: look.text,
+        Role.Highlight: look.accent,
+        Role.HighlightedText: look.on_accent,
+        Role.Link: look.accent_ink,
     }.items():
         qt.setColor(role, QColor(color))
     for role in (Role.WindowText, Role.Text, Role.ButtonText):
-        qt.setColor(QPalette.ColorGroup.Disabled, role, QColor(dark.muted))
+        qt.setColor(QPalette.ColorGroup.Disabled, role, QColor(look.muted))
     app.setPalette(qt)
     app.setStyleSheet(sheet)
 
@@ -523,6 +523,7 @@ class MainWindow(QMainWindow):
         self.watch_action.setCheckable(True)
         self.watch_action.setChecked(service.settings.clipboard_watch)
         QApplication.clipboard().dataChanged.connect(self._clipboard_changed)
+        QApplication.styleHints().colorSchemeChanged.connect(self._apply_theme)
         self._fill_list_row()
         self.table.cellDoubleClicked.connect(self._double_clicked)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -1620,13 +1621,15 @@ class MainWindow(QMainWindow):
             bar.setFormat("%p%")
         cell.label.setText(bar.text())
 
-    # --- theme (dark mode only), speed profiles, pages
+    # --- theme, speed profiles, pages
 
     def _apply_theme(self) -> None:
-        if self._applied_theme == "dark":
+        """Follow the theme setting, and the system while that is "auto"; polled by refresh()."""
+        palette = theme.set_mode(self.service.manager.settings.theme)
+        if self._applied_theme == palette.name:
             return
-        self._applied_theme = "dark"
-        apply_palette(QApplication.instance(), theme.DARK)
+        self._applied_theme = palette.name
+        apply_palette(QApplication.instance(), palette)
         self._drawn.clear()  # row colours follow the palette
 
     def _fill_profiles(self) -> None:

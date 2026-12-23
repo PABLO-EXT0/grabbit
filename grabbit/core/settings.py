@@ -10,7 +10,7 @@ from .rules import SiteRule
 from .schedule import ON_FINISH, ScheduleRule
 
 KEY = "settings"
-THEMES = ("dark",)  # stored "auto" and "light" of older versions load as this
+THEMES = ("auto", "light", "dark")  # auto follows the system
 COMPRESS = ("off", "light", "balanced", "small")
 SPEED_PRESETS = ("full", "half", "quiet")
 UNLIMITED = "Unlimited"
@@ -80,7 +80,7 @@ class Settings:
     schedule: list[ScheduleRule] = field(default_factory=list)  # empty: always on
     on_queue_finish: str = "none"  # one of schedule.ON_FINISH
     site_rules: list[SiteRule] = field(default_factory=list)  # the first match wins
-    theme: str = "dark"
+    theme: str = "auto"
     compress: str = "off"  # re-encode finished videos to H.265; one of COMPRESS: the default preset
     compress_tab: str = ""  # the Compress tab's own preset; "" follows `compress`
     compress_after_download: bool = False  # re-encode right after each download (else on demand)
@@ -135,6 +135,7 @@ class Settings:
 
     def to_json(self) -> str:
         data = _plain(self)
+        data["look"] = self.theme  # marks the theme as chosen: see from_json
         return json.dumps(data, sort_keys=True)
 
     @classmethod
@@ -155,6 +156,9 @@ class Settings:
                 "site_concurrency": normalize_site_concurrency,
                 "theme": lambda v: v if v in THEMES else default.theme,
             }
+            # Versions with only a dark look saved "dark" for everybody: that was no choice.
+            if "look" not in data and data.get("theme") == "dark":
+                data.pop("theme")
             values = {}
             for key in default.__dataclass_fields__:
                 if key in data:

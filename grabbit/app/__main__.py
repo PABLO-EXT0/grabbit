@@ -27,9 +27,9 @@ from .window import MainWindow, apply_palette
 log = logging.getLogger("grabbit.app")
 
 
-def dark_theme(app: QApplication) -> None:
+def first_theme(app: QApplication) -> None:
     """The first look, before the settings are read; the window follows the saved theme."""
-    apply_palette(app, theme.DARK)
+    apply_palette(app, theme.set_mode("auto"))
 
 
 async def run(
@@ -126,7 +126,7 @@ def main() -> int:
     app.setDesktopFileName("grabbit")
     app.setWindowIcon(app_icon())
     _log_to_file()
-    dark_theme(app)
+    first_theme(app)
     loop = qasync.QEventLoop(app)
     asyncio.set_event_loop(loop)
     with loop:
