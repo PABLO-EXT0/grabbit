@@ -88,7 +88,7 @@ object Leader {
 
         paint.color = 0xFFFFFFFF.toInt()
         paint.textAlign = Paint.Align.CENTER
-        paint.typeface = runCatching { ResourcesCompat.getFont(context, R.font.grabbit_display_bold) }.getOrNull()
+        paint.typeface = runCatching { ResourcesCompat.getFont(context, R.font.familjen_grotesk) }.getOrNull()
         paint.textSize = unit * when (label.length) { 0, 1 -> 230f; 2 -> 170f; 3 -> 120f; 4 -> 92f; else -> 74f }
         canvas.drawText(label, x, y - (paint.ascent() + paint.descent()) / 2, paint)
 
