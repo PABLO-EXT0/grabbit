@@ -295,6 +295,7 @@ def apply_palette(app: QApplication, palette: theme.Palette | None = None) -> No
         qt.setColor(QPalette.ColorGroup.Disabled, role, QColor(look.muted))
     app.setPalette(qt)
     app.setStyleSheet(sheet)
+    art.repaint_icons()
 
 
 CLIP_REOFFER = 60.0  # seconds before a dismissed copied link may be offered again
@@ -404,6 +405,9 @@ class MainWindow(QMainWindow):
             page.chosen.connect(self.focus_job)
             page.menu.connect(self._stage_menu)
         self.history.clear_requested.connect(self._clear_completed)
+        self.history.folder_requested.connect(self._stage_folder)
+        self.history.again_requested.connect(self._stage_toggle)
+        self.history.remove_requested.connect(self._stage_remove)
         self.sites_page.order_changed.connect(self.refresh)
         self.sites_page.only_requested.connect(self._only_site)
         self.sites_page.others_requested.connect(self._other_sites)
@@ -981,6 +985,10 @@ class MainWindow(QMainWindow):
     def _stage_folder(self, job_id: int) -> None:
         self.select_job(job_id)
         self._open_folder()
+
+    def _stage_remove(self, job_id: int) -> None:
+        self.select_job(job_id)
+        self._remove()
 
     # --- what the other pages ask for
 

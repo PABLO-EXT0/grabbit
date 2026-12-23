@@ -111,6 +111,17 @@ INKS = (
     ("sky", "#0093D6"),
     ("moss", "#5E8C00"),
 )
+# The same inks as pale, light, full and deep, chosen to print well over each other.
+TONES = (
+    ("#C9D3FF", "#7F97FF", "#2547F4", "#1428C4"),
+    ("#FFD2C4", "#FF9A7D", "#FF5A3C", "#DB2D2A"),
+    ("#FFE7AE", "#FFD05C", "#FFB60A", "#EE8A00"),
+    ("#BDEBDB", "#5CCBA8", "#00A37A", "#007A62"),
+    ("#E3CBF4", "#B983E0", "#8A2BC2", "#601A97"),
+    ("#FFC9E4", "#F583BE", "#E0218A", "#AB0F64"),
+    ("#C6EBFF", "#6CCBF7", "#0093D6", "#0068A3"),
+    ("#DCEBB4", "#A3C44E", "#5E8C00", "#426400"),
+)
 
 _active = DAY
 _NAMES = {
@@ -148,15 +159,37 @@ def ink_for(host: str) -> str:
     return INKS[ink_index(host)][1]
 
 
+def tones_for(host: str) -> tuple[str, str, str, str]:
+    """A site's ink as four tones: pale, light, full and deep."""
+    return TONES[ink_index(host)]
+
+
+def _light(color: str) -> float:
+    parts = [int(color[at : at + 2], 16) / 255 for at in (1, 3, 5)]
+    parts = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in parts]
+    return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+
+
+def contrast(one: str, other: str) -> float:
+    """The contrast ratio of two "#RRGGBB" colours, 1 to 21."""
+    low, high = sorted((_light(one), _light(other)))
+    return (high + 0.05) / (low + 0.05)
+
+
 def on_ink(ink: str) -> str:
     """Black or white, whichever reads better on `ink`."""
-    linear = []
-    for at in (1, 3, 5):
-        part = int(ink[at : at + 2], 16) / 255
-        linear.append(part / 12.92 if part <= 0.04045 else ((part + 0.055) / 1.055) ** 2.4)
-    light = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
-    white, dark = 1.05 / (light + 0.05), (light + 0.05) / 0.058
-    return "#FFFFFF" if white >= 4.5 or white > dark else DAY.text
+    return "#FFFFFF" if contrast("#FFFFFF", ink) >= contrast(DAY.text, ink) else DAY.text
+
+
+def pool_for(host: str) -> tuple[str, str]:
+    """A ground in a site's ink for ordinary text, and the colour of that text."""
+    ink = ink_for(host)
+    on = on_ink(ink)
+    while contrast(on, ink) < 4.5:  # a touch deeper or paler, until small words read well
+        step = 0.96 if on == "#FFFFFF" else 1.04
+        parts = (min(255, round(int(ink[at : at + 2], 16) * step)) for at in (1, 3, 5))
+        ink = "#{:02X}{:02X}{:02X}".format(*parts)
+    return ink, on
 
 
 def load_fonts() -> None:
@@ -201,6 +234,21 @@ def set_mode(mode: str) -> Palette:
         )
     _active = resolve(mode)
     return _active
+
+
+def still() -> bool:
+    """Whether the system asks for less motion: then nothing travels, sways or fades."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QGuiApplication
+
+    app = QGuiApplication.instance()
+    if app is None:
+        return True
+    style = app.styleHints()  # held: PySide frees what hangs on it with it
+    try:
+        return style.accessibility().motionPreference() == Qt.MotionPreference.ReducedMotion
+    except (AttributeError, RuntimeError):  # an older Qt does not know
+        return False
 
 
 def status_color(status: str, palette: Palette | None = None) -> str:
@@ -413,6 +461,12 @@ QPlainTextEdit:focus, QTextEdit:focus {{
 QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled {{
     color: {p.faint};
     border-bottom-color: {p.border};
+}}
+QLineEdit QToolButton {{
+    background: transparent;
+    border: 0;
+    padding: 0;
+    min-height: 0;
 }}
 QTableWidget QLineEdit, QTableWidget QComboBox, QTableWidget QSpinBox,
 QTableWidget QDoubleSpinBox {{
