@@ -1,4 +1,5 @@
-"""Painting pictures the Big screen way: cut into tiles that sharpen as their bytes arrive.
+"""Drawing for River: printed covers, soft picture shapes, icons in the colour of the text, and
+the tiles of a picture that sharpen as their bytes arrive.
 
 Nothing here knows about downloads beyond "which share of the file is on the disk"; the pictures
 themselves come from `pictures.py`.
@@ -6,21 +7,22 @@ themselves come from `pictures.py`.
 
 from __future__ import annotations
 
-import hashlib
+import math
 from collections.abc import Iterable, Sequence
 from functools import lru_cache
 
-from PySide6.QtCore import QPointF, QRect, QRectF, Qt
+from PySide6.QtCore import QRect, QRectF, Qt
 from PySide6.QtGui import (
     QColor,
-    QConicalGradient,
     QFont,
+    QFontMetricsF,
+    QIcon,
     QImage,
-    QLinearGradient,
     QPainter,
-    QPen,
-    QRadialGradient,
+    QPainterPath,
+    QPixmap,
 )
+from PySide6.QtWidgets import QApplication
 
 from . import theme
 
@@ -28,15 +30,99 @@ Run = tuple[float, float]  # a filled part of the file, from and to, each 0 to 1
 WHOLE: tuple[Run, ...] = ((0.0, 1.0),)
 LOW_W, LOW_H = 32, 18  # the blocky version of a picture that is still arriving
 
-# Pairs of a dark and a light tone for the drawn stand-ins; a site always gets the same pair.
-TONES = (
-    ("#3A0A24", "#FF4A8D"),
-    ("#0D2436", "#4FB7FF"),
-    ("#2B1436", "#B98BFF"),
-    ("#36200A", "#FFAB40"),
-    ("#0C2B22", "#4BD8A0"),
-    ("#371212", "#FF7A5C"),
-)
+CORNER, BELLY = 4, 20  # a picture's shape: crisp above, round below, like a vessel
+
+
+# --- icons
+
+
+@lru_cache(maxsize=128)
+def _tinted(name: str, color: str) -> QIcon:
+    icon = QIcon()
+    for suffix, scale in (("", 1), ("@2x", 2)):
+        image = QImage(str(theme.ICONS / f"{name}{suffix}.png"))
+        if image.isNull():
+            continue
+        image = image.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+        painter = QPainter(image)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+        painter.fillRect(QRect(0, 0, image.width(), image.height()), QColor(color))
+        painter.end()
+        pixmap = QPixmap.fromImage(image)
+        pixmap.setDevicePixelRatio(scale)
+        icon.addPixmap(pixmap)
+    return icon
+
+
+def icon(name: str, role: str = "text") -> QIcon:
+    """An icon in a colour of the active palette: "text", "on_main", "muted", "danger", ..."""
+    return _tinted(name, getattr(theme.current(), role))
+
+
+def put_icon(button, name: str, role: str = "text") -> None:
+    """Give a button an icon that changes with the theme (see `repaint_icons`)."""
+    button.setProperty("inkIcon", name)
+    button.setProperty("inkRole", role)
+    button.setIcon(icon(name, role))
+
+
+def repaint_icons() -> None:
+    """After the palette changed: every icon given with `put_icon`, in the new colours."""
+    for widget in QApplication.allWidgets():
+        if name := widget.property("inkIcon"):
+            widget.setIcon(icon(name, widget.property("inkRole") or "text"))
+
+
+# --- shapes
+
+
+def vessel(rect: QRectF, belly: float = BELLY, corner: float = CORNER) -> QPainterPath:
+    """The outline of a picture: small corners above, large ones below."""
+    x, y, w, h = rect.x(), rect.y(), rect.width(), rect.height()
+    r, b = min(corner, w / 2, h / 2), min(belly, w / 2, h / 2)
+    path = QPainterPath()
+    path.moveTo(x + r, y)
+    path.lineTo(x + w - r, y)
+    path.arcTo(x + w - 2 * r, y, 2 * r, 2 * r, 90, -90)
+    path.lineTo(x + w, y + h - b)
+    path.arcTo(x + w - 2 * b, y + h - 2 * b, 2 * b, 2 * b, 0, -90)
+    path.lineTo(x + b, y + h)
+    path.arcTo(x, y + h - 2 * b, 2 * b, 2 * b, 270, -90)
+    path.lineTo(x, y + r)
+    path.arcTo(x, y, 2 * r, 2 * r, 180, -90)
+    path.closeSubpath()
+    return path
+
+
+def pool(rect: QRectF, wobble: float = 0.0) -> QPainterPath:
+    """A puddle that fills `rect`: a soft shape, never quite the same on two sides."""
+    x, y, w, h = rect.x(), rect.y(), rect.width(), rect.height()
+    r = min(64.0, w / 3, h / 3)
+    d = 7 + 2 * math.sin(wobble)
+    path = QPainterPath()
+    path.moveTo(x + r, y + d * 0.6)
+    path.cubicTo(x + w * 0.35, y - d * 0.4, x + w * 0.7, y, x + w - r, y + d * 0.3)
+    path.cubicTo(
+        x + w - r * 0.3, y + d * 0.5, x + w - d * 0.7, y + r * 0.35, x + w - d * 0.3, y + r
+    )
+    path.cubicTo(x + w + d * 0.1, y + h * 0.4, x + w, y + h * 0.65, x + w - d * 0.8, y + h - r)
+    path.cubicTo(
+        x + w - d * 1.4,
+        y + h - r * 0.3,
+        x + w - r * 0.35,
+        y + h - d * 0.4,
+        x + w - r,
+        y + h - d * 0.2,
+    )
+    path.cubicTo(x + w * 0.65, y + h, x + w * 0.3, y + h - d * 0.2, x + r, y + h - d * 0.6)
+    path.cubicTo(x + r * 0.3, y + h - d * 0.9, x + d, y + h - r * 0.35, x + d * 0.5, y + h - r)
+    path.cubicTo(x, y + h * 0.6, x + d * 0.1, y + h * 0.35, x + d * 0.6, y + r)
+    path.cubicTo(x + d, y + r * 0.3, x + r * 0.35, y + d, x + r, y + d * 0.6)
+    path.closeSubpath()
+    return path
+
+
+# --- tiles
 
 
 def runs(segments: Iterable, size: int | None) -> tuple[Run, ...]:
@@ -160,71 +246,66 @@ class Mosaic:
                     r.width() * sx,
                     r.height() * sy,
                 ),
-                QColor(255, 225, 238, int(200 * left)),
+                QColor(255, 255, 255, int(200 * left)),
             )
-
-
-def tones(site: str) -> tuple[QColor, QColor]:
-    pick = hashlib.sha1((site or "direct").encode()).digest()[0] % len(TONES)
-    return QColor(TONES[pick][0]), QColor(TONES[pick][1])
 
 
 @lru_cache(maxsize=64)
 def leader(site: str, label: str) -> QImage:
-    """The stand-in for a download without a picture: a frame of film leader, in the site's
-    colours, with `label` (a short word such as MP3) where the countdown number would be."""
+    """The stand-in for a download without a picture: a cover printed in the site's ink, with
+    `label` (a short word such as MP3) as large as it goes."""
     width, height = 1280, 720
-    dark, light = tones(site)
+    _, light, full, deep = theme.tones_for(site)
     image = QImage(width, height, QImage.Format.Format_RGB32)
     painter = QPainter(image)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    centre = QPointF(width * 0.5, height * 0.46)
-    glow = QRadialGradient(centre, width * 0.62)
-    glow.setColorAt(0, _mix(dark, light, 0.42))
-    glow.setColorAt(0.55, _mix(dark, light, 0.12))
-    glow.setColorAt(1, dark.darker(170))
-    painter.fillRect(image.rect(), glow)
-
-    sweep = QConicalGradient(centre, 90)  # the hand of the countdown, part of the way round
-    edge = _mix(dark, light, 0.6)
-    for at, alpha in ((0.0, 0), (0.34, 0), (0.3401, 40), (1.0, 150)):
-        edge.setAlpha(alpha)
-        sweep.setColorAt(at, edge)
+    painter.fillRect(image.rect(), QColor(full))
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(sweep)
-    painter.drawRect(image.rect())
-
-    line = QColor(255, 255, 255, 80)
-    painter.setPen(QPen(line, 3))
-    painter.drawLine(QPointF(0, centre.y()), QPointF(width, centre.y()))
-    painter.drawLine(QPointF(centre.x(), 0), QPointF(centre.x(), height))
-    painter.setBrush(Qt.BrushStyle.NoBrush)
-    for radius, weight in ((250, 9), (212, 4)):
-        painter.setPen(QPen(QColor(255, 255, 255, 190), weight))
-        painter.drawEllipse(centre, radius, radius)
-    disc = _mix(dark, light, 0.2)
-    disc.setAlpha(225)
-    painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(disc)
-    painter.drawEllipse(centre, 206, 206)
-
+    turn = len(label)
+    for color, level, swing, pace, phase, edge in (
+        (deep, 469, 69, 0.0054, 0, height),
+        (light, 165, 80, 0.0041, 2, 0),
+    ):
+        wave = QPainterPath()
+        wave.moveTo(0, edge)
+        for x in range(0, width + 20, 20):
+            wave.lineTo(x, level + swing * math.sin(x * pace + phase + turn))
+        wave.lineTo(width, edge)
+        wave.closeSubpath()
+        shade = QColor(color)
+        shade.setAlphaF(1 if edge else 0.5)
+        painter.setBrush(shade)
+        painter.drawPath(wave)
     font = QFont(theme.DISPLAY)
     font.setBold(True)
-    font.setPixelSize({1: 230, 2: 170, 3: 120, 4: 92}.get(len(label), 74))
+    font.setPixelSize(500)
+    font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 95)
+    room = QFontMetricsF(font).horizontalAdvance(label)
+    if room > width * 0.86:
+        font.setPixelSize(max(40, int(500 * width * 0.86 / room)))
     painter.setFont(font)
-    painter.setPen(QColor("#FFFFFF"))
-    painter.drawText(
-        QRectF(centre.x() - 206, centre.y() - 206, 412, 412), Qt.AlignmentFlag.AlignCenter, label
-    )
-    foot = QLinearGradient(0, height * 0.7, 0, height)
-    foot.setColorAt(0, QColor(11, 9, 14, 0))
-    foot.setColorAt(1, QColor(11, 9, 14, 150))
-    painter.fillRect(image.rect(), foot)
+    painter.setPen(QColor(theme.on_ink(full)))
+    painter.drawText(QRectF(0, 0, width, height), Qt.AlignmentFlag.AlignCenter, label)
     painter.end()
     return image
 
 
-def _mix(a: QColor, b: QColor, share: float) -> QColor:
-    return QColor(
-        *(round(x + (y - x) * share) for x, y in zip(a.getRgb()[:3], b.getRgb()[:3], strict=True))
+def pale(image: QImage, site: str) -> QImage:
+    """A picture as a pale print in its site's ink: how a file looks that is not there."""
+    box = QRect(0, 0, image.width(), image.height())
+    out = image.convertToFormat(QImage.Format.Format_Grayscale8).convertToFormat(
+        QImage.Format.Format_ARGB32_Premultiplied
     )
+    night = theme.current().name == "night"
+    Mode = QPainter.CompositionMode
+    painter = QPainter(out)
+    painter.setCompositionMode(
+        Mode.CompositionMode_Multiply if night else Mode.CompositionMode_Screen
+    )
+    painter.fillRect(box, QColor(theme.tones_for(site)[1]))
+    painter.setCompositionMode(Mode.CompositionMode_SourceOver)
+    veil = QColor(theme.BG)
+    veil.setAlphaF(0.55 if night else 0.45)
+    painter.fillRect(box, veil)
+    painter.end()
+    return out
