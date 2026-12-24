@@ -91,8 +91,7 @@ import com.grabbit.android.ui.common.FlatButton
 import com.grabbit.android.ui.common.OnPaper
 import com.grabbit.android.ui.common.PaperItem
 import com.grabbit.android.ui.common.PaperMenu
-import com.grabbit.android.ui.stage.JobPicture
-import com.grabbit.android.ui.stage.Tiles
+import com.grabbit.android.ui.common.JobThumb
 import com.grabbit.android.ui.theme.GrabbitColors
 
 enum class DownloadsTab(val label: String) {
@@ -147,7 +146,8 @@ fun DownloadsScreen(
     onOpenCompress: () -> Unit,
     startTab: DownloadsTab? = null,
     startSelected: Long? = null,
-    onStartConsumed: () -> Unit = {}
+    onStartConsumed: () -> Unit = {},
+    look: suspend (String) -> com.grabbit.android.engine.LinkLook? = { null }
 ) {
     var activeTab by rememberSaveable { mutableStateOf(DownloadsTab.ACTIVE) }
     var showAddDialog by rememberSaveable { mutableStateOf(false) }
@@ -365,7 +365,7 @@ fun DownloadsScreen(
                         }
                     } else {
                         IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Now")
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                         }
                         WholeWords(
                             "Downloads",
@@ -612,6 +612,7 @@ fun DownloadsScreen(
 
     if (showAddDialog) {
         AddLinksDialog(
+            look = look,
             defaultQuality = defaultQuality,
             onDismiss = { showAddDialog = false },
             onDownload = { urls, quality ->
@@ -743,7 +744,7 @@ private fun PlaylistGroupCard(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.fillMaxWidth()) {
             group.jobs.take(4).forEach { job ->
-                JobPicture(job, Tiles.filled(job, emptyList()), Modifier.weight(1f).aspectRatio(16f / 9f))
+                JobThumb(job, Modifier.weight(1f).aspectRatio(16f / 9f))
             }
             repeat(4 - group.jobs.size.coerceAtMost(4)) { Spacer(Modifier.weight(1f)) }
         }

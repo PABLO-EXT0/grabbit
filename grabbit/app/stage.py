@@ -1,133 +1,67 @@
-"""The Now page: the video being downloaded, as big as the window, with its controls on it."""
+"""The Now page: the living river (river/), what it is told, and what it asks for; and the shore
+above it: the link field, the way between Waiting, Now and Library, and the settings button."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+import logging
+import math
+import os
 from functools import lru_cache
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QEvent,
+    QPoint,
+    QPointF,
+    QRect,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    QUrl,
+    QVariantAnimation,
+    Signal,
+)
 from PySide6.QtGui import (
     QColor,
+    QCursor,
     QFont,
-    QFontMetrics,
+    QFontMetricsF,
+    QGuiApplication,
     QIcon,
     QImage,
-    QKeyEvent,
-    QLinearGradient,
+    QKeySequence,
+    QOffscreenSurface,
+    QOpenGLContext,
     QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QRegion,
 )
-from PySide6.QtWidgets import (
-    QButtonGroup,
-    QFrame,
-    QGridLayout,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QPushButton,
-    QScrollArea,
-    QSizePolicy,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
+from PySide6.QtQuickWidgets import QQuickWidget
+from PySide6.QtWidgets import QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
+
+from grabbit import __version__
 
 from . import art, theme
+from .river import bridge
+from .river.course import Course
 
 ICONS = Path(__file__).with_name("icons")
-FLASH_MS, FLASH_STEP = 33, 0.09  # a tile's flash lasts about a third of a second
-STAGE_TILES, CELL_TILES = (48, 27), (16, 9)
+SWITCH = "GRABBIT_RIVER"  # "still" draws without the graphics card, "alive" always with it
+STARTING = "river/starting"  # set while the graphics card is asked for the first picture
+LIVE_MS = 120  # how often a limit that is being dragged is really set
+# The radius of a quality's drop beside the biggest one: the root of its usual size
+DROPS = {-1: 1.0, 2160: 1.0, 1440: 0.77, 1080: 0.6, 720: 0.44, 480: 0.32, 360: 0.24, 0: 0.16}
+
+log = logging.getLogger(__name__)
 
 
 @lru_cache(maxsize=32)
 def icon(name: str) -> QIcon:
     return QIcon(str(ICONS / f"{name}.png"))
-
-
-@dataclass(frozen=True)
-class Show:
-    """What the page says about one download."""
-
-    id: int
-    status: str
-    title: str
-    source: str  # above the title: the site
-    state: str  # below it: speed and time left, or what is wrong
-    facts: str  # beside the buttons: quality and sizes
-    share: float | None  # 0 to 1; None when the size is not known
-    filled: tuple[art.Run, ...]
-    marks: tuple[float, ...] = ()  # where one connection's part of the file ends
-    badge: str = ""  # on its small picture
-    picture: QImage = field(default_factory=QImage, compare=False)
-    small: QImage = field(default_factory=QImage, compare=False)
-
-
-class Backdrop(QWidget):
-    """The window's background: the picture on the Now page, plain dark behind the others."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setObjectName("root")
-        self.mosaic = art.Mosaic(*STAGE_TILES)
-        self.lit = True
-        self._picture, self._filled = QImage(), ()
-        self._timer = QTimer(self)
-        self._timer.setInterval(FLASH_MS)
-        self._timer.timeout.connect(self._cool)
-
-    def set_lit(self, lit: bool) -> None:
-        """Whether the picture shows (the Now page) or not (every other page)."""
-        self.lit = lit
-        self.update()
-
-    def set_picture(self, picture: QImage, filled: Sequence[art.Run]) -> None:
-        self._picture, self._filled = picture, tuple(filled)
-        self._compose()
-
-    def _compose(self) -> None:
-        if not self.lit or not self.isVisible():
-            return  # composed when it is next painted
-        ratio = min(self.devicePixelRatioF(), 1.5)
-        size = QSize(round(self.width() * ratio), round(self.height() * ratio))
-        if self.mosaic.update(self._picture, self._filled, size.width(), size.height()):
-            self.update()
-        if self.mosaic.hot and not self._timer.isActive():
-            self._timer.start()
-
-    def _cool(self) -> None:
-        self.mosaic.cool(FLASH_STEP)
-        if not self.mosaic.hot or not self.isVisible():
-            self._timer.stop()
-        self.update()
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        self._compose()
-
-    def showEvent(self, event) -> None:
-        super().showEvent(event)
-        self._compose()
-
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        painter.fillRect(event.rect(), QColor(theme.BG))
-        if not self.lit:
-            return
-        if self._picture.isNull():
-            return
-        self._compose()
-        rect = QRectF(self.rect())
-        self.mosaic.paint(painter, rect)
-        for start, end, stops in (
-            # behind the title, the menu and the controls, so that white text reads on any picture
-            (rect.topLeft(), rect.topRight(), ((0, 200), (0.34, 150), (0.66, 0))),
-            (rect.topLeft(), rect.bottomLeft(), ((0, 215), (0.09, 120), (0.2, 0))),
-            (rect.bottomLeft(), rect.topLeft(), ((0, 255), (0.16, 250), (0.36, 175), (0.68, 0))),
-        ):
-            shade = QLinearGradient(start, end)
-            for at, alpha in stops:
-                shade.setColorAt(at, QColor(11, 9, 14, alpha))
-            painter.fillRect(rect, shade)
 
 
 class FileMap(QWidget):
@@ -160,493 +94,608 @@ class FileMap(QWidget):
                     painter.fillRect(part, QColor(theme.ACCENT))
 
 
-LOW = 480  # a window this low has no room for the biggest letters
+# --- how it can be drawn
 
 
-class _Title(QWidget):
-    """The download's title, as large as fits: up to three lines, then cut with an ellipsis."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.text = ""
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.setFixedHeight(60)
-
-    def set_text(self, text: str) -> None:
-        if text != self.text:
-            self.text = text
-            self.setAccessibleName(text)
-            self.setToolTip(text)
-            self.arrange()
-
-    def _lines(self, size: int) -> tuple[list[str], QFont]:
-        font = QFont(theme.DISPLAY)
-        font.setBold(True)
-        font.setPixelSize(size)
-        font.setLetterSpacing(QFont.SpacingType.PercentageSpacing, 97.5)
-        metrics, width = QFontMetrics(font), self.width()
-        lines: list[str] = []
-        for word in self.text.split():
-            joined = f"{lines[-1]} {word}" if lines else word
-            if lines and metrics.horizontalAdvance(joined) <= width:
-                lines[-1] = joined
-            else:
-                while metrics.horizontalAdvance(word) > width and len(word) > 1:
-                    cut = max(1, len(word) * width // max(1, metrics.horizontalAdvance(word)) - 1)
-                    lines.append(word[:cut])  # a file name without spaces
-                    word = word[cut:]
-                lines.append(word)
-        return lines, font
-
-    def arrange(self) -> None:
-        window = self.window()
-        big = max(30, min(80, round(min(window.width() / 17, window.height() / 9.5))))
-        if window.height() < LOW:
-            big = min(big, 30)
-        lines, font = self._lines(big)
-        while len(lines) > 2 and big > 28:
-            big = round(big * 0.86)
-            lines, font = self._lines(big)
-        if len(lines) > 3:
-            rest = " ".join(lines[2:])
-            elided = QFontMetrics(font).elidedText(rest, Qt.TextElideMode.ElideRight, self.width())
-            lines = [*lines[:2], elided]
-        self._shown, self._font, self._step = lines, font, round(big * 1.02)
-        self.setFixedHeight(max(1, len(lines)) * self._step + round(big * 0.2))
-        self.update()
-
-    def resizeEvent(self, event) -> None:
-        super().resizeEvent(event)
-        if event.size().width() != event.oldSize().width():
-            self.arrange()
-
-    def paintEvent(self, event) -> None:
-        if not self.text:
-            return
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        painter.setFont(self._font)
-        painter.setPen(QColor(theme.TEXT))
-        ascent = round(self._font.pixelSize() * 0.86)
-        for number, line in enumerate(self._shown):
-            painter.drawText(QPoint(0, ascent + number * self._step), line)
+def _opengl_works() -> bool:
+    context, surface = QOpenGLContext(), QOffscreenSurface()
+    if not context.create():
+        return False
+    surface.setFormat(context.format())
+    surface.create()
+    works = surface.isValid() and context.makeCurrent(surface)
+    if works:
+        context.doneCurrent()
+    return bool(works)
 
 
-class Film(QWidget):
-    """The strip of small pictures: everything that is not finished, in queue order.
+def choose_graphics(store) -> bool:
+    """Whether the graphics card draws the river. Asked once, before the first picture.
 
-    It paints only the cells in view, so a queue of thousands costs nothing."""
-
-    chosen = Signal(int)
-    menu = Signal(int, QPoint)
-    CELL, GAP = QSize(160, 90), 8
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.shows: list[Show] = []
-        self.current = 0
-        self.mosaics: dict[int, art.Mosaic] = {}
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        self.setMouseTracking(True)
-        self.setAccessibleName("Downloads")
-        self._timer = QTimer(self)
-        self._timer.setInterval(FLASH_MS)
-        self._timer.timeout.connect(self._cool)
-        self.set_shows([], 0)
-
-    def set_shows(self, shows: list[Show], current: int) -> None:
-        if len(shows) != len(self.shows) or not shows:
-            self.setFixedSize(
-                max(1, len(shows) * (self.CELL.width() + self.GAP) - self.GAP + 8),
-                self.CELL.height() + 8,
-            )
-        alive = {show.id for show in shows}
-        self.mosaics = {i: m for i, m in self.mosaics.items() if i in alive}
-        if (shows, current) != (self.shows, self.current) or any(
-            a.small.cacheKey() != b.small.cacheKey()
-            for a, b in zip(shows, self.shows, strict=False)
-        ):
-            self.shows, self.current = shows, current
-            self.update()
-
-    def cell(self, index: int) -> QRect:
-        return QRect(QPoint(4 + index * (self.CELL.width() + self.GAP), 4), self.CELL)
-
-    def index_at(self, point: QPoint) -> int | None:
-        for index in range(len(self.shows)):
-            if self.cell(index).contains(point):
-                return index
-        return None
-
-    def paintEvent(self, event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        step = self.CELL.width() + self.GAP
-        first = max(0, event.rect().left() // step)
-        last = min(len(self.shows), event.rect().right() // step + 1)
-        ratio = min(self.devicePixelRatioF(), 2.0)
-        font = QFont(theme.SANS)
-        font.setBold(True)
-        font.setPixelSize(13)
-        for index in range(first, last):
-            show, rect = self.shows[index], self.cell(index)
-            mosaic = self.mosaics.setdefault(show.id, art.Mosaic(*CELL_TILES, dim=0.42))
-            mosaic.update(
-                show.small,
-                show.filled,
-                round(rect.width() * ratio),
-                round(rect.height() * ratio),
-            )
-            mosaic.paint(painter, QRectF(rect))
-            if show.status == "paused":
-                painter.fillRect(rect, QColor(11, 9, 14, 120))
-            failed = show.status == "failed"
-            painter.setFont(font)
-            text = painter.fontMetrics().elidedText(
-                show.badge, Qt.TextElideMode.ElideRight, rect.width() - 30
-            )
-            width = painter.fontMetrics().horizontalAdvance(text) + 16
-            tag = QRect(rect.left() + 6, rect.bottom() - 28, width, 23)
-            painter.fillRect(tag, QColor(theme.DANGER) if failed else QColor(11, 9, 14, 225))
-            painter.setPen(QColor("#2C0A02") if failed else QColor(theme.TEXT))
-            painter.drawText(tag, Qt.AlignmentFlag.AlignCenter, text)
-            if show.id == self.current:
-                painter.setPen(Qt.PenStyle.NoPen)
-                color = QColor(theme.ACCENT if self.hasFocus() else theme.TEXT)
-                outer = rect.adjusted(-3, -3, 3, 3)
-                for edge in (
-                    QRect(outer.left(), outer.top(), outer.width(), 3),
-                    QRect(outer.left(), outer.bottom() - 2, outer.width(), 3),
-                    QRect(outer.left(), outer.top(), 3, outer.height()),
-                    QRect(outer.right() - 2, outer.top(), 3, outer.height()),
-                ):
-                    painter.fillRect(edge, color)
-        if any(m.hot for m in self.mosaics.values()) and not self._timer.isActive():
-            self._timer.start()
-
-    def _cool(self) -> None:
-        for mosaic in self.mosaics.values():
-            mosaic.cool(FLASH_STEP)
-        if not self.isVisible() or not any(m.hot for m in self.mosaics.values()):
-            self._timer.stop()
-        self.update()
-
-    def event(self, event) -> bool:
-        if event.type() == QEvent.Type.ToolTip:
-            index = self.index_at(event.pos())
-            self.setToolTip(self.shows[index].title if index is not None else "")
-        return super().event(event)
-
-    def mouseMoveEvent(self, event) -> None:
-        over = self.index_at(event.position().toPoint()) is not None
-        self.setCursor(Qt.CursorShape.PointingHandCursor if over else Qt.CursorShape.ArrowCursor)
-
-    def mousePressEvent(self, event) -> None:
-        index = self.index_at(event.position().toPoint())
-        if index is None:
-            return
-        self.chosen.emit(self.shows[index].id)
-        if event.button() == Qt.MouseButton.RightButton:
-            self.menu.emit(self.shows[index].id, event.globalPosition().toPoint())
-
-    def keyPressEvent(self, event: QKeyEvent) -> None:
-        step = {Qt.Key.Key_Left: -1, Qt.Key.Key_Right: 1}.get(event.key())
-        if step is None or not self.shows:
-            super().keyPressEvent(event)
-            return
-        ids = [show.id for show in self.shows]
-        at = ids.index(self.current) if self.current in ids else -step
-        self.chosen.emit(ids[max(0, min(len(ids) - 1, at + step))])
-
-
-class _FilmScroll(QScrollArea):
-    """Scrolls the strip sideways, also with an ordinary mouse wheel."""
-
-    def __init__(self, film: Film):
-        super().__init__()
-        self.setWidget(film)
-        self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setFixedHeight(film.CELL.height() + 20)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-
-    def wheelEvent(self, event) -> None:
-        delta = event.angleDelta()
-        bar = self.horizontalScrollBar()
-        bar.setValue(bar.value() - (delta.x() or delta.y()))
-        event.accept()
+    Without OpenGL (Windows and macOS have their own ways, which fall back by themselves), and
+    after a start that a driver did not survive, Qt draws it without the card."""
+    known = getattr(choose_graphics, "alive", None)
+    if known is not None:
+        return known
+    wish = os.environ.get(SWITCH, "")
+    platform = QGuiApplication.platformName()
+    alive = platform not in ("offscreen", "minimal") and wish != "still"
+    if alive and wish != "alive":
+        if str(store.value(STARTING, "")) == __version__:
+            log.warning("the river did not get as far as its first picture last time")
+            alive = False  # until the next version
+        elif platform not in ("windows", "cocoa"):
+            alive = _opengl_works()
+    if not alive:
+        QQuickWindow.setGraphicsApi(QSGRendererInterface.GraphicsApi.Software)
+    choose_graphics.alive = alive
+    log.info("the river is drawn %s the graphics card", "with" if alive else "without")
+    return alive
 
 
 class NowPage(QWidget):
-    """Title, controls and the line of parts over the picture; the film strip below."""
+    """The river. It loads when it is first looked at and stands still when nobody looks."""
 
-    toggle = Signal(int)  # the main button: pause, resume, try again or open
+    toggle = Signal(int)
     menu = Signal(int, QPoint)
     first = Signal(int)
-    folder = Signal(int)
-    chosen = Signal(int)
-    typed = Signal(str)  # the link field changed
+    move = Signal(int, int)  # a waiting download, and its new place in line from 0
+    remove = Signal(int)
+    clear = Signal()  # everything that waits
+    library = Signal()
+    listing = Signal()  # the plain list is wanted
+    to_link = Signal(str)  # the link field is wanted; with this text if there is any
+    dropped = Signal()  # never mind the typed links
     submitted = Signal()
     picked = Signal(int)  # a quality for the typed links: -1 best, 0 audio, or a height
-    dropped = Signal()  # never mind the typed links
     options = Signal()
     playlist = Signal()
+    looked = Signal(int)  # the download looked at closely, 0 for none
+    wanted = Signal(tuple)  # the downloads on the page
+    travelled = Signal(float)  # where the page is: 0 Waiting, 1 Now
+    answered = Signal(str)
+    trouble = Signal(str)  # it cannot be shown at all
 
-    MAIN = {
-        "running": ("Pause", "pause"),
-        "queued": ("Pause", "pause"),
-        "paused": ("Resume", "play"),
-        "failed": ("Try again", "retry"),
-        "cancelled": ("Download again", "retry"),
-        "done": ("Open", "play"),
-    }
-
-    def __init__(self, qualities: Sequence[tuple[str, int]], parent=None):
+    def __init__(self, service, pictures, parent=None):
         super().__init__(parent)
-        self.current: Show | None = None
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
+        self.service = service
+        self.course = Course(service, pictures)
+        self.line = bridge.WaitingLine(self)
+        self.line.course = self.course
+        self.river = bridge.River(self.line, self)
+        self.river.asked.connect(self._asked)
+        self.glass: QQuickWidget | None = None
+        self._loaded = False
+        self.prints: bridge.Prints | None = None
+        self.state: dict = {}
+        self.found: dict = {}
+        self.warnings: list[str] = []
+        self._trusted = False  # the graphics card has drawn a first picture
+        self._limit: int | None = None  # dragged, not set yet
+        self._live = QTimer(self)
+        self._live.setSingleShot(True)
+        self._live.setInterval(LIVE_MS)
+        self._live.timeout.connect(self._set_limit)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAccessibleName("Now")
+        box = QVBoxLayout(self)
+        box.setContentsMargins(0, 0, 0, 0)
+        QGuiApplication.instance().applicationStateChanged.connect(self._wake)
 
-        self.panel = QWidget()
-        body = QVBoxLayout(self.panel)
-        body.setContentsMargins(theme.MARGIN, 0, theme.MARGIN, 18)
-        body.setSpacing(0)
-        body.addStretch(1)
-        self.source = QLabel()
-        self.source.setObjectName("strong")
-        self.title = _Title()
-        self.state = QLabel()
-        self.state.setWordWrap(True)
-        for label in (self.source, self.state):
-            label.setTextFormat(Qt.TextFormat.PlainText)
-        body.addWidget(self.source)
-        body.addSpacing(6)
-        head = QHBoxLayout()
-        head.addWidget(self.title, 5)
-        head.addStretch(1)
-        body.addLayout(head)
-        body.addSpacing(6)
-        body.addWidget(self.state)
-        body.addSpacing(18)
+    # --- its life
 
-        self.deck = QWidget()
-        deck = QGridLayout(self.deck)
-        deck.setContentsMargins(0, 0, 0, 0)
-        deck.setHorizontalSpacing(8)
-        deck.setVerticalSpacing(12)
-        self.main = QPushButton()
-        self.main.setObjectName("accentBtn")
-        self.first_btn = QPushButton("Go first")
-        self.folder_btn = QPushButton("Show in folder")
-        self.folder_btn.setIcon(icon("folder"))
-        self.more = QPushButton()
-        self.more.setObjectName("square")
-        self.more.setIcon(icon("more"))
-        self.more.setAccessibleName("More")
-        self.more.setToolTip("Everything else you can do with this download")
-        self.facts = QLabel()
-        self.facts.setTextFormat(Qt.TextFormat.PlainText)
-        self.percent = QLabel()
-        self.percent.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom)
-        self.map = FileMap()
-        for column, widget in enumerate((self.main, self.first_btn, self.folder_btn, self.more)):
-            widget.setCursor(Qt.CursorShape.PointingHandCursor)
-            deck.addWidget(widget, 0, column, Qt.AlignmentFlag.AlignBottom)
-        deck.addWidget(self.facts, 0, 4, Qt.AlignmentFlag.AlignBottom)
-        self.facts.setContentsMargins(12, 0, 0, 11)
-        deck.addWidget(self.percent, 0, 5, Qt.AlignmentFlag.AlignBottom)
-        deck.setColumnStretch(5, 1)
-        deck.addWidget(self.map, 1, 0, 1, 6)
-        body.addWidget(self.deck)
-
-        self.finder = QWidget()  # shown instead of the deck while the field holds a link
-        finder = QVBoxLayout(self.finder)
-        finder.setContentsMargins(0, 0, 0, 0)
-        finder.setSpacing(14)
-        row = QHBoxLayout()
-        row.setSpacing(4)
-        self.quality = QButtonGroup(self)
-        for label, value in qualities:
-            button = QPushButton(label)
-            button.setObjectName("chip")
-            button.setProperty("quality", value)
-            button.setCheckable(True)
-            button.setMinimumHeight(48)
-            self.quality.addButton(button)
-            row.addWidget(button)
-        row.addStretch(1)
-        finder.addLayout(row)
-        row = QHBoxLayout()
-        row.setSpacing(8)
-        self.grab = QPushButton("Download")
-        self.grab.setObjectName("accentBtn")
-        self.grab.setIcon(icon("download"))
-        self.list_btn = QPushButton("List as a playlist")
-        self.options_btn = QPushButton("More options")
-        self.drop_btn = QPushButton("Not this one")
-        for button in (self.grab, self.list_btn, self.options_btn, self.drop_btn):
-            row.addWidget(button)
-        row.addStretch(1)
-        finder.addLayout(row)
-        body.addWidget(self.finder)
-        outer.addWidget(self.panel, 1)
-
-        self.film_row = QWidget()
-        self.film_row.setObjectName("film")
-        self.film_row.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.film_layout = strip = QHBoxLayout(self.film_row)
-        strip.setContentsMargins(theme.MARGIN, 14, theme.MARGIN, 10)
-        strip.setSpacing(16)
-        self.paste = QFrame()
-        self.paste.setObjectName("pasteBox")
-        self.paste.setFixedWidth(290)
-        box = QGridLayout(self.paste)
-        box.setContentsMargins(14, 8, 10, 8)
-        box.setSpacing(4)
-        self.caption = QLabel("Add a video")
-        self.link = QLineEdit()
-        self.link.setPlaceholderText("Paste a link")
-        self.link.setAccessibleName("Link")
-        self.add = QPushButton("Add")
-        self.add.setObjectName("accentBtn")
-        box.addWidget(self.caption, 0, 0, 1, 2)
-        box.addWidget(self.link, 1, 0)
-        box.addWidget(self.add, 1, 1)
-        self.film = Film()
-        self.scroll = _FilmScroll(self.film)
-        self.side = QWidget()
-        self.side_layout = QVBoxLayout(self.side)
-        self.side_layout.setContentsMargins(0, 0, 0, 0)
-        self.side_layout.setSpacing(8)
-        strip.addWidget(self.paste)
-        strip.addWidget(self.scroll, 1)
-        strip.addStretch(0)  # takes the room while the strip is empty and hidden
-        strip.addWidget(self.side)
-        outer.addWidget(self.film_row)
-
-        for button in self.findChildren(QPushButton):
-            button.setAutoDefault(False)
-        self.main.clicked.connect(self._main)
-        self.more.clicked.connect(self._more)
-        self.first_btn.clicked.connect(self._first)
-        self.folder_btn.clicked.connect(self._folder)
-        self.film.chosen.connect(self.chosen)
-        self.film.menu.connect(self.menu)
-        self.link.textChanged.connect(self.typed)
-        self.link.returnPressed.connect(self.submitted)
-        self.add.clicked.connect(self.submitted)
-        self.grab.clicked.connect(self.submitted)
-        self.list_btn.clicked.connect(self.playlist)
-        self.options_btn.clicked.connect(self.options)
-        self.drop_btn.clicked.connect(self.dropped)
-        self.quality.buttonClicked.connect(self._picked)
-        self._narrow = False
-        self.show_job(None)
-
-    # --- signals carry the job on show
-
-    def _main(self) -> None:
-        if self.current:
-            self.toggle.emit(self.current.id)
-
-    def _more(self) -> None:
-        if self.current:
-            corner = self.more.mapToGlobal(QPoint(0, self.more.height() + 4))
-            self.menu.emit(self.current.id, corner)
-
-    def _first(self) -> None:
-        if self.current:
-            self.first.emit(self.current.id)
-
-    def _folder(self) -> None:
-        if self.current:
-            self.folder.emit(self.current.id)
-
-    def _picked(self, button) -> None:
-        self.picked.emit(button.property("quality"))
-
-    # --- what is on
-
-    def show_job(self, show: Show | None) -> None:
-        self.current = show
-        self.finder.hide()
-        self.deck.setVisible(show is not None)
-        if show is None:
-            self._say("", "Nothing on yet", "Paste a link below and it plays out up here.")
+    def load(self) -> None:
+        """Make the river. Called just before the window shows: added to one that is on screen
+        already, a widget drawn by the graphics card makes the whole window blink."""
+        if self._loaded:
             return
-        self._say(show.source, show.title, show.state, bad=show.status == "failed")
-        text, name = self.MAIN[show.status]
-        self.main.setText(text)
-        self.main.setIcon(icon(name))
-        self.first_btn.setVisible(show.status == "queued")
-        self.folder_btn.setVisible(show.status == "done")
-        self.facts.setText(show.facts)
-        self.facts.setVisible(not self._narrow)
-        self.percent.setVisible(show.share is not None)
-        if show.share is not None:
-            self._size_percent()
-        self.map.setVisible(show.status != "done")
-        self.map.show_parts(show.filled, show.marks)
+        self._loaded = True
+        store = self.service.settings.store
+        alive = choose_graphics(store)
+        if alive:
+            store.setValue(STARTING, __version__)
+            store.sync()
+        bridge.register()
+        self.river.gpu = alive
+        self.river.set_look()
+        self.river.ratio = self.devicePixelRatioF()
+        self.glass = glass = QQuickWidget(self)
+        glass.setResizeMode(QQuickWidget.ResizeMode.SizeRootObjectToView)
+        glass.setClearColor(QColor(theme.BG))
+        glass.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        glass.engine().warnings.connect(self._warned)
+        glass.sceneGraphError.connect(self._no_scene)
+        glass.quickWindow().afterRendering.connect(self._drawn)
+        self.prints = bridge.Prints(self.course)
+        self.prints.jobs = {job.id: job for job in self.service.jobs()}
+        glass.engine().addImageProvider("river", self.prints)
+        glass.setInitialProperties({"river": self.river})
+        self.layout().addWidget(glass)
+        self.setFocusProxy(glass)
+        glass.setSource(QUrl.fromLocalFile(str(bridge.QML / "River.qml")))
+        if glass.status() == QQuickWidget.Status.Error:
+            for error in glass.errors():
+                log.error("%s", error.toString())
+                self.warnings.append(error.toString())
+            self.trouble.emit("The river could not be loaded.")
 
-    def _size_percent(self) -> None:
-        """The big number, as large as the window's height leaves room for."""
-        show = self.current
-        if show is not None and show.share is not None:
-            low = self.window().height() < LOW
-            size = 38 if low else 58 if self._narrow else max(56, min(128, self.height() // 6))
-            self.percent.setText(
-                f"<span style=\"font-family:'{theme.DISPLAY}'; font-weight:700; "
-                f'font-size:{size}px">{int(show.share * 100)}</span>'
-                f"<span style=\"font-family:'{theme.DISPLAY}'; font-weight:700; "
-                f'font-size:{size // 3}px">%</span>'
-            )
+    def _drawn(self) -> None:
+        """The first picture is there: the graphics card can be trusted."""
+        if self._trusted:
+            return
+        self._trusted = True
+        store = self.service.settings.store
+        if choose_graphics.alive and store.contains(STARTING):
+            store.remove(STARTING)
+
+    def _warned(self, warnings) -> None:
+        for warning in warnings:
+            text = warning.toString()
+            log.warning("%s", text)
+            self.warnings.append(text)
+        del self.warnings[:-50]
+
+    def _no_scene(self, error, message: str) -> None:
+        log.error("no graphics for the river: %s", message)  # the mark stays: still next time
+        self.trouble.emit("This computer cannot draw the river. Here is the list instead.")
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.load()
+        self.window().installEventFilter(self)
+        self._wake()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self._wake()
+
+    def eventFilter(self, watched, event) -> bool:
+        if event.type() in (QEvent.Type.WindowStateChange, QEvent.Type.Show, QEvent.Type.Hide):
+            self._wake()
+        elif event.type() == QEvent.Type.DevicePixelRatioChange:
+            self.river.ratio = self.devicePixelRatioF()
+        return super().eventFilter(watched, event)
+
+    def _wake(self, *_) -> None:
+        """Run the water only while somebody can see it."""
+        Active = Qt.ApplicationState.ApplicationActive
+        awake = (
+            self.isVisible()
+            and not self.window().isMinimized()
+            and QGuiApplication.applicationState() == Active
+        )
+        if self.river.awake and not awake:
+            self.river.hidden.emit()
+        self.river.awake = awake
+
+    def shut(self) -> None:
+        """The window closes for good."""
+        QGuiApplication.instance().applicationStateChanged.disconnect(self._wake)
+        self.course.save()
+        if self.glass is not None:
+            self._drawn()  # it ends in good order: no driver took it down
+            self.river.awake = False
+            self.glass.setSource(QUrl())
+
+    def keyPressEvent(self, event) -> None:
+        if event.matches(QKeySequence.StandardKey.Paste):
+            self.to_link.emit(QGuiApplication.clipboard().text())
+        else:
+            super().keyPressEvent(event)
+
+    # --- what is true
+
+    def set_look(self) -> None:
+        self.river.set_look()
+        if self.glass is not None:
+            self.glass.setClearColor(QColor(theme.BG))
+
+    def show_state(self, jobs, events) -> None:
+        self.river.motion = not theme.still()
+        if self.prints is not None:
+            self.prints.jobs = {job.id: job for job in jobs}
+        self.state = self.course.state(jobs, events)
+        if self._limit is not None:  # the hand on the banks knows better
+            self.state["limit"] = self._limit
+        self.line.show(self.course.held, self.course.line)
+        self.river.set_state(self.state)
+
+    def look_at(self, job_id: int) -> None:
+        """Bring one download close (0: let go of it)."""
+        self.course.closer_id = job_id
+        self.river.closerAsked.emit(job_id)
+
+    def go(self, place: int) -> None:
+        self.river.placeAsked.emit(place)
+
+    def note(self, text: str, act: str = "", key: str = "") -> None:
+        """A small note over the water; pressing `act` comes back as `answered(key)`."""
+        self.river.noteAsked.emit(text, act, key)
+
+    def show_links(self, found: dict) -> None:
+        """What the links in the field are; empty when there are none."""
+        self.found = found
+        self.river.set_found(found)
+
+    def qualities(self, choices, heights=()) -> list[dict]:
+        """The drops of the add sheet; with `heights`, only what the page really has."""
+        if heights:
+            known = dict((value, label) for label, value in choices)
+            values = [-1, *sorted(heights, reverse=True), 0]
+            choices = [(known.get(value, f"{value}p"), value) for value in values]
+        top = max((height for height in heights), default=2160)
+        found = []
+        for label, value in choices:
+            share = DROPS.get(value) or min(1.0, max(0.16, value / 2160))
+            if value > 0:
+                share = min(1.0, share / (DROPS.get(top) or max(0.16, top / 2160)))
+            found.append({"value": value, "label": label, "share": round(share, 3)})
+        return found
+
+    # --- what the hands ask for
+
+    def _asked(self, name: str, args: tuple) -> None:
+        getattr(self, f"_on_{name}")(*args)
+
+    def _on_toggle(self, job_id: int) -> None:
+        self.toggle.emit(job_id)
+
+    def _on_first(self, job_id: int) -> None:
+        self.first.emit(job_id)
+
+    def _on_move(self, job_id: int, place: int) -> None:
+        self.move.emit(job_id, place)
+
+    def _on_menu(self, job_id: int) -> None:
+        self.menu.emit(job_id, QCursor.pos())
+
+    def _on_remove(self, job_id: int) -> None:
+        self.remove.emit(job_id)
+
+    def _on_clear(self) -> None:
+        self.clear.emit()
+
+    def _on_closer(self, job_id: int) -> None:
+        self.course.closer_id = job_id
+        self.looked.emit(job_id)
+
+    def _on_shown(self, ids: tuple) -> None:
+        self.course.shown = set(ids)
+        self.wanted.emit(ids)
+
+    def _on_travelled(self, along: float) -> None:
+        self.travelled.emit(along)
+
+    def _on_landed(self) -> None:
+        self.answered.emit("landed")
+
+    def _on_library(self) -> None:
+        self.library.emit()
+
+    def _on_list(self) -> None:
+        self.listing.emit()
+
+    def _on_link(self) -> None:
+        self.to_link.emit("")
+
+    def _on_forget(self) -> None:
+        self.dropped.emit()
+
+    def _on_pick(self, height: int) -> None:
+        self.picked.emit(height)
+
+    def _on_take(self) -> None:
+        self.submitted.emit()
+
+    def _on_playlist(self) -> None:
+        self.playlist.emit()
+
+    def _on_options(self) -> None:
+        self.options.emit()
+
+    def _on_answer(self, key: str) -> None:
+        self.answered.emit(key)
+
+    def _on_broken(self, message: str) -> None:
+        log.error("a shader failed, the water stands still from now on: %s", message)
+        self.river.gpu = False
+
+    def _on_too_slow(self) -> None:
+        if os.environ.get(SWITCH) != "alive":
+            log.warning("the graphics card is too slow for running water")
+            self.river.gpu = False
+
+    # the speed
+
+    def _on_pace(self, name: str) -> None:
+        manager = self.service.manager
+        if name == "full" and manager.settings.profile().limit:
+            manager.set_speed_limit(0)  # the profile would still hold it back
+        else:
+            manager.set_speed_preset(name)
+        self._changed()
+
+    def _on_limit(self, limit: int, name: str, final: bool) -> None:
+        if name:
+            self._limit = None
+            self._live.stop()
+            if self.service.manager.speed_limit != limit or not limit:
+                self._on_pace(name)
+            return
+        self._limit = limit
+        if final:
+            self._on_limit_done()
+        elif not self._live.isActive():
+            self._live.start()
+
+    def _set_limit(self) -> None:
+        if self._limit is not None:
+            self.service.manager.set_speed_limit(self._limit)
+
+    def _on_limit_done(self) -> None:
+        self._live.stop()
+        self._set_limit()
+        self._limit = None
+        self._changed()
+
+    def _on_cap(self, job_id: int, limit: int) -> None:
+        try:
+            self.service.manager.set_job_limit(job_id, limit)
+        except (KeyError, ValueError):  # it ended while it was held
+            return
+
+    def _changed(self) -> None:
+        self.answered.emit("refresh")
+
+
+# --- the shore
+
+
+class LinkField(QLineEdit):
+    """Where new water comes from."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("source")
+        self.setPlaceholderText("Paste a link")
+        self.setAccessibleName("Link")
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        if self.text() or self.hasFocus() or self.width() < 200:
+            return
+        painter = QPainter(self)  # the key that leads here
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        box = QRectF(self.width() - 30, (self.height() - 24) / 2 - 1, 22, 23)
+        painter.setPen(QPen(QColor(theme.MUTED), 1.5))
+        painter.drawRoundedRect(box, 6, 6)
+        font = QFont(theme.SANS)
+        font.setPixelSize(13)
+        painter.setFont(font)
+        painter.drawText(box, Qt.AlignmentFlag.AlignCenter, "/")
+
+
+class _Stop(QPushButton):
+    """One place on the river line, with its count."""
+
+    def __init__(self, name: str, parent):
+        super().__init__(name, parent)
+        self.setObjectName("stop")
+        self.name, self.count = name, ""
+        self.setCheckable(True)
+        self.setAutoExclusive(False)
+        self.setAutoDefault(False)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def set_count(self, count: str) -> None:
+        if count != self.count:
+            self.count = count
+            self.setAccessibleName(f"{self.name} {count}".strip())
+            self.update()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        font = QFont(theme.SANS)
+        font.setPixelSize(13 if self.width() < 90 else 15)
+        font.setWeight(QFont.Weight.DemiBold)
+        metrics = QFontMetricsF(font)
+        painter.setFont(font)
+        gap = 5 if self.count else 0
+        count = self.count
+        name, more = metrics.horizontalAdvance(self.name), metrics.horizontalAdvance(count)
+        if name + gap + more > self.width():
+            count, more, gap = "", 0, 0
+        x = (self.width() - name - gap - more) / 2
+        y = self.height() - 6
+        painter.setPen(QColor(theme.TEXT))
+        painter.drawText(QPointF(x, y), self.name)
+        painter.setPen(QColor(theme.MUTED))
+        painter.drawText(QPointF(x + name + gap, y), count)
+        if self.hasFocus():
+            painter.setPen(QPen(QColor(theme.TEXT), 2))
+            wide = name + gap + more + 12
+            painter.drawRoundedRect(QRectF(x - 6, y - 16, wide, 21), 7, 7)
+
+
+class RiverLine(QWidget):
+    """The river drawn small, with its three places and a drop that shows where you are."""
+
+    PLACES = (("waiting", "Waiting"), ("downloads", "Now"), ("history", "Library"))
+    chosen = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.stops = {key: _Stop(name, self) for key, name in self.PLACES}
+        for key, stop in self.stops.items():
+            stop.setProperty("place", key)
+            stop.clicked.connect(self._clicked)
+        self.along: float | None = 1.0  # 0, 1, 2; None: at none of the three
+        self._way = QVariantAnimation(self)
+        self._way.setDuration(420)
+        self._way.valueChanged.connect(self._float)
+
+    def _clicked(self) -> None:
+        self.chosen.emit(self.sender().property("place"))
+
+    def _float(self, value) -> None:
+        self.set_along(value)
+
+    def set_along(self, along: float | None) -> None:
+        if along != self.along:
+            self.along = along
+            for at, stop in enumerate(self.stops.values()):
+                stop.setChecked(along is not None and round(along) == at)
+            self.update()
+
+    def travel(self, to: float) -> None:
+        """Float there by itself."""
+        if theme.still() or not self.isVisible() or self.along is None:
+            self._way.stop()
+            self.set_along(to)
+        elif self._way.endValue() != to or self._way.state() != self._way.State.Running:
+            self._way.stop()
+            self._way.setStartValue(float(self.along))
+            self._way.setEndValue(float(to))
+            self._way.start()
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        if event.size().height() != event.oldSize().height():
-            self.title.arrange()
-            self._size_percent()
+        third = self.width() / 3
+        for at, stop in enumerate(self.stops.values()):
+            stop.setGeometry(QRect(round(at * third), 0, round(third), self.height()))
 
-    def show_links(self, count: int, source: str, title: str, quality: int, why: str) -> None:
-        """The field holds `count` links: what is about to be added, and in which quality."""
-        self.current = None
-        self.deck.hide()
-        self._say(source, title, why)
-        self.finder.setVisible(count > 0)
-        self.grab.setText(f"Download all {count}" if count > 1 else "Download")
-        self.list_btn.setVisible(count == 1)
-        for button in self.quality.buttons():
-            button.setChecked(button.property("quality") == quality)
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        ink = QColor(theme.TEXT)
+        third, y0 = self.width() / 3, max(18.0, (self.height() - 26) * 0.46)
 
-    def _say(self, source: str, title: str, state: str, *, bad: bool = False) -> None:
-        self.source.setText(source)
-        self.source.setVisible(bool(source))
-        self.title.set_text(title)
-        self.state.setText(state)
-        self.state.setVisible(bool(state))
-        self.state.setStyleSheet(
-            f"font-size: 17px; color: {theme.DANGER}; font-weight: 700;"
-            if bad
-            else "font-size: 17px;"
+        def height(x: float) -> float:
+            return y0 + 4.2 * math.sin(x * 0.052) + 2 * math.sin(x * 0.021 + 1)
+
+        start, end = third / 2, self.width() - third / 2
+        path = QPainterPath(QPointF(start, height(start)))
+        x = start
+        while x < end:
+            x = min(end, x + 4)
+            path.lineTo(x, height(x))
+        pen = QPen(ink, 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.drawPath(path)
+        painter.setBrush(QColor(theme.BG))
+        for at in range(3):
+            x = start + at * third
+            painter.drawEllipse(QPointF(x, height(x)), 5.5, 5.5)
+        if self.along is not None:
+            x = start + max(-0.1, min(2.1, self.along)) * third
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(ink)
+            painter.drawEllipse(QPointF(x, height(x)), 10.5, 10.5)
+
+
+class Shore(QWidget):
+    """What stands over every page: the link field, the river line and two buttons. It is laid
+    out by hand, like the river under it, and lets the mouse through between its parts."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.brand = QLabel("Grabbit", self)
+        self.brand.setObjectName("wordmark")
+        self.link = LinkField(self)
+        self.line = RiverLine(self)
+        self.all_btn = QPushButton("Pause all", self)
+        self.tune = QPushButton(self)
+        self.tune.setObjectName("square")
+        self.tune.setAccessibleName("Everything else")
+        self.tune.setToolTip("Playlists, sites, schedule, settings and the rest")
+        for each in (self.all_btn, self.tune):
+            each.setAutoDefault(False)
+            each.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._small, self._pixels = False, 24
+        self.set_busy(True)
+
+    @staticmethod
+    def unit(width: int, height: int) -> tuple[float, bool]:
+        """The scale of the river, and whether it takes its small shape, as in world.js."""
+        scale = min(1.7, max(0.7, min(width / 1280, height / 800)))
+        return scale, width / scale < 1000 or height / scale < 740
+
+    def set_busy(self, busy: bool) -> None:
+        self.busy = busy
+        text = "Pause all" if busy else "Resume all"
+        self.all_btn.setText("" if self._small else text)
+        self.all_btn.setAccessibleName(text)
+        self.all_btn.setToolTip(text)
+        self.dress()
+
+    def dress(self) -> None:
+        """The icons, in the colours of the active palette."""
+        ratio = self.devicePixelRatioF()
+
+        def sign(name: str) -> QIcon:
+            image: QImage = bridge.draw_icon(name, theme.TEXT, round(20 * ratio))
+            image.setDevicePixelRatio(ratio)
+            return QIcon(QPixmap.fromImage(image))
+
+        self.tune.setIcon(sign("tune"))
+        self.all_btn.setIcon(sign("pause" if self.busy else "play") if self._small else QIcon())
+        for button in (self.tune, self.all_btn):
+            button.setIconSize(QSize(20, 20))
+        self._size_link(self._pixels)
+        self.update()
+
+    def arrange(self, width: int, height: int) -> int:
+        """Lay it out for a window of this size; returns how high it is."""
+        s, small = self.unit(width, height)
+        if small != self._small:
+            self._small = small
+            self.all_btn.setObjectName("square" if small else "")
+            self.all_btn.style().unpolish(self.all_btn)
+            self.all_btn.style().polish(self.all_btn)
+            self.set_busy(self.busy)
+        self.brand.setVisible(not small)
+        if small:
+            high, side = 62, 12
+            field = max(138, round(width * 0.27))
+            self.link.setGeometry(side, 10, field, 40)
+            self._size_link(17)
+            x = width - side
+            for button in (self.tune, self.all_btn):
+                x -= 40
+                button.setGeometry(x, 10, 38, 38)
+                x -= 2
+            left = side + field + 10
+            room = min(330, x - left - 6)
+            self.line.setGeometry(left + (x - left - 6 - room) // 2, 4, room, 54)
+        else:
+            high, side = round(112 * s), round(40 * s)
+            self.brand.setGeometry(side, round(20 * s), 200, round(32 * s))
+            self.link.setGeometry(side, round(58 * s), round(332 * s), round(47 * s))
+            self._size_link(round(24 * s))
+            button = 38
+            x = width - round(28 * s) - button
+            self.tune.setGeometry(x, round(45 * s) - button // 2, button, button)
+            words = self.all_btn.fontMetrics().horizontalAdvance
+            spare = words("Resume all") - words(self.all_btn.text())  # room for either
+            wide = max(94, self.all_btn.sizeHint().width() + max(0, spare))
+            self.all_btn.setGeometry(x - wide - 8, round(45 * s) - button // 2, wide, button)
+            wide = round(430 * s)
+            self.line.setGeometry((width - wide) // 2, round(12 * s), wide, round(62 * s))
+        self.setGeometry(0, 0, width, high)
+        parts = QRegion()
+        for each in (self.brand, self.link, self.line, self.all_btn, self.tune):
+            if not each.isHidden():
+                parts = parts.united(each.geometry())
+        self.setMask(parts)
+        return high
+
+    def _size_link(self, pixels: int) -> None:
+        self._pixels = pixels
+        sheet = (
+            f"font-size: {pixels}px; font-weight: 600; padding: 0;"
+            f"border: 0; border-bottom: 3px solid {theme.TEXT};"
+            f"placeholder-text-color: {theme.TEXT}"
         )
-
-    def set_shows(self, shows: list[Show], current: int) -> None:
-        moved = current != self.film.current
-        self.film.set_shows(shows, current)
-        self.scroll.setVisible(bool(shows))
-        if moved:
-            for index, show in enumerate(shows):
-                if show.id == current:
-                    cell = self.film.cell(index)
-                    self.scroll.ensureVisible(cell.center().x(), 0, cell.width(), 0)
-
-    def set_narrow(self, narrow: bool) -> None:
-        """A small window: the strip keeps the link field and the pictures."""
-        self._narrow = narrow
-        self.side.setVisible(not narrow)
-        self.paste.setFixedWidth(210 if narrow else 290)
-        margin = 16 if narrow else theme.MARGIN
-        self.film_layout.setContentsMargins(margin, 14, margin, 10)
-        self.panel.layout().setContentsMargins(margin, 0, margin, 18)
-        self.facts.setVisible(not narrow)
+        if self.link.styleSheet() != sheet:
+            self.link.setStyleSheet(sheet)

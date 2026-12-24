@@ -7,7 +7,8 @@ import os
 import time
 from functools import partial
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QPointF, Qt, Signal
+from PySide6.QtGui import QColor, QFontMetrics, QPainter
 from PySide6.QtWidgets import QHBoxLayout, QPlainTextEdit, QSpinBox, QVBoxLayout, QWidget
 
 from grabbit.core.__main__ import printable
@@ -40,6 +41,9 @@ def _log_color(text: str) -> str:
     return p.text
 
 
+GAP = 52  # between a site's name and its controls: the drop of its ink sits there
+
+
 class _Site(QWidget):
     """One site: its name on the left half, what it does and what you can do on the right."""
 
@@ -49,7 +53,7 @@ class _Site(QWidget):
         shown = printable(host)
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 12, 0, 12)
-        row.setSpacing(28)
+        row.setSpacing(GAP)
         who = QVBoxLayout()
         who.setSpacing(2)
         self.name = label(shown, "siteName")
@@ -91,6 +95,14 @@ class _Site(QWidget):
         row.addLayout(does, 3)
         no_wheel(self)
 
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(theme.ink_for(self.host)))
+        name = self.name.geometry()
+        painter.drawEllipse(QPointF(name.right() + GAP / 2, name.center().y() + 2), 9, 9)
+
     def fit(self, width: int) -> None:
         """The name, as large as the left half allows."""
         room = max(120, width * 2 // 5 - 20)
@@ -98,8 +110,6 @@ class _Site(QWidget):
         font = self.name.font()
         font.setFamily(theme.DISPLAY)
         font.setBold(True)
-        from PySide6.QtGui import QFontMetrics
-
         while size > 18:
             font.setPixelSize(size)
             if QFontMetrics(font).horizontalAdvance(self.host) <= room:
@@ -121,6 +131,8 @@ class SitesLogsPage(Page):
         super().__init__("Sites", parent)
         self.service = service
         self._log_lines: list[str] = []
+        self._log_stamps: list[str] = []
+        self._log_look = theme.current().name  # the palette its words were written in
         self.sites: dict[str, _Site] = {}
         self.hosts: list[str] = []
         self.summary.setText("Listed in the order they get their turn")
@@ -207,6 +219,7 @@ class SitesLogsPage(Page):
 
     def _clear_log(self) -> None:
         self._log_lines.clear()
+        self._log_stamps.clear()
         self.log_view.clear()
 
     def append_log(self, text: str) -> None:
@@ -214,7 +227,19 @@ class SitesLogsPage(Page):
         if not clean:
             return
         self._log_lines = [*self._log_lines, clean][-MAX_LOG_LINES:]
-        stamp = time.strftime("%H:%M")
+        self._log_stamps = [*self._log_stamps, time.strftime("%H:%M")][-MAX_LOG_LINES:]
+        self._write(self._log_stamps[-1], clean)
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        look = theme.current().name
+        if hasattr(self, "log_view") and look != self._log_look:
+            self._log_look = look
+            self.log_view.clear()
+            for stamp, text in zip(self._log_stamps, self._log_lines, strict=True):
+                self._write(stamp, text)
+
+    def _write(self, stamp: str, clean: str) -> None:
         self.log_view.appendHtml(
             f'<span style="color:{theme.MUTED};">{stamp}&nbsp;&nbsp;</span>'
             f'<span style="color:{_log_color(clean)};">{html.escape(clean)}</span>'
@@ -284,9 +309,7 @@ class SitesLogsPage(Page):
         row.wait.setText(
             f"Site busy, trying again in {int(wait + 0.99)} s" if wait > 0 else "Ready"
         )
-        warn = f"color: {theme.WARNING};" if wait > 0 else ""
-        if row.wait.styleSheet() != warn:
-            row.wait.setStyleSheet(warn)
+        theme.set_tone(row.wait, "warning" if wait > 0 else "")
         row.up.setEnabled(place > 0)
         row.down.setEnabled(place < count - 1)
         limit = int((self.service.site_concurrency or {}).get(row.host, 0) or 0)
@@ -297,14 +320,14 @@ class SitesLogsPage(Page):
 
     def _refresh_cookies(self) -> None:
         path = _cookies_path(self.service)
-        color = ""
+        tone = ""
         if path:
             name = printable(os.path.basename(path))
             if os.path.isfile(path):
-                state, color = "Loaded", theme.SUCCESS
+                state, tone = "Loaded", "success"
                 detail = f"Active file: {name} (contents stay hidden)."
             else:
-                state, color = "Missing", theme.DANGER
+                state, tone = "Missing", "danger"
                 detail = f"Configured file not found: {name}."
         elif browser := getattr(self.service.manager, "cookies_from_browser", ""):
             state = "Browser"
@@ -313,9 +336,7 @@ class SitesLogsPage(Page):
             state = "Off"
             detail = "No cookies.txt file. Add one in Settings for sites that need a sign-in."
         self.cookie_pill.setText(state)
-        style = f"color: {color};" if color else ""
-        if self.cookie_pill.styleSheet() != style:
-            self.cookie_pill.setStyleSheet(style)
+        theme.set_tone(self.cookie_pill, tone)
         self.cookie_detail.setText(detail)
 
     def showEvent(self, event) -> None:

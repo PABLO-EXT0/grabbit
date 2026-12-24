@@ -5,7 +5,7 @@
 import asyncio
 from dataclasses import replace
 
-from PySide6.QtCore import QMimeData, QUrl
+from PySide6.QtCore import QEvent, QMimeData, QUrl
 from PySide6.QtWidgets import QApplication
 
 from grabbit.app import theme
@@ -21,39 +21,75 @@ from tests.test_gui import qapp, service, settings, window  # the fixtures
 DEAD = "http://127.0.0.1:1/"
 
 
-def test_theme_is_dark_and_styles():
-    assert theme.current() is theme.DARK
-    assert theme.DARK.accent in theme.stylesheet(theme.DARK)
-    assert theme.status_color("running", theme.DARK) == theme.DARK.accent_ink
+def test_both_themes_style(qapp):
+    for palette in (theme.DAY, theme.NIGHT):
+        sheet = theme.stylesheet(palette)
+        assert palette.accent in sheet and palette.bg in sheet and theme.SANS in sheet
+        assert theme.status_color("running", palette) == palette.accent_ink
 
 
-def test_theme_setting_is_applied(qapp, service):
+def test_text_is_readable_in_both_themes():
+    contrast = theme.contrast
+    assert round(contrast("#000000", "#FFFFFF")) == 21
+    for p in (theme.DAY, theme.NIGHT):
+        for color in (p.text, p.muted, p.accent_ink, p.success, p.danger, p.warning):
+            for ground in (p.bg, p.surface, p.elevated):
+                assert contrast(color, ground) >= 4.5, (p.name, color, ground)
+        assert contrast(p.on_accent, p.accent) >= 4.5
+        assert contrast(p.on_main, p.main) >= 4.5 and contrast(p.on_main, p.main_hover) >= 4.5
+        assert contrast(p.on_paper, p.paper) >= 4.5 and contrast(p.on_paper, p.pool) >= 4.5
+    for n in range(60):
+        assert contrast(*theme.pool_for(f"site{n}.test")) >= 4.5
+
+
+def test_a_site_always_has_the_same_ink():
+    # FNV-1a, 32 bit; Android has the same table and the same answers
+    assert theme.ink_index("") == 0x811C9DC5 % 8
+    assert theme.ink_index("a") == 0xE40C292C % 8
+    assert theme.ink_index("foobar") == 0xBF9CF968 % 8
+    assert theme.ink_for("www.YouTube.com") == theme.ink_for("youtube.com")
+    assert len({theme.ink_for(f"site{n}.test") for n in range(60)}) == len(theme.INKS)
+
+
+def test_theme_setting_is_applied_live(qapp, service):
     manager = service.manager
-    manager._db.set_setting("settings", '{"theme": "light"}')  # from an older version
     w = MainWindow(service)
-    assert theme.current() is theme.DARK
-    manager.save_settings(replace(manager.settings, theme="dark"))
+    for mode, palette in (("light", theme.DAY), ("dark", theme.NIGHT)):
+        manager.save_settings(replace(manager.settings, theme=mode))
+        w.refresh()
+        assert theme.current() is palette and theme.TEXT == palette.text
+        assert qapp.styleSheet() == theme.stylesheet(palette)
+        assert qapp.palette().window().color().name() == palette.surface.lower()
+    manager.save_settings(replace(manager.settings, theme="auto"))
     w.refresh()
-    assert theme.current() is theme.DARK
+    assert theme.current() is theme.resolve("auto")
     w.close()
 
 
-def test_seven_pages_along_the_top_and_compact_when_narrow(qapp, service):
+def test_seven_pages_in_reach_and_compact_when_narrow(qapp, service):
     expected = ("downloads", "history", "playlists", "compress", "sites", "scheduler", "settings")
     w = MainWindow(service)
-    assert tuple(w.nav_button) == expected
     assert set(expected) <= set(w.PAGES)
+    menu = w.shore_menu()
+    names = [action.text() for action in menu.actions()]
+    menu.deleteLater()
+    QApplication.sendPostedEvents(menu, QEvent.Type.DeferredDelete)  # before its window goes
+    assert {"Playlists", "Compress", "Sites", "Schedule", "Settings"} <= set(names)
+    assert list(w.shore.line.stops) == ["waiting", "downloads", "history"]
+    w.shore.line.stops["history"].click()
+    assert w.pages.currentIndex() == w.PAGES["history"]
+    w.shore.line.stops["downloads"].click()
+    assert w.pages.currentIndex() == w.PAGES["downloads"]
 
     w.show()
     w.resize(560, 600)
     qapp.processEvents()
-    assert w.brand.isHidden() and w.stat.isHidden() and w.now.side.isHidden()
-    assert all(button.property("tight") for button in w.nav_button.values())
+    assert w.shore.brand.isHidden()
     assert w.table.isColumnHidden(win.SIZE)
     assert w.table.isColumnHidden(win.ETA)
     w.resize(1280, 800)
     qapp.processEvents()
-    assert not w.brand.isHidden() and not w.table.isColumnHidden(win.SIZE)
+    assert not w.shore.brand.isHidden() and not w.table.isColumnHidden(win.SIZE)
     w.close()
 
 

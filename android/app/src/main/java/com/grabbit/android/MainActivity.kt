@@ -11,6 +11,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.model.JobStatus
 import com.grabbit.android.ui.BottomBar
+import com.grabbit.android.ui.Place
 import com.grabbit.android.ui.screens.DownloadsTab
 import com.grabbit.android.ui.screens.JobDialogs
 import com.grabbit.android.ui.screens.LibraryScreen
@@ -72,6 +73,7 @@ import com.grabbit.android.ui.screens.DownloadsScreen
 import com.grabbit.android.ui.screens.JobActions
 import com.grabbit.android.ui.screens.PlaylistDialog
 import com.grabbit.android.ui.screens.SettingsScreen
+import com.grabbit.android.ui.screens.WaitingScreen
 import com.grabbit.android.ui.theme.GrabbitColors
 import com.grabbit.android.ui.theme.GrabbitTheme
 
@@ -92,11 +94,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Now draws its picture behind the status bar.
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.parseColor("#0B090E"))
-        )
+        enableEdgeToEdge()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
@@ -116,6 +114,14 @@ class MainActivity : ComponentActivity() {
         setContent {
             val themeMode by viewModel.settings.collectAsState()
             GrabbitTheme(themeMode.themeMode) {
+                // The bars' icons follow the app's own look, which may differ from the phone's.
+                val night = GrabbitColors.Night
+                androidx.compose.runtime.DisposableEffect(night) {
+                    val clear = android.graphics.Color.TRANSPARENT
+                    val style = if (night) SystemBarStyle.dark(clear) else SystemBarStyle.light(clear, clear)
+                    enableEdgeToEdge(style, style)
+                    onDispose { }
+                }
                 val jobs by viewModel.jobs.collectAsState()
                 val settings by viewModel.settings.collectAsState()
                 val ytDlpReady by viewModel.ytDlpReady.collectAsState()
@@ -141,17 +147,19 @@ class MainActivity : ComponentActivity() {
                 var listSelect by remember { mutableStateOf<Long?>(null) }
                 var focusId by rememberSaveable { mutableStateOf<Long?>(null) }
                 var compressFrom by rememberSaveable { mutableStateOf("more") }
-                // The list opened from More goes back there.
-                var listFromMore by rememberSaveable { mutableStateOf(false) }
+                var settingsFrom by rememberSaveable { mutableStateOf("more") }
+                val goFirst by viewModel.goFirst.collectAsState()
+                // The list goes back to where it was opened from.
+                var listFrom by rememberSaveable { mutableStateOf("waiting") }
                 val prompts = rememberJobPrompts()
                 val goNow = { listOpen = false; currentTab = "downloads" }
                 val closeList = {
                     listOpen = false
-                    if (listFromMore) currentTab = "more"
+                    currentTab = listFrom
                 }
                 val selectInList = { job: DownloadJob ->
                     listSelect = job.id
-                    listFromMore = false
+                    listFrom = currentTab
                     listOpen = true
                     currentTab = "downloads"
                 }
@@ -167,15 +175,6 @@ class MainActivity : ComponentActivity() {
                 androidx.compose.runtime.DisposableEffect(keepOn) {
                     if (keepOn) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     onDispose { window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
-                }
-
-                // A newly added download takes the stage.
-                var newest by rememberSaveable { mutableStateOf<Long?>(null) }
-                LaunchedEffect(jobs) {
-                    val known = newest
-                    val max = jobs.maxOfOrNull { it.id } ?: return@LaunchedEffect
-                    if (known != null && max > known) focusId = jobs.filter { it.id > known }.minOf { it.id }
-                    newest = maxOf(max, known ?: 0L)
                 }
 
                 // Pictures: ask a site only while its download runs; drop those of removed entries.
@@ -222,12 +221,13 @@ class MainActivity : ComponentActivity() {
                     share = viewModel::shareFiles
                 )
 
-                // Back: list view to where it was opened (Now, or More's Playlists), More's pages to More, the rest to Now. Screens' own handlers win.
+                // Back: list view and settings to where they were opened, More's pages to More, the rest to Now. Screens' own handlers win.
                 BackHandler(enabled = currentTab != "downloads" || listOpen) {
                     when (currentTab) {
                         "downloads" -> closeList()
                         "compress" -> currentTab = compressFrom
-                        "activity", "settings" -> currentTab = "more"
+                        "settings" -> currentTab = settingsFrom
+                        "activity" -> currentTab = "more"
                         else -> goNow()
                     }
                 }
@@ -236,8 +236,19 @@ class MainActivity : ComponentActivity() {
                     containerColor = GrabbitColors.Bg,
                     contentWindowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout),
                     bottomBar = {
-                        BottomBar(currentTab) { route ->
-                            if (route == "downloads") listOpen = false
+                        val counts = remember(jobs) {
+                            mapOf(
+                                Place.WAITING to jobs.count { it.status != JobStatus.RUNNING && it.status != JobStatus.DONE },
+                                Place.LIBRARY to jobs.count { it.status == JobStatus.DONE },
+                            )
+                        }
+                        // The list stands beside the page it was opened from.
+                        val shown = if (currentTab == "downloads" && listOpen) listFrom else currentTab
+                        BottomBar(shown, counts) { route ->
+                            if (route == "downloads") {
+                                listOpen = false
+                                focusId = null
+                            }
                             currentTab = route
                         }
                     }
@@ -302,10 +313,9 @@ class MainActivity : ComponentActivity() {
                                     navToken = browserNavToken
                                 )
                         }
-                        // Now draws behind the status bar; every other page starts below it.
+                        // Now runs under any side cutout and pads its own words; every other page starts below the bars.
                         val immersive = currentTab == "downloads" && !listOpen
                         val pagePadding = if (immersive) {
-                            // The picture runs under the status bar and any side cutout; Now pads its own words.
                             PaddingValues(bottom = innerPadding.calculateBottomPadding())
                         } else innerPadding
                         androidx.compose.foundation.layout.Box(
@@ -324,7 +334,6 @@ class MainActivity : ComponentActivity() {
                                 onFocus = { focusId = it },
                                 actions = actions,
                                 prompts = prompts,
-                                siteOrder = settings.siteOrder,
                                 heldForWifi = heldForWifi,
                                 engineError = ytDlpInitError,
                                 defaultQuality = settings.maxHeight,
@@ -336,11 +345,18 @@ class MainActivity : ComponentActivity() {
                                     playlistFromBrowser = false
                                     playlistDialogUrl = url
                                 },
-                                onOpenList = {
-                                    listFromMore = false
-                                    listOpen = true
+                                onSelectJob = selectInList,
+                                speedPreset = settings.speedPreset,
+                                onSpeedPreset = { viewModel.setSpeedPreset(it) },
+                                onPauseAll = viewModel::pauseAll,
+                                onResumeAll = viewModel::resumeAll,
+                                onOpenSettings = {
+                                    settingsFrom = "downloads"
+                                    currentTab = "settings"
                                 },
-                                onSelectJob = selectInList
+                                onOpenBrowser = { currentTab = "browser" },
+                                onOpenWaiting = { currentTab = "waiting" },
+                                look = viewModel::look
                                 )
                                 JobDialogs(prompts, actions, viewModel::deleteJobs)
                             } else DownloadsScreen(
@@ -385,10 +401,28 @@ class MainActivity : ComponentActivity() {
                                 onStartConsumed = {
                                     listTab = null
                                     listSelect = null
-                                }
+                                },
+                                look = viewModel::look
                             )
+                            "waiting" -> {
+                                WaitingScreen(
+                                    jobs, settings.siteOrder, goFirst, heldForWifi, actions, prompts,
+                                    onGoFirst = viewModel::goFirst,
+                                    onRetryAllFailed = viewModel::retryAllFailed,
+                                    onOpenList = {
+                                        listFrom = "waiting"
+                                        listOpen = true
+                                        currentTab = "downloads"
+                                    },
+                                    onSelectJob = selectInList
+                                )
+                                JobDialogs(prompts, actions, viewModel::deleteJobs)
+                            }
                             "library" -> {
-                                LibraryScreen(jobs, actions, prompts, onSelectJob = selectInList)
+                                LibraryScreen(
+                                    jobs, actions, prompts, onSelectJob = selectInList,
+                                    compressStatus = compressStatus, compressed = compressedPaths, onCompress = viewModel::compressLater
+                                )
                                 JobDialogs(prompts, actions, viewModel::deleteJobs)
                             }
                             "more" -> MorePage(
@@ -399,11 +433,14 @@ class MainActivity : ComponentActivity() {
                                 onSites = { currentTab = "activity" },
                                 onPlaylists = {
                                     listTab = DownloadsTab.PLAYLISTS
-                                    listFromMore = true
+                                    listFrom = "more"
                                     listOpen = true
                                     currentTab = "downloads"
                                 },
-                                onSettings = { currentTab = "settings" },
+                                onSettings = {
+                                    settingsFrom = "more"
+                                    currentTab = "settings"
+                                },
                                 canPause = jobs.any { it.status == JobStatus.RUNNING || it.status == JobStatus.QUEUED },
                                 canResume = jobs.any { it.status == JobStatus.PAUSED },
                                 onPauseAll = viewModel::pauseAll,
@@ -472,6 +509,7 @@ class MainActivity : ComponentActivity() {
                         confirmButton = {
                             TextButton(onClick = {
                                 updates.install()
+                                settingsFrom = "more"
                                 currentTab = "settings" // where the progress shows
                             }) { Text("Install") }
                         },
@@ -484,6 +522,7 @@ class MainActivity : ComponentActivity() {
                     AddLinksDialog(
                         initialText = pendingIncomingUrl!!,
                         defaultQuality = settings.maxHeight,
+                        look = viewModel::look,
                         onDismiss = { viewModel.setIncomingUrl(null) },
                         onDownload = { urls, quality ->
                             viewModel.setIncomingUrl(null)

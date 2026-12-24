@@ -26,6 +26,7 @@ class BatchDialog(_Form):
         self.count = QLabel()
         self.count.setObjectName("meta")
         self.error = QLabel()
+        self.error.setObjectName("error")
         self.error.setWordWrap(True)
         self.error.setTextFormat(Qt.TextFormat.PlainText)
         self.form.addRow("&Links", self.text)

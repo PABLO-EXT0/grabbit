@@ -1,6 +1,8 @@
 package com.grabbit.android.ui.common
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material3.DropdownMenu
@@ -24,28 +27,33 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.grabbit.android.ui.theme.GrabbitColors
 
-/** "Paper": the white of menus, the chosen option and the link field. */
-val Paper = Color.White
-val OnPaper = Color(0xFF0B090E)
-val OnPaperMuted = Color(0xFF4A4452)
+/** "Paper": the ground of menus and trays, and the ink on it. */
+val Paper: Color @Composable @ReadOnlyComposable get() = GrabbitColors.Surface
+val OnPaper: Color @Composable @ReadOnlyComposable get() = GrabbitColors.Text
+val OnPaperMuted: Color @Composable @ReadOnlyComposable get() = GrabbitColors.Muted
 
-/** A square, flat button. [main] is the one pink action of a view. */
+/** A pill. [main] is the one filled action of a view; the others are drawn as an outline. */
 @Composable
 fun FlatButton(
     text: String?,
@@ -56,22 +64,26 @@ fun FlatButton(
     enabled: Boolean = true,
     description: String? = null,
     tint: Color? = null,
-    padding: Dp = 16.dp,
+    padding: Dp = 18.dp,
 ) {
-    val fill = if (main) GrabbitColors.Accent else Color(0x24FFFFFF)
     val ink = tint ?: if (main) GrabbitColors.AccentText else GrabbitColors.Text
+    val color = if (enabled) ink else if (main) ink.copy(alpha = 0.8f) else ink.copy(alpha = 0.4f)
+    val look = if (main) {
+        Modifier.background(if (enabled) GrabbitColors.Accent else GrabbitColors.Accent.copy(alpha = 0.35f))
+    } else {
+        Modifier.border(2.dp, color, CircleShape)
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
         modifier = modifier
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(MaterialTheme.shapes.small)
-            .background(if (enabled) fill else fill.copy(alpha = fill.alpha * 0.4f))
+            .clip(CircleShape)
+            .then(look)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .then(if (description != null) Modifier.semantics { contentDescription = description } else Modifier)
             .padding(horizontal = if (text == null) 0.dp else padding, vertical = if (text == null) 0.dp else 6.dp),
     ) {
-        val color = if (enabled) ink else ink.copy(alpha = 0.45f)
         if (icon != null) Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(20.dp))
         if (icon != null && text != null) Spacer(Modifier.width(8.dp))
         if (text != null) {
@@ -87,21 +99,54 @@ fun FlatButton(
     }
 }
 
-/** One option of a group: paper when chosen. */
+/** A quiet action: underlined words, with a full-size place to touch. */
+@Composable
+fun WordButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    color: Color = GrabbitColors.Text,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .defaultMinSize(minWidth = 44.dp, minHeight = 48.dp)
+            .clip(MaterialTheme.shapes.extraSmall)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+    ) {
+        val ink = if (enabled) color else color.copy(alpha = 0.4f)
+        Text(
+            text,
+            style = MaterialTheme.typography.labelLarge,
+            color = ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.drawBehind {
+                val y = size.height + 1.dp.toPx()
+                drawLine(ink, Offset(0f, y), Offset(size.width, y), 2.dp.toPx(), StrokeCap.Round)
+            },
+        )
+    }
+}
+
+/** One option of a group: a filled pill when chosen, plain words otherwise. */
 @Composable
 fun Choice(
     text: String,
     chosen: Boolean,
     modifier: Modifier = Modifier,
-    padding: Dp = 12.dp,
+    padding: Dp = 14.dp,
+    count: Int? = null,
     onClick: () -> Unit,
 ) {
-    Box(
-        contentAlignment = Alignment.Center,
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
         modifier = modifier
             .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
-            .clip(MaterialTheme.shapes.extraSmall)
-            .background(if (chosen) Paper else Color(0x14FFFFFF)) // shows on a page and on a sheet
+            .clip(CircleShape)
+            .background(if (chosen) GrabbitColors.Accent else Color.Transparent)
             .clickable(onClick = onClick)
             .semantics {
                 selected = chosen
@@ -109,14 +154,24 @@ fun Choice(
             }
             .padding(horizontal = padding, vertical = 4.dp),
     ) {
+        val ink = if (chosen) GrabbitColors.AccentText else GrabbitColors.Text
         Text(
             text,
             style = MaterialTheme.typography.labelLarge,
-            color = if (chosen) OnPaper else GrabbitColors.Text,
+            color = ink,
             textAlign = TextAlign.Center,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
+        if (count != null) {
+            Text(
+                "$count",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Medium,
+                color = if (chosen) ink.copy(alpha = 0.8f) else GrabbitColors.Muted,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -148,7 +203,10 @@ fun <T> Segmented(
 /** A menu on paper. */
 @Composable
 fun PaperMenu(expanded: Boolean, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, containerColor = Paper, content = content)
+    DropdownMenu(
+        expanded = expanded, onDismissRequest = onDismiss, containerColor = Paper, shape = MaterialTheme.shapes.medium,
+        border = if (GrabbitColors.Night) BorderStroke(1.dp, GrabbitColors.Border) else null, content = content,
+    )
 }
 
 @Composable
@@ -190,9 +248,9 @@ fun ClipboardBanner(
     Column(
         modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.small)
-            .background(GrabbitColors.Surface)
-            .padding(12.dp),
+            .clip(MaterialTheme.shapes.medium)
+            .background(GrabbitColors.Elevated)
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -209,9 +267,9 @@ fun ClipboardBanner(
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FlatButton("Download", onDownload)
+            FlatButton("Download", onDownload, main = true)
             FlatButton("Playlist", onPlaylist)
-            FlatButton("Dismiss", onDismiss)
+            WordButton("Dismiss", onDismiss)
         }
     }
 }
