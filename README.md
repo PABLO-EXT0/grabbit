@@ -203,3 +203,17 @@ to uninstall and start over.
 [GPL-3.0](LICENSE). The Android app includes
 [youtubedl-android](https://github.com/yausername/youtubedl-android) (GPL-3.0), `yt-dlp`, FFmpeg
 and QuickJS under their own licenses.
+
+## Code signing policy
+
+Windows releases are not signed yet. This project is applying to SignPath Foundation. Once accepted: free code
+signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+Author, reviewer and approver: [PABLO-EXT0](https://github.com/PABLO-EXT0)
+
+## Privacy
+
+Grabbit has no telemetry and no analytics. It connects to the sites you download from, and to GitHub to check for
+updates (at startup and daily; you can turn this off in Settings). The browser extension talks to the app on your own
+computer. Browser cookies are used only for the downloads that need them, and are sent only to the site they belong
+to. How to uninstall is under "Good to know".
