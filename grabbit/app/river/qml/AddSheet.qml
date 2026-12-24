@@ -80,7 +80,7 @@ Item {
             }
         }
         Item {
-            width: parent.width; height: 2 * sheet.most + 52; visible: sheet.found.qualities.length > 0
+            width: parent.width; height: 2 * sheet.most + 32; visible: sheet.found.qualities.length > 0
             Row {
                 id: row
                 Repeater {
@@ -92,8 +92,8 @@ Item {
                         required property int index
                         readonly property bool on: sheet.found.chosen === modelData.value
                         readonly property real r: Math.max(5, sheet.most * modelData.share)
-                        width: content.width / Math.max(1, sheet.found.qualities.length); height: 2 * sheet.most + 50; corner: 18
-                        says: modelData.label + (modelData.amount ? ", " + modelData.amount : "") + (on ? ", chosen" : "")
+                        width: content.width / Math.max(1, sheet.found.qualities.length); height: 2 * sheet.most + 32; corner: 18
+                        says: modelData.label + (on ? ", chosen" : "")
                         Accessible.role: Accessible.RadioButton; Accessible.checked: on
                         onClicked: { river.pick(modelData.value); bounce.restart(); }
                         Keys.onLeftPressed: if (index > 0) { const d = drops.itemAt(index - 1); river.pick(d.modelData.value); d.forceActiveFocus(); }
@@ -109,7 +109,6 @@ Item {
                         Column {
                             y: 2 * sheet.most + 6; width: parent.width
                             Label { anchors.horizontalCenter: parent.horizontalCenter; text: drop.modelData.label; color: sheet.on; font { weight: Font.Bold; pixelSize: sheet.tightly ? 13.5 : 16; underline: drop.on } }
-                            Label { anchors.horizontalCenter: parent.horizontalCenter; text: drop.modelData.amount || ""; color: sheet.on; font.pixelSize: 13 }
                         }
                     }
                 }

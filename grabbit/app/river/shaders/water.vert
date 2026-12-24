@@ -31,7 +31,7 @@ layout(std140, binding = 0) uniform buf {
     vec4 motion;   // turn, distance run / unit, seed, length
     vec4 swell;    // place and strength of a surge, sheet opacity, wet (0 = pencil lines)
     vec4 banks;    // top, bottom, how far each stone reaches up and down the river
-    vec4 fine;     // the stones' thickness, size of a device pixel, stir, -
+    vec4 fine;     // the stones' thickness, size of a device pixel, stir, 1 = a dry bed
     vec4 finger;   // a, c, near (0..1), -
     vec4 pull;     // a, c, how firmly the loose end is held, -
     vec4 ring0;    // a, c, age, strength
@@ -207,7 +207,7 @@ vec3 lie(Strand st, float u) {
     }
     p.y += ringing(ring0, p, st.m) + ringing(ring1, p, st.m) + ringing(ring2, p, st.m);
     // the banks hold the water in
-    if (curl < 0.5 && pull.z < 0.5) {
+    if (curl < 0.5 && pull.z < 0.5 && fine.w < 0.5) {
         float q = (p.x - neck.x) / (p.x < neck.x ? banks.z : banks.w), aq = abs(q);
         float over = aq >= 1.0 ? -(aq - 1.0) * 1400.0 * un : belly(q) * fine.x;
         float lo = banks.x - fine.x + over + t * 0.7, hi = banks.y + fine.x - over - t * 0.7;
@@ -250,6 +250,7 @@ void main() {
     vec2 n = vec2(-d.y, d.x) / l;
     float px = fine.y;
     float thin = here.z * swell.w + 0.75 * spring.w * (1.0 - swell.w);
+    if (fine.w > 0.5) thin = st.thick > 0.5 ? 1.15 * spring.w : 0.0;  // a dry bed is one line of dots
     // a pixel of room on each side for the soft edge
     float h = thin > 0.02 ? thin + px : 0.0;
     vec2 p = here.xy + n * h * v * cap;
