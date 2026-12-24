@@ -13,6 +13,9 @@ import com.grabbit.android.core.BrowserDiagnostics
 import com.grabbit.android.core.BrowserOptions
 import com.grabbit.android.core.BrowserUa
 import com.grabbit.android.core.ExtensionMessage
+import com.grabbit.android.core.HeldElement
+import com.grabbit.android.core.PageFile
+import com.grabbit.android.core.PageLinks
 import com.grabbit.android.core.KvsDiagnostics
 import com.grabbit.android.core.NavDecision
 import com.grabbit.android.core.NavigationPolicy
@@ -42,6 +45,9 @@ interface BrowserEvents {
 
     /** Videos the page's own scripts found (kvs_page.js), in tab [tab]. */
     fun onKvs(tab: Long, json: String, pageUrl: String, pageTitle: String, userAgent: String?)
+
+    /** A link in tab [tab] led to a file; [pageUrl] is the page it was on. */
+    fun onFile(tab: Long, file: PageFile, pageUrl: String?, userAgent: String?)
 
     /** A page started loading in tab [tab]. */
     fun onPageStart(tab: Long)
@@ -75,7 +81,16 @@ object GeckoEngine {
     var prompt by mutableStateOf<BrowserPrompt?>(null)
         internal set
 
+    /** What a finger is held on, while its menu is open. */
+    var held by mutableStateOf<HeldElement?>(null)
+
     var events: BrowserEvents? = null
+
+    /** The page each tab is showing (not one it is still asked to load). */
+    private val shownUrls = HashMap<Long, String>()
+
+    /** Tabs a page opened that have shown nothing yet, and the tab they came from. */
+    private val openers = HashMap<Long, Long>()
 
     private lateinit var appContext: Context
     private var runtime: GeckoRuntime? = null
@@ -162,16 +177,18 @@ object GeckoEngine {
     fun tabOf(session: GeckoSession?): Long? = sessions.entries.firstOrNull { it.value === session }?.key
 
     /** Opens a tab and loads [url] once the video finder is in place, so no first request is missed. */
-    fun newTab(url: String, select: Boolean = true): Long {
+    fun newTab(url: String, select: Boolean = true, opener: Long? = null): Long {
         val (id, session) = addTab(url, select)
+        if (opener != null) openers[id] = opener
         session.open(checkNotNull(runtime))
         whenReady { if (sessions[id] === session) load(id, url) }
         return id
     }
 
     /** A tab GeckoView opens and loads itself (window.open, an add-on's tabs.create). */
-    internal fun adoptTab(url: String): GeckoSession {
+    internal fun adoptTab(url: String, opener: Long? = null): GeckoSession {
         val (id, session) = addTab(url, select = false)
+        if (opener != null) openers[id] = opener
         main.post { select(id) }
         return session
     }
@@ -200,6 +217,9 @@ object GeckoEngine {
         tabs = tabs.close(id)
         val session = sessions.remove(id)
         userAgents.remove(id)
+        shownUrls.remove(id)
+        openers.remove(id)
+        crashes.remove(id)
         pages.remove(id)?.gone()
         if (fullscreenTab == id) fullscreenTab = null
         addOns.forget(id)
@@ -431,6 +451,8 @@ object GeckoEngine {
                 if (url == null || url == BLANK) return
                 diagnostics.log("nav", "location $url")
                 update(id) { it.copy(url = url) }
+                shownUrls[id] = url
+                openers.remove(id)
                 if (NavigationPolicy.isWebUrl(url)) events?.onVisit(url, "")
             }
 
@@ -456,7 +478,7 @@ object GeckoEngine {
             }
 
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession> =
-                GeckoResult.fromValue(adoptTab(uri))
+                GeckoResult.fromValue(adoptTab(uri, id))
 
             override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String> {
                 diagnostics.log("page", "error ${error.code} $uri")
@@ -479,13 +501,26 @@ object GeckoEngine {
             }
 
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
-                val type = response.headers.entries.firstOrNull { it.key.equals("content-type", true) }?.value.orEmpty()
+                fun header(name: String) = response.headers.entries.firstOrNull { it.key.equals(name, true) }?.value
+                // The queue fetches the address itself, with the same cookies, so this copy is dropped.
                 runCatching { response.body?.close() }
-                if (type.startsWith("application/x-xpinstall") || response.uri.substringBefore('?').endsWith(".xpi")) {
-                    addOns.install(response.uri)
-                } else {
-                    toast("Downloading links straight from a page is not in this test version yet.")
+                external(id, response.uri, header("content-type").orEmpty(), header("content-disposition"))
+            }
+
+            override fun onContextMenu(
+                session: GeckoSession,
+                screenX: Int,
+                screenY: Int,
+                element: GeckoSession.ContentDelegate.ContextElement
+            ) {
+                val kind = when (element.type) {
+                    GeckoSession.ContentDelegate.ContextElement.TYPE_IMAGE -> "image"
+                    GeckoSession.ContentDelegate.ContextElement.TYPE_VIDEO -> "video"
+                    GeckoSession.ContentDelegate.ContextElement.TYPE_AUDIO -> "audio"
+                    else -> "media"
                 }
+                val found = HeldElement(element.linkUri, element.srcUri, kind)
+                if (id == tabs.activeId && PageLinks.actions(found).isNotEmpty()) held = found
             }
 
             override fun onCrash(session: GeckoSession) = revive(id, session, "crashed")
@@ -512,6 +547,28 @@ object GeckoEngine {
                 diagnostics.log("page", "stopped success=$success")
                 update(id) { it.copy(progress = 100) }
             }
+        }
+    }
+
+    private fun external(id: Long, url: String, type: String, disposition: String?) {
+        val opener = openers[id]
+        val source = opener ?: id
+        val pageUrl = shownUrls[source]
+        val agent = userAgents[id] ?: userAgents[source] ?: BrowserUa.current()
+        // The tab goes back to what it shows: the file's address was never a page.
+        update(id) { it.copy(url = shownUrls[id] ?: BLANK, progress = 100) }
+        // A link that opened a tab of its own only to hand over a file leaves no tab behind.
+        if (opener != null) {
+            main.post {
+                if (tabs.activeId == id) select(opener)
+                close(id)
+            }
+        }
+        when {
+            PageLinks.isAddOn(url, type) -> addOns.install(url)
+            NavigationPolicy.isWebUrl(url) ->
+                events?.onFile(source, PageFile(url, PageLinks.fileName(url, disposition)), pageUrl, agent)
+            else -> toast("This download is made inside the page and cannot be queued.")
         }
     }
 
