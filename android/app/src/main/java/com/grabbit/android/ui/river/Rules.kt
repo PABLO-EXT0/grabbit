@@ -49,6 +49,17 @@ internal fun strandWidths(speeds: LongArray, out: FloatArray) {
     for (i in 0 until strands) out[i] = ((out[i] / sum * strands).pow(0.6f) * body).coerceIn(0.25f, 2.4f)
 }
 
+/** The order of the first [count] streams in the narrows: neighbours change places, so that they cross on their way. */
+internal fun crossOver(order: IntArray, count: Int) {
+    var i = 1
+    while (i + 1 < count) {
+        val a = order[i]
+        order[i] = order[i + 1]
+        order[i + 1] = a
+        i += 2
+    }
+}
+
 /** Where the way from ([px], [py]) to ([qx], [qy]) crosses the line through [xs] and [ys]: 0 to 1 along it, or -1. */
 internal fun crossing(xs: FloatArray, ys: FloatArray, px: Float, py: Float, qx: Float, qy: Float): Float {
     val dx = qx - px

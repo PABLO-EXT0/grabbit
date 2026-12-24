@@ -110,10 +110,5 @@ class NowLayout(
             return (r.keys + h.keys + w.keys).map { Source(it, r[it] ?: 0, h[it] ?: 0, w[it] ?: 0) }
                 .sortedWith(compareByDescending<Source> { it.run }.thenByDescending { it.held }).take(SPRINGS)
         }
-
-        /** The order of the streams in the narrows: neighbours change places, so that they cross on the way. */
-        fun lanes(count: Int): IntArray = IntArray(count) { i ->
-            if (i == 0) 0 else if (i % 2 == 1) (if (i + 1 < count) i + 1 else i) else i - 1
-        }
     }
 }

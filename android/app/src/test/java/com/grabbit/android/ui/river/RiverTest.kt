@@ -67,8 +67,12 @@ class RiverTest {
     }
 
     @Test fun `neighbours change places in the narrows, and nobody is lost`() {
-        assertArrayEquals(intArrayOf(0, 2, 1, 4, 3), NowLayout.lanes(5))
-        for (n in 0..9) assertEquals((0 until n).toList(), NowLayout.lanes(n).sorted())
+        for (n in 0..7) {
+            val order = IntArray(8) { it }
+            crossOver(order, n)
+            assertEquals((0 until n).toList(), order.take(n).sorted())
+            if (n == 5) assertEquals(listOf(0, 2, 1, 4, 3), order.take(5))
+        }
     }
 
     // ---------- the banks ----------
