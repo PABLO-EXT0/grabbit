@@ -14,10 +14,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,17 +27,13 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -46,14 +44,16 @@ import com.grabbit.android.data.prefs.CompressMode
 import com.grabbit.android.data.prefs.GrabbitSettings
 import com.grabbit.android.data.prefs.ThemeMode
 import com.grabbit.android.ui.UpdateState
-import com.grabbit.android.ui.theme.GrabbitColors
-import com.grabbit.android.ui.common.FlatButton
-import com.grabbit.android.ui.common.PageTitle
 import com.grabbit.android.ui.common.BigPage
 import com.grabbit.android.ui.common.FieldRow
+import com.grabbit.android.ui.common.FlatButton
+import com.grabbit.android.ui.common.LineField
+import com.grabbit.android.ui.common.PageTitle
 import com.grabbit.android.ui.common.Segmented
 import com.grabbit.android.ui.common.SquareSwitch
 import com.grabbit.android.ui.common.Stepper
+import com.grabbit.android.ui.common.Stones
+import com.grabbit.android.ui.theme.GrabbitColors
 
 private val SPEED_PRESETS = listOf(
     "full" to "Full",
@@ -61,7 +61,9 @@ private val SPEED_PRESETS = listOf(
     "quiet" to "Quiet"
 )
 
-@Suppress("UNUSED_PARAMETER")
+private val LOOKS = listOf(ThemeMode.AUTO to "System", ThemeMode.LIGHT to "Light", ThemeMode.DARK to "Dark")
+private const val LOOK_WORDS = "look theme day night dark light mode system colours colors appearance"
+
 private val SITE_LIMITS = listOf(0 to "Auto", 1 to "1", 2 to "2", 3 to "3", 4 to "4")
 
 @Composable
@@ -107,20 +109,18 @@ fun SettingsScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Column(Modifier.widthIn(max = 900.dp).fillMaxWidth()) {
-                PageTitle("Settings", "Changes are saved as you make them", Modifier.padding(top = 20.dp, bottom = 16.dp))
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Search settings") },
-                    singleLine = true,
-                    trailingIcon = {
-                        if (query.isNotEmpty()) {
-                            IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, contentDescription = "Clear search") }
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
+                PageTitle("Settings", "Changes are saved as you make them", Modifier.padding(top = 12.dp, bottom = 8.dp))
+                LineField(
+                    query, { query = it }, "Search settings", Modifier.fillMaxWidth(),
+                    icon = Icons.Default.Search, clearable = true
                 )
 
+                if (shows(LOOK_WORDS)) {
+                    GroupHeading("Look")
+                    FieldRow("Day or night", "System follows your phone") {
+                        Segmented(LOOKS, settings.themeMode, onThemeModeChange)
+                    }
+                }
                 if (listOf(
                     "speed limit bandwidth quiet half full",
                     "connections segments per file",
@@ -143,8 +143,8 @@ fun SettingsScreen(
                     }
                 }
                 if (shows("downloads at once concurrent parallel")) {
-                    FieldRow("Downloads at once", inline = true) {
-                        Stepper(settings.maxConcurrent, 1..5, onMaxConcurrentChange, "downloads at once")
+                    FieldRow("Downloads at once", "The rest wait in line") {
+                        Stones(settings.maxConcurrent, 5, onMaxConcurrentChange, "downloads at once")
                     }
                 }
                 if (shows("site host per concurrent at once")) {
@@ -238,6 +238,7 @@ fun SettingsScreen(
                     }
                 }
                 if (listOf(
+                    LOOK_WORDS,
                     "speed limit bandwidth quiet half full",
                     "connections segments per file",
                     "downloads at once concurrent parallel",
@@ -278,8 +279,7 @@ private fun GroupHeading(text: String) {
     Text(
         text,
         style = MaterialTheme.typography.headlineSmall,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 8.dp)
+        modifier = Modifier.fillMaxWidth().padding(top = 32.dp, bottom = 4.dp).semantics { heading() }
     )
 }
 

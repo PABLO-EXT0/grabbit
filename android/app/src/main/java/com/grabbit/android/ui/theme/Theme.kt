@@ -130,6 +130,12 @@ private val GrabbitShapes = Shapes(
 /** A picture: nearly square above, round below, like a vessel. */
 val VesselShape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp, bottomEnd = 20.dp, bottomStart = 20.dp)
 
+/** The same for pictures the size of a stamp. */
+val SmallVesselShape = RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp, bottomEnd = 12.dp, bottomStart = 12.dp)
+
+/** A sheet that rises from the foot of the page. */
+val SheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+
 val LightPalette = DayPalette
 
 val LocalGrabbitPalette = staticCompositionLocalOf { DayPalette }
@@ -156,6 +162,9 @@ object GrabbitColors {
     val Glass: Color @Composable @ReadOnlyComposable get() = LocalGrabbitPalette.current.glass
     /** Fill of overlays and sheets. */
     val GlassStrong: Color @Composable @ReadOnlyComposable get() = LocalGrabbitPalette.current.glassStrong
+    /** Over the page while a sheet is up. */
+    val Scrim: Color @Composable @ReadOnlyComposable get() =
+        if (LocalGrabbitPalette.current.dark) Color(0xB3000000) else Color(0x6614142B)
     val Edge: Color @Composable @ReadOnlyComposable get() = LocalGrabbitPalette.current.edge
     /** Kept for callers; River has no glow. */
     val Glow: Color @Composable @ReadOnlyComposable get() = LocalGrabbitPalette.current.glow
