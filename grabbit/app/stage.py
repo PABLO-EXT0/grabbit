@@ -54,10 +54,10 @@ ICONS = Path(__file__).with_name("icons")
 SWITCH = "GRABBIT_RIVER"  # "still" draws without the graphics card, "alive" always with it
 STARTING = "river/starting"  # set while the graphics card is asked for the first picture
 LIVE_MS = 120  # how often a limit that is being dragged is really set
-# The radius of a quality's drop beside the biggest one: the root of its usual size
 RETRY_MS = 30_000  # after running water proved too slow, it is tried again
 RETRY_MOST_MS = 600_000
 RETRY_SOON_S = 60  # failing within this long of a retry doubles the next pause
+# The radius of a quality's drop beside the biggest one: the root of its usual size
 DROPS = {-1: 1.0, 2160: 1.0, 1440: 0.77, 1080: 0.6, 720: 0.44, 480: 0.32, 360: 0.24, 0: 0.16}
 
 log = logging.getLogger(__name__)
@@ -280,6 +280,7 @@ class NowPage(QWidget):
 
     def shut(self) -> None:
         """The window closes for good."""
+        self._retry.stop()
         QGuiApplication.instance().applicationStateChanged.disconnect(self._wake)
         self.course.save()
         if self.glass is not None:
