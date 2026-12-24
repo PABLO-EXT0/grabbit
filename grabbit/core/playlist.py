@@ -155,6 +155,8 @@ async def list_playlist(
         raise PlaylistError("Only http and https pages can be listed.")
     # a long list takes many requests
     timeout = timeout or 120 + max(0, limit - LIMIT) / 5
+    # YouTube needs it; the first start may still be fetching it, which is not the listing's time
+    await toolbox.ensure("Deno")
     try:
         async with asyncio.timeout(timeout):
             blocked = None
@@ -235,7 +237,6 @@ async def _ask_ytdlp(url: str, limit: int, browser: str = "", cookies_file: str 
         url = await resolve(url)  # Facebook share links redirect to the real page
     except StreamError as error:
         raise PlaylistError(str(error)) from error
-    await toolbox.ensure("Deno")  # YouTube needs it; the first start may still be fetching it
     async with cookie_options(browser, cookies_file) as cookies:
         process = await asyncio.create_subprocess_exec(
             *_command(),
