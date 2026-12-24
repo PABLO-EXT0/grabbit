@@ -108,7 +108,7 @@ def test_settings_roundtrip_and_defaults():
     settings = Settings()
     # a setting nothing read was removed; files written with it still load
     assert Settings.from_json('{"takeover_min_bytes": 5, "compress": "small"}').compress == "small"
-    assert settings.theme == "dark"
+    assert settings.theme == "auto"
     assert [p.name for p in settings.profiles] == ["Unlimited", "Work", "Night"]
     settings.schedule = [ScheduleRule("22:00", "06:00", (4, 5))]
     settings.site_rules = [SiteRule("*.example.com", "Video", "/tmp/v", "Work", 4)]
@@ -119,8 +119,6 @@ def test_settings_roundtrip_and_defaults():
 def test_settings_validation():
     for change in (
         {"theme": "pink"},
-        {"theme": "light"},
-        {"theme": "auto"},
         {"on_queue_finish": "explode"},
         {"active_profile": "Nope"},
         {"site_rules": [SiteRule(profile="Nope")]},
@@ -134,7 +132,10 @@ def test_settings_validation():
 def test_settings_garbage_gives_defaults():
     assert Settings.from_json("not json") == Settings()
     assert Settings.from_json('{"theme": "neon"}') == Settings()
-    assert Settings.from_json('{"future_key": 1, "theme": "dark"}').theme == "dark"
+    assert (
+        Settings.from_json('{"future_key": 1, "on_queue_finish": "notify"}').on_queue_finish
+        == "notify"
+    )
 
 
 def test_manager_settings_persist(tmp_path):
@@ -148,13 +149,19 @@ def test_manager_settings_persist(tmp_path):
     settings.theme = "bad"
     with pytest.raises(ValueError):
         manager.save_settings(settings)
-    assert manager.settings.theme == "dark"
+    assert manager.settings.theme == "auto"
 
 
-@pytest.mark.parametrize("old", ["light", "auto"])
-def test_old_themes_load_as_dark_and_keep_the_rest(old):
+@pytest.mark.parametrize("chosen", ["auto", "light", "dark"])
+def test_a_chosen_theme_is_kept(chosen):
+    assert Settings.from_json(Settings(theme=chosen).to_json()).theme == chosen
+
+
+@pytest.mark.parametrize("old, now", [("dark", "auto"), ("light", "light"), ("auto", "auto")])
+def test_an_old_installs_dark_was_no_choice(old, now):
+    """Versions with only a dark look saved "dark" for everybody; they follow the system now."""
     settings = Settings.from_json(f'{{"theme": "{old}", "on_queue_finish": "notify"}}')
-    assert (settings.theme, settings.on_queue_finish) == ("dark", "notify")
+    assert (settings.theme, settings.on_queue_finish) == (now, "notify")
 
 
 def test_old_database_is_migrated(tmp_path):

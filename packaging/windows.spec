@@ -12,7 +12,10 @@ analysis = Analysis(
         (str(root / "grabbit" / "app" / "icon.png"), "grabbit/app"),
         (str(root / "grabbit" / "app" / "icons"), "grabbit/app/icons"),
         (str(root / "grabbit" / "app" / "fonts"), "grabbit/app/fonts"),
+        (str(root / "grabbit" / "app" / "river" / "qml"), "grabbit/app/river/qml"),
+        (str(root / "grabbit" / "app" / "river" / "shaders" / "*.qsb"), "grabbit/app/river/shaders"),
     ],
+    hookspath=[str(root / "packaging" / "hooks")],
     hiddenimports=["yt_dlp"],  # the bundled yt-dlp, run as yt-dlp.exe
 )
 modules = PYZ(analysis.pure)

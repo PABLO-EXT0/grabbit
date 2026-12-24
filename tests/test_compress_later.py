@@ -49,9 +49,9 @@ def test_windows_priority_flag(monkeypatch):
 
 
 def test_old_settings_json_keeps_everything():
-    old = json.dumps({"theme": "dark", "compress": "balanced"})
+    old = json.dumps({"theme": "light", "compress": "balanced"})
     settings = Settings.from_json(old)
-    assert (settings.theme, settings.compress) == ("dark", "balanced")
+    assert (settings.theme, settings.compress) == ("light", "balanced")
     assert settings.compress_after_download is False
     assert Settings.from_json('{"compress_after_download": "yes"}') == Settings()
 

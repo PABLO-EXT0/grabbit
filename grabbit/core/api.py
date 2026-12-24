@@ -21,7 +21,14 @@ from .probe import filename_from
 from .queue import Event, JobQueue, QueueEvent, quality_capable, site_of
 from .rules import SiteRule, find_rule
 from .schedule import is_active
-from .settings import COMPRESS, SPEED_PRESETS, Settings, normalize_host, normalize_site_order
+from .settings import (
+    COMPRESS,
+    SPEED_PRESETS,
+    UNLIMITED,
+    Settings,
+    normalize_host,
+    normalize_site_order,
+)
 from .settings import KEY as SETTINGS_KEY
 from .streams.ytdlp import BROWSERS, usable
 
@@ -333,6 +340,23 @@ class Manager:
         """Start this download before the others that wait (resuming it if paused or failed)."""
         self._queue.go_first(job_id)
 
+    def line_up(self, job_ids: list[int]) -> None:
+        """Make these waiting downloads the next ones, in this order."""
+        self._queue.line_up(job_ids)
+
+    def can_limit(self, job: Job) -> bool:
+        """Whether this download's own speed cap works at once. yt-dlp takes its limit only
+        when it starts, so its downloads don't offer one."""
+        return job.kind in ("file", "stream") and job.status not in ("done", "cancelled")
+
+    def job_limit(self, job_id: int) -> int:
+        """This download's own speed cap in bytes per second; 0 for none."""
+        return self._queue.job_limit(job_id)
+
+    def set_job_limit(self, job_id: int, limit: int) -> None:
+        """Cap one download's speed, also while it runs; 0 takes the cap off."""
+        self._queue.set_job_limit(job_id, max(0, int(limit)))
+
     def rename(self, job_id: int, name: str) -> None:
         """Rename a finished download's file. Raises ValueError or OSError."""
         self._queue.rename(job_id, name)
@@ -466,6 +490,7 @@ class Manager:
         """Switch the global speed cap to the named profile, also while downloading."""
         settings = self.settings
         settings.active_profile = name
+        settings.speed_limit = 0  # the profile's cap takes the place of one set by hand
         self.save_settings(settings)
 
     @property
@@ -508,6 +533,25 @@ class Manager:
             raise ValueError(f"speed_preset must be one of {', '.join(SPEED_PRESETS)}")
         settings = self.settings
         settings.speed_preset = preset
+        settings.speed_limit = 0  # a preset takes the place of a cap set by hand
+        self.save_settings(settings)
+
+    @property
+    def speed_limit(self) -> int:
+        """The cap in force for everything together, in bytes per second; 0 for none."""
+        return self.settings.limit()
+
+    def set_speed_limit(self, limit: int) -> None:
+        """Cap everything together at exactly `limit` bytes per second; 0 takes every cap off.
+
+        The preset goes back to full. An active speed profile that holds the speed lower is
+        switched to Unlimited, or the cap asked for would not be the one in force; the profile
+        itself stays as it is, to be picked again."""
+        settings = self.settings
+        settings.speed_limit, settings.speed_preset = max(0, int(limit)), "full"
+        cap = settings.profile().limit
+        if cap and (not limit or cap < limit):
+            settings.active_profile = UNLIMITED
         self.save_settings(settings)
 
     @property
