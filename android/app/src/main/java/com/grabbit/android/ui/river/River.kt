@@ -549,7 +549,7 @@ internal class River {
 
         val strands = s.strands
         if (held) {
-            val rest = (if (flow.failed) 84f else 100f) * u / s.length
+            val rest = (if (flow.failed) 60f else 74f) * u / s.length
             item.head.to = if (item.pulled >= 0) item.pulled else rest
             if (now == null || still) item.head.jump(item.head.to)
             item.head.step(dt)

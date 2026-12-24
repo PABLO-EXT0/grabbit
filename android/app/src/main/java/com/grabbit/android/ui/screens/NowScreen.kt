@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -74,6 +75,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -454,23 +456,25 @@ private fun Speed(layout: NowLayout, bytes: Long) {
     val size = minOf(93f * layout.k, room / (0.56f * number.sumOf { if (it == '.') 5.0 else 10.0 }.toFloat() / 10f))
     val text = with(density) { size.toSp() }
     Column(
-        horizontalAlignment = Alignment.End,
-        modifier = Modifier
-            .absoluteOffset { IntOffset(0, (layout.narrowsY - 104 * layout.k).roundToInt()) }
-            .width(with(density) { layout.speedRight.toDp() })
+        Modifier
+            .layout { measurable, limits ->
+                val placed = measurable.measure(limits.copy(minWidth = 0))
+                layout(0, 0) { placed.place((layout.speedRight - placed.width).roundToInt(), (layout.narrowsY + 12 * layout.k - placed.height).roundToInt()) }
+            }
             .clearAndSetSemantics { contentDescription = "Speed $number $unit" },
     ) {
         Text(
             unit,
             style = MaterialTheme.typography.titleMedium,
             color = GrabbitColors.Text,
-            modifier = Modifier.padding(end = 4.dp),
+            // Words never lie on moving water without a patch of paper.
+            modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(GrabbitColors.Bg).padding(horizontal = 4.dp),
         )
         Text(
             number,
             style = TextStyle(
                 fontFamily = GrabbitDisplay, fontWeight = FontWeight.Bold, fontSize = text,
-                lineHeight = with(density) { (93f * layout.k * 0.94f).toSp() }, letterSpacing = (-0.045).em, fontFeatureSettings = TABULAR,
+                lineHeight = with(density) { (size * 0.92f).toSp() }, letterSpacing = (-0.045).em, fontFeatureSettings = TABULAR,
             ),
             color = GrabbitColors.Text,
             maxLines = 1,
@@ -811,7 +815,7 @@ private fun Blank(layout: NowLayout, waiting: Int, heldForWifi: Boolean, onOpenB
             },
             style = MaterialTheme.typography.headlineSmall, color = GrabbitColors.Text,
         )
-        if (waiting == 0) WordButton("Find something in the Browser", onOpenBrowser) else WordButton("See what waits", onOpenWaiting)
+        if (waiting == 0) WordButton("Open the Browser", onOpenBrowser) else WordButton("See what waits", onOpenWaiting)
     }
 }
 

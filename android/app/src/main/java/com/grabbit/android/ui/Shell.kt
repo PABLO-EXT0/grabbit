@@ -32,6 +32,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.grabbit.android.ui.theme.GrabbitColors
 import kotlin.math.sin
 
@@ -61,7 +62,7 @@ fun BottomBar(route: String, counts: Map<Place, Int> = emptyMap(), onGo: (String
     val ink = GrabbitColors.Text
     val paper = GrabbitColors.Bg
     val short = LocalConfiguration.current.screenHeightDp < 500
-    val high = (if (short) 50 else 62).dp * LocalDensity.current.fontScale.coerceIn(1f, 1.3f)
+    val high = (if (short) 50 else 66).dp * LocalDensity.current.fontScale.coerceIn(1f, 1.3f)
     val stops = Place.entries.size
     Box(Modifier.fillMaxWidth().background(paper).navigationBarsPadding()) {
         Row(
@@ -71,7 +72,7 @@ fun BottomBar(route: String, counts: Map<Place, Int> = emptyMap(), onGo: (String
                 .selectableGroup()
                 .drawWithCache {
                     val unit = density
-                    val line = 14.dp.toPx()
+                    val line = (if (short) 18 else 22).dp.toPx()
                     val step = size.width / stops
                     val path = Path()
                     var x = step * 0.5f
@@ -112,11 +113,11 @@ fun BottomBar(route: String, counts: Map<Place, Int> = emptyMap(), onGo: (String
                 ) {
                     if (count.isNotEmpty()) Text(
                         count,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(lineHeight = 13.sp, fontSize = 12.sp),
                         color = GrabbitColors.Muted,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.align(Alignment.TopCenter).background(paper).padding(horizontal = 0.dp).padding(start = 0.dp),
+                        modifier = Modifier.align(Alignment.TopCenter),
                     )
                     Text(
                         place.label,
