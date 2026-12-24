@@ -62,11 +62,12 @@ Item {
         Icon { id: lens; name: "search"; size: 19; anchors.verticalCenter: parent.verticalCenter }
         TextInput {
             id: find
+            objectName: "waitingSearch"
             anchors { left: lens.right; leftMargin: 9; right: parent.right; verticalCenter: parent.verticalCenter }
             clip: true; color: root.look.text; selectionColor: root.look.text; selectedTextColor: root.look.bg; activeFocusOnTab: true
             font { family: root.look.font; weight: Font.Medium; pixelSize: 15 }
             Accessible.role: Accessible.EditableText; Accessible.name: "Search what is waiting"
-            onTextChanged: { list.contentY = 0; river.line.find(text); }
+            onTextChanged: { river.line.find(text); list.keep = 0; }
             Keys.onEscapePressed: if (text) clear(); else root.forceActiveFocus()
             Keys.onDownPressed: list.forceActiveFocus()
             Label { visible: !find.text; text: "Search"; color: root.look.soft }
@@ -77,16 +78,28 @@ Item {
 
     ListView {
         id: list
+        objectName: "waitingList"
         x: place.side - 8; y: place.headY + 46; width: place.listW + 16; height: place.height - y - 6
         model: place.line
         clip: true; reuseItems: true; cacheBuffer: 200
         boundsBehavior: Flickable.StopAtBounds
         interactive: !place.held
-        property real keep: 0
+        // How far down it is, counted from the first row: Qt moves originY as rows above come and go.
+        readonly property real down: contentY - originY
+        readonly property real most: Math.max(0, count * place.rowH - height)
+        function goDown(to) { contentY = originY + Math.max(0, Math.min(most, to)); }
+        property real keep: -1 // where it was before a new order, until it is back there
+        property bool atStart: true
+        function putBack() { forceLayout(); goDown(keep); keep = -1; }
         Connections {
             target: place.line
-            function onModelAboutToBeReset() { list.keep = list.contentY; }
-            function onModelReset() { list.contentY = Math.max(0, Math.min(list.keep, list.contentHeight - list.height)); }
+            // a new order: the same place in the list, whatever now stands there. The list
+            // takes the new rows in after this, so it is put back a moment later.
+            function onModelAboutToBeReset() { if (list.keep < 0) list.keep = list.down; }
+            function onModelReset() { Qt.callLater(list.putBack); }
+            // one put in above the first row still shows to whoever is at the top
+            function onRowsAboutToBeInserted() { list.atStart = list.down < 1; }
+            function onRowsInserted() { if (list.atStart) list.positionViewAtBeginning(); }
         }
         delegate: Item {
             id: row
@@ -105,7 +118,7 @@ Item {
             readonly property bool narrow: root.compact
             // the others make room for the one in the hand
             readonly property real aside: !place.held || mine || !queued ? 0 : index > place.from && index <= place.to ? -place.rowH : index < place.from && index >= place.to ? place.rowH : 0
-            width: list.width; height: place.rowH; z: mine ? 3 : 0
+            width: list.width - 12; height: place.rowH; z: mine ? 3 : 0
             Accessible.role: Accessible.ListItem; Accessible.name: title + ", " + sub
 
             Item {
@@ -160,15 +173,28 @@ Item {
                 Round { id: bin; anchors { right: parent.right; verticalCenter: parent.verticalCenter } icon: "close"; size: 16; implicitWidth: 32; implicitHeight: 32; says: "Remove " + row.title; onClicked: river.remove(row.job) }
             }
         }
-        Rectangle { // how far down the line
-            anchors.right: parent.right; width: 4; radius: 2; color: root.look.text; opacity: list.moving || hoverList.hovered ? 0.5 : 0
-            visible: list.contentHeight > list.height; height: Math.max(30, list.height * list.height / Math.max(1, list.contentHeight)); y: list.contentY + (list.height - height) * list.contentY / Math.max(1, list.contentHeight - list.height)
-            parent: list.contentItem; x: list.width - 4
-        }
-        HoverHandler { id: hoverList }
         Keys.onPressed: event => {
             const page = { [Qt.Key_PageDown]: 0.9, [Qt.Key_PageUp]: -0.9, [Qt.Key_Down]: 0.1, [Qt.Key_Up]: -0.1, [Qt.Key_Home]: -1e7, [Qt.Key_End]: 1e7 }[event.key]; if (page === undefined) return;
-            event.accepted = true; list.contentY = Math.max(0, Math.min(Math.max(0, list.contentHeight - list.height), list.contentY + page * list.height));
+            event.accepted = true; list.goDown(list.down + page * list.height);
+        }
+    }
+    MouseArea { // where in the line: there as long as the list can scroll, and to be taken and dragged
+        id: bar
+        objectName: "waitingBar"
+        x: list.x + list.width - width; y: list.y; width: 14; height: list.height
+        visible: list.most > 0; hoverEnabled: true; preventStealing: true; cursorShape: Qt.ArrowCursor
+        readonly property real travel: height - thumb.height
+        property real grab: 0
+        function follow(at) { list.cancelFlick(); list.goDown((at - grab) / Math.max(1, travel) * list.most); }
+        onPressed: mouse => { grab = mouse.y >= thumb.y && mouse.y <= thumb.y + thumb.height ? mouse.y - thumb.y : thumb.height / 2; follow(mouse.y); }
+        onPositionChanged: mouse => { if (pressed) follow(mouse.y); }
+        Rectangle { x: 4; width: 6; height: parent.height; radius: 3; color: root.look.text; opacity: 0.1 }
+        Rectangle {
+            id: thumb
+            objectName: "waitingThumb"
+            x: 4; width: 6; radius: 3; color: root.look.text; opacity: bar.pressed || bar.containsMouse ? 0.85 : 0.45
+            height: Math.min(bar.height, Math.max(44, bar.height * bar.height / Math.max(1, list.count * place.rowH)))
+            y: bar.travel * Math.max(0, Math.min(1, list.down / Math.max(1, list.most)))
         }
     }
     Label {
