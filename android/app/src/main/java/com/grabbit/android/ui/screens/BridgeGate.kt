@@ -10,6 +10,9 @@ import kotlin.math.abs
  */
 internal const val BRIDGE_TAP_WINDOW_MS = 3_000L
 
+/** A file link's answer can take a redirect or a slow server to arrive. */
+internal const val FILE_TAP_WINDOW_MS = 10_000L
+
 /** "Download all videos" reads the listing pages before it calls; the user's OK is still required after. */
 internal const val BRIDGE_BATCH_WINDOW_MS = 600_000L
 
@@ -22,6 +25,9 @@ internal class TapGate(private val slop: Float) {
     private var y = 0f
     private var tappedAt: Long? = null
     private var spent = false
+
+    // Kept across reset(): following a link starts a page load before the file answers.
+    private var fileTapAt: Long? = null
 
     fun down(atX: Float, atY: Float, now: Long) {
         downAt = now
@@ -44,6 +50,7 @@ internal class TapGate(private val slop: Float) {
         downAt = null
         if (now - start > MAX_PRESS_MS) return
         tappedAt = now
+        fileTapAt = now
         spent = false
     }
 
@@ -58,6 +65,13 @@ internal class TapGate(private val slop: Float) {
         if (spent || !tappedWithin(now, BRIDGE_TAP_WINDOW_MS)) return false
         spent = true
         return true
+    }
+
+    /** One recent tap pays for one file link, also across the page load the link started. */
+    fun consumeForFile(now: Long): Boolean {
+        val at = fileTapAt ?: return false
+        fileTapAt = null
+        return now - at <= FILE_TAP_WINDOW_MS
     }
 
     fun tappedWithin(now: Long, windowMs: Long): Boolean = tappedAt?.let { now - it <= windowMs } == true
@@ -77,6 +91,13 @@ internal fun needsConfirm(target: String, pageUrl: String?, requested: Collectio
     if (isNumericHost(to) || isNumericHost(from)) return true
     return KvsPage.registrable(to) != KvsPage.registrable(from)
 }
+
+/**
+ * Whether to ask before queueing a file a page sent the browser to: when no tap led there, for an app
+ * package, and for another address on the local network. Download links on other sites are ordinary.
+ */
+internal fun fileNeedsConfirm(url: String, name: String, pageUrl: String?, tapped: Boolean): Boolean =
+    !tapped || name.endsWith(".apk", true) || needsConfirm(url, pageUrl, listOf(url))
 
 private fun plainHost(url: String?): String? =
     BrowserCompat.hostOf(url)?.lowercase()?.trim('.')?.removePrefix("www.")?.takeIf { it.isNotEmpty() }

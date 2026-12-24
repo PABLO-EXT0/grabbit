@@ -307,6 +307,8 @@ class MainActivity : ComponentActivity() {
                                     onDownloadKvs = { items, pageUrl, title, ua ->
                                         viewModel.downloadKvsFromPage(items, pageUrl, title, ua)
                                     },
+                                    onDownloadLink = viewModel::downloadFromLink,
+                                    onLinkCopied = viewModel::onLinkCopied,
                                     onGetPlaylistFromPage = { url ->
                                         playlistFromBrowser = true
                                         playlistDialogUrl = url

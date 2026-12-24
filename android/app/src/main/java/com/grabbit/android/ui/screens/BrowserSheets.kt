@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.grabbit.android.browser.AddOns
 import com.grabbit.android.browser.BrowserPrompt
 import com.grabbit.android.core.AddOnPermissions
+import com.grabbit.android.core.HeldAction
 import com.grabbit.android.core.TabList
 import com.grabbit.android.ui.common.Ask
 import com.grabbit.android.ui.common.FlatButton
@@ -160,6 +161,24 @@ internal fun AddOnSheet(addOns: AddOns, onBrowse: () -> Unit, onDismiss: () -> U
             },
             onClose = { removing = null }
         ) { Text("Its settings are deleted with it.") }
+    }
+}
+
+/** What can be done with the link or picture under a held finger. */
+@Composable
+internal fun HeldSheet(actions: List<HeldAction>, onPick: (HeldAction) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
+        Text(
+            actions.firstOrNull()?.url.orEmpty(),
+            style = MaterialTheme.typography.bodySmall,
+            color = GrabbitColors.Muted,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+        actions.forEach { action ->
+            FlatButton(action.label, { onPick(action) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+        }
     }
 }
 

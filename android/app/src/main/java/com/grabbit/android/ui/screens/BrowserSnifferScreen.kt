@@ -53,6 +53,10 @@ import com.grabbit.android.browser.GeckoEngine
 import com.grabbit.android.core.BrowserCompat
 import com.grabbit.android.core.BrowserOptions
 import com.grabbit.android.core.ExtensionMessage
+import com.grabbit.android.core.HeldAction
+import com.grabbit.android.core.PageFile
+import com.grabbit.android.core.PageLinks
+import com.grabbit.android.core.VideoBridge
 import com.grabbit.android.core.KvsPage
 import com.grabbit.android.core.Page
 import com.grabbit.android.core.SniffFilter
@@ -157,6 +161,9 @@ fun BrowserSnifferScreen(
     onDownloadVideo: (plan: BrowserCompat.VideoTapPlan, pageUrl: String, pageTitle: String, ua: String?, onResult: (String) -> Unit) -> Unit,
     onDownloadKvs: (items: List<KvsPage.Item>, pageUrl: String, pageTitle: String, ua: String?) -> Unit,
     onGetPlaylistFromPage: (url: String) -> Unit,
+    /** A file link or a held element; [kind] null lets the queue work it out. */
+    onDownloadLink: (url: String, name: String, kind: JobKind?, pageUrl: String?, ua: String?) -> Unit,
+    onLinkCopied: (url: String) -> Unit,
     onClearSniffed: () -> Unit,
     onNukeSession: () -> Unit,
     browser: BrowserState,
@@ -213,6 +220,7 @@ fun BrowserSnifferScreen(
     val mediaSniffed by rememberUpdatedState(onMediaSniffed)
     val downloadVideo by rememberUpdatedState(onDownloadVideo)
     val downloadKvsItems by rememberUpdatedState(onDownloadKvs)
+    val downloadLink by rememberUpdatedState(onDownloadLink)
 
     DisposableEffect(Unit) {
         GeckoEngine.events = object : BrowserEvents {
@@ -225,6 +233,23 @@ fun BrowserSnifferScreen(
                     media.url, media.pageUrl, title ?: media.pageTitle, media.header("Cookie"), userAgent,
                     media.headers, true
                 )
+            }
+
+            override fun onFile(tab: Long, file: PageFile, pageUrl: String?, userAgent: String?) {
+                val tapped = tapGate(tab).consumeForFile(android.os.SystemClock.uptimeMillis())
+                val kind = fileKind(file.url)
+                val queue = { downloadLink(file.url, file.name, kind, pageUrl, userAgent) }
+                if (!fileNeedsConfirm(file.url, file.name, pageUrl, tapped)) {
+                    queue()
+                } else if (pending == null) {
+                    pending = PendingDownload(
+                        "Download this file?",
+                        "${file.name.ifBlank { "A file" }} from ${BrowserCompat.hostOf(file.url) ?: "an unknown address"}",
+                        queue
+                    )
+                } else {
+                    diagnostics.log("file", "ignored: dialog pending")
+                }
             }
 
             override fun onPageStart(tab: Long) {
@@ -490,6 +515,30 @@ fun BrowserSnifferScreen(
         ) { content() }
     }
 
+    GeckoEngine.held?.takeIf { visible }?.let { element ->
+        sheet({ GeckoEngine.held = null }) {
+            HeldSheet(PageLinks.actions(element)) { action ->
+                GeckoEngine.held = null
+                val tab = GeckoEngine.tabs.activeId
+                when (action.kind) {
+                    HeldAction.Kind.DOWNLOAD_LINK ->
+                        downloadLink(action.url, "", heldLinkKind(action.url), activeUrl, GeckoEngine.userAgent())
+                    HeldAction.Kind.DOWNLOAD_MEDIA -> downloadLink(
+                        action.url, PageLinks.fileName(action.url, null), fileKind(action.url), activeUrl,
+                        GeckoEngine.userAgent()
+                    )
+                    HeldAction.Kind.OPEN -> GeckoEngine.newTab(action.url, opener = tab)
+                    HeldAction.Kind.COPY -> {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("Link", action.url))
+                        onLinkCopied(action.url)
+                        Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+    }
+
     if (visible && showTabs) {
         sheet({ showTabs = false }) {
             TabSheet(
@@ -650,6 +699,16 @@ fun BrowserSnifferScreen(
         }
     }
 }
+
+/** A playlist address is a stream; anything else a page hands over is a plain file. */
+private fun fileKind(url: String): JobKind {
+    val ext = SniffFilter.extOf(url)
+    return if (ext == "m3u8" || ext == "mpd") JobKind.STREAM else JobKind.FILE
+}
+
+/** A held link may be a web page, which the queue reads for its video; a known file is fetched as it is. */
+private fun heldLinkKind(url: String): JobKind? =
+    if (SniffFilter.extOf(url) in VideoBridge.MEDIA_EXTENSIONS) fileKind(url) else null
 
 private val QUALITY_REGEX = Regex("""(?:^|[^0-9])(2160|1440|1080|720|540|480|360|240)p?(?:[^0-9a-zA-Z]|$)""")
 
