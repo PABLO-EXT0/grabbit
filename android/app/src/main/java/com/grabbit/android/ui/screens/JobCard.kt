@@ -3,30 +3,25 @@ package com.grabbit.android.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckBox
-import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,6 +34,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -47,12 +45,14 @@ import com.grabbit.android.data.model.JobKind
 import com.grabbit.android.data.model.JobStatus
 import com.grabbit.android.service.DownloadManager
 import com.grabbit.android.ui.common.FlatButton
+import com.grabbit.android.ui.common.JobThumb
 import com.grabbit.android.ui.common.PaperItem
 import com.grabbit.android.ui.common.PaperMenu
-import com.grabbit.android.ui.stage.JobPicture
-import com.grabbit.android.ui.stage.Tiles
+import com.grabbit.android.ui.common.SquareButton
+import com.grabbit.android.ui.common.SquareCheck
 import com.grabbit.android.ui.stage.Words
 import com.grabbit.android.ui.theme.GrabbitColors
+import com.grabbit.android.ui.theme.SmallVesselShape
 
 class JobActions(
     val pause: (DownloadJob) -> Unit,
@@ -81,7 +81,7 @@ internal fun mainAction(job: DownloadJob, actions: JobActions): MainAction = whe
 }
 
 /** A flat row of the list: picture, title, one line of facts, the main action and the menu. */
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun JobCard(
     job: DownloadJob,
@@ -99,7 +99,7 @@ fun JobCard(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(if (selected) GrabbitColors.Elevated else Color.Transparent)
+            .background(if (selected) GrabbitColors.AccentSoft else Color.Transparent)
             .combinedClickable(
                 onClick = { if (selecting) onToggleSelected() else onToggleExpand() },
                 onLongClick = onToggleSelected,
@@ -112,31 +112,12 @@ fun JobCard(
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (selecting) {
-                Icon(
-                    if (selected) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
-                    contentDescription = if (selected) "Selected" else "Select",
-                    tint = if (selected) GrabbitColors.Accent else GrabbitColors.Muted,
-                    modifier = Modifier.size(24.dp)
+                SquareCheck(
+                    selected,
+                    Modifier.semantics { contentDescription = if (selected) "Selected" else "Select" }
                 )
             }
-            Box(Modifier.size(width = 112.dp, height = 63.dp)) {
-                JobPicture(
-                    job,
-                    Tiles.filled(job, emptyList()),
-                    Modifier.size(width = 112.dp, height = 63.dp),
-                    grey = job.status == JobStatus.PAUSED
-                )
-                if (job.status != JobStatus.DONE && job.progressPercent > 0f) {
-                    Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp).background(Color(0xB30B090E))) {
-                        Box(
-                            Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth((job.progressPercent / 100f).coerceIn(0f, 1f))
-                                .background(GrabbitColors.Accent)
-                        )
-                    }
-                }
-            }
+            JobThumb(job, Modifier.width(96.dp).aspectRatio(16f / 9f), shape = SmallVesselShape)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     job.title,
@@ -167,15 +148,13 @@ fun JobCard(
                 }
             }
             if (!selecting) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    JobMenu(job, actions, prompts, onSelect = onToggleSelected) { open ->
-                        IconButton(onClick = open) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "More", tint = GrabbitColors.Muted)
-                        }
-                    }
+                // Beside each other, or one above the other where the words need the room.
+                val narrow = LocalConfiguration.current.let { it.screenWidthDp / it.fontScale < 330f }
+                FlowRow(maxItemsInEachRow = if (narrow) 1 else 2) {
                     val main = mainAction(job, actions)
-                    IconButton(onClick = main.run) {
-                        Icon(main.icon, contentDescription = main.label, tint = GrabbitColors.Text)
+                    SquareButton(main.icon, main.label, main.run, size = 44.dp)
+                    JobMenu(job, actions, prompts, onSelect = onToggleSelected) { open ->
+                        SquareButton(Icons.Default.MoreVert, "More", open, size = 44.dp)
                     }
                 }
             }
@@ -183,7 +162,7 @@ fun JobCard(
 
         AnimatedVisibility(visible = expanded && !selecting) {
             Column(
-                Modifier.fillMaxWidth().background(GrabbitColors.Surface).padding(horizontal = 16.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -196,13 +175,11 @@ fun JobCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    IconButton(onClick = {
+                    SquareButton(Icons.Default.ContentCopy, "Copy URL", {
                         val link = job.pageUrl?.takeIf { it.startsWith("http") } ?: job.url
                         actions.linkCopied(link)
                         clipboard.setText(AnnotatedString(link))
-                    }) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy URL", tint = GrabbitColors.Text)
-                    }
+                    })
                 }
                 Text(jobDetails(job), style = MaterialTheme.typography.bodySmall, color = GrabbitColors.Muted)
                 val failed = job.status == JobStatus.FAILED || job.status == JobStatus.CANCELLED
@@ -215,7 +192,7 @@ fun JobCard(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val main = mainAction(job, actions)
-                    FlatButton(main.label, main.run, icon = main.icon)
+                    FlatButton(main.label, main.run, icon = main.icon, main = true)
                     if (job.status == JobStatus.DONE) {
                         FlatButton("Share", { actions.share(listOf(job)) })
                         if (DownloadManager.supportsQuality(job)) FlatButton("Quality", { prompts.quality = job })

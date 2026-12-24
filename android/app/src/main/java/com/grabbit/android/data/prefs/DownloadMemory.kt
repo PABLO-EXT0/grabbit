@@ -20,6 +20,18 @@ class DownloadMemory(context: Context) {
         prefs.edit().putStringSet(FINISHED, next.toSet()).apply()
     }
 
+    /** The waiting downloads that were told to go first, the next one at the head. */
+    private val _goFirst = MutableStateFlow(
+        prefs.getString(GO_FIRST, "").orEmpty().split(',').mapNotNull { it.toLongOrNull() }
+    )
+    val goFirst: StateFlow<List<Long>> = _goFirst.asStateFlow()
+
+    @Synchronized fun addGoFirst(id: Long, waiting: Set<Long>) {
+        val next = (listOf(id) + _goFirst.value.filter { it != id && it in waiting }).take(MAX_FIRST)
+        _goFirst.value = next
+        prefs.edit().putString(GO_FIRST, next.joinToString(",")).apply()
+    }
+
     @Synchronized fun addCompressed(path: String) {
         val next = (_compressed.value + path).toList().takeLast(MAX).toSet()
         _compressed.value = next
@@ -29,6 +41,8 @@ class DownloadMemory(context: Context) {
     private companion object {
         const val FINISHED = "finished"
         const val COMPRESSED = "compressed"
+        const val GO_FIRST = "goFirst"
         const val MAX = 5000
+        const val MAX_FIRST = 200
     }
 }

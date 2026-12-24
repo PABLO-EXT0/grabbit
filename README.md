@@ -116,10 +116,12 @@ the video links on it, which is a guess: check the selection.
 
 ## The window
 
-**Now** shows the download you are watching as a full-window picture that sharpens as the file
-arrives, with everything unfinished in a strip below it and a field to paste links into. The other
-pages are along the top: Library, Playlists, Compress, Sites, Schedule and Settings. `Ctrl+K`
-searches every command. The look is dark only.
+**Now** is a river: every running download is a stream that flows from its site into its picture,
+which fills as the file arrives. Swipe across a stream to pause it, pull the two banks together to
+limit the speed, or pull the pebble on a stream to limit that download. Every gesture also has a
+button. **Waiting** lies upstream and **Library** downstream; Playlists, Compress, Sites, Schedule
+and Settings are in the menu at the top right. `Ctrl+K` searches every command. The look follows
+the system's light or dark mode; Settings can fix it to one.
 
 The pictures are the site's own preview picture (asked for, without cookies, only while the
 download runs and never on a metered connection you are waiting out) or a frame of the finished
@@ -127,7 +129,7 @@ file. Set `GRABBIT_NO_PICTURE_LOOKUPS=1` to never ask a site for one.
 
 ## The list
 
-`Ctrl+J`, or the list button beside the strip, shows every download as a table. Filter it with the
+`Ctrl+J`, or the menu at the top right, shows every download as a table. Filter it with the
 **All**, **Active**, **Done** and **Failed** buttons, by type or site, or by searching; click
 **Name**, **Size** or **Added** to sort. Right-click a download, or use **More**, to rename it, copy
 its link, open the page it came from, download it again, or resume or pause one site only.

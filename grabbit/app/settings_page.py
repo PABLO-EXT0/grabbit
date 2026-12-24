@@ -89,9 +89,9 @@ class _Editor(QWidget):
             manager.save_settings(self.collect(manager.settings))
         except ValueError as error:
             self.message.setText(printable(str(error)))
-            self.message.setStyleSheet(f"color: {theme.DANGER};")
+            theme.set_tone(self.message, "danger")
             return False
-        self.message.setStyleSheet("")
+        theme.set_tone(self.message)
         self.message.setText("Saved.")
         return True
 
@@ -287,6 +287,8 @@ class SettingsPage(Page):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self.message.clear()
+        if not event.spontaneous():
+            self.general.load_theme()
         self.default_site_jobs.setValue(int(self.service.default_site_jobs or 0))
         self.profiles.load()
         self.rules.load()

@@ -8,15 +8,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -27,9 +26,9 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -41,26 +40,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.grabbit.android.core.Page
 import com.grabbit.android.ui.SniffedMedia
-import com.grabbit.android.ui.theme.GrabbitColors
 import com.grabbit.android.ui.common.FlatButton
-import com.grabbit.android.ui.stage.FilmLeader
+import com.grabbit.android.ui.common.LineField
 import com.grabbit.android.ui.common.OnPaper
-import com.grabbit.android.ui.common.Paper
+import com.grabbit.android.ui.common.PaperMenu
+import com.grabbit.android.ui.common.RiverPicture
 import com.grabbit.android.ui.common.Segmented
-import com.grabbit.android.ui.common.Square
 import com.grabbit.android.ui.common.SquareButton
 import com.grabbit.android.ui.common.ThinBar
+import com.grabbit.android.ui.common.WordButton
+import com.grabbit.android.ui.theme.GrabbitColors
+import com.grabbit.android.ui.theme.SmallVesselShape
+import com.grabbit.android.ui.theme.inkFor
 
 /** The Browser tab's own controls; the WebView and everything it does stay in BrowserSnifferScreen. */
 
@@ -96,49 +93,34 @@ internal fun BrowserBar(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp)
         ) {
-            SquareButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack, enabled = canGoBack, size = 40.dp, fill = Color.Transparent)
+            SquareButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack, enabled = canGoBack, size = 44.dp)
             // Forward only takes room when there is somewhere to go; the menu always lists it.
             if (canGoForward) {
-                SquareButton(Icons.AutoMirrored.Filled.ArrowForward, "Forward", onForward, size = 40.dp, fill = Color.Transparent)
+                SquareButton(Icons.AutoMirrored.Filled.ArrowForward, "Forward", onForward, size = 44.dp)
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f).height(42.dp).clip(Square).background(GrabbitColors.Hover)
-            ) {
-                Box(Modifier.weight(1f).padding(start = 12.dp), contentAlignment = Alignment.CenterStart) {
-                    if (address.isEmpty()) {
-                        Text("Search or enter address", style = MaterialTheme.typography.bodyMedium, color = GrabbitColors.Muted, maxLines = 1)
-                    }
-                    BasicTextField(
-                        value = address,
-                        onValueChange = onAddressChange,
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = GrabbitColors.Text),
-                        cursorBrush = SolidColor(GrabbitColors.Accent),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(onGo = { onGo() }),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                SquareButton(Icons.Default.Refresh, "Reload", onReload, size = 40.dp, fill = Color.Transparent)
-            }
+            LineField(
+                address, onAddressChange, "Search or enter address",
+                Modifier.weight(1f),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { onGo() }),
+                trailing = { SquareButton(Icons.Default.Refresh, "Reload", onReload, size = 44.dp) }
+            )
             SquareButton(
                 if (bookmarked) Icons.Default.Star else Icons.Default.StarBorder,
                 if (bookmarked) "Remove bookmark" else "Bookmark this page",
                 onBookmark,
-                size = 40.dp,
-                fill = Color.Transparent
+                size = 44.dp
             )
             Box {
-                SquareButton(Icons.Default.MoreVert, "Browser menu", { menu.onExpand(true) }, size = 40.dp, fill = Color.Transparent)
+                SquareButton(Icons.Default.MoreVert, "Browser menu", { menu.onExpand(true) }, size = 44.dp)
                 BrowserDropdown(menu, canGoForward, onForward)
             }
         }
-        if (progress in 1..99) ThinBar(progress / 100f, height = 2.dp)
+        if (progress in 1..99) ThinBar(progress / 100f, height = 3.dp)
     }
 }
 
-/** Paper-white menu in groups; the page switches sit one level down. */
+/** A menu in groups; the page switches sit one level down. */
 @Composable
 private fun BrowserDropdown(menu: BrowserMenu, canGoForward: Boolean, onForward: () -> Unit) {
     var settings by remember(menu.expanded) { mutableStateOf(false) }
@@ -169,9 +151,9 @@ private fun BrowserDropdown(menu: BrowserMenu, canGoForward: Boolean, onForward:
     }
 
     @Composable
-    fun line() = HorizontalDivider(color = Color(0xFFD9D4DF))
+    fun line() = HorizontalDivider(color = GrabbitColors.Border)
 
-    DropdownMenu(expanded = menu.expanded, onDismissRequest = close, containerColor = Paper, shape = Square) {
+    PaperMenu(menu.expanded, close) {
         if (settings) {
             item("Back to menu") { settings = false }
             line()
@@ -191,7 +173,7 @@ private fun BrowserDropdown(menu: BrowserMenu, canGoForward: Boolean, onForward:
     }
 }
 
-/** The full-width pink button under the page. */
+/** The full-width button under the page. */
 @Composable
 internal fun VideosButton(count: Int, onClick: () -> Unit) {
     FlatButton(
@@ -236,7 +218,7 @@ internal fun VideoSheet(
         item(key = "head") {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("On this page", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
-                if (videos.isNotEmpty()) FlatButton("Clear", onClick = onClear)
+                if (videos.isNotEmpty()) WordButton("Clear", onClear)
                 SquareButton(Icons.Default.Close, "Close", onClose)
             }
         }
@@ -275,20 +257,12 @@ internal fun VideoSheet(
 
 @Composable
 private fun LeadVideo(video: FoundVideo, site: String, onDownload: () -> Unit) {
-    Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
-        FilmLeader(site, video.format, Modifier.fillMaxSize())
-        Box(
-            Modifier.fillMaxSize().background(
-                Brush.verticalGradient(0.4f to Color.Transparent, 1f to GrabbitColors.Bg.copy(alpha = 0.95f))
-            )
-        )
-        Row(
-            verticalAlignment = Alignment.Bottom,
-            modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(12.dp)
-        ) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        RiverPicture(null, remember(site) { inkFor(site) }, video.format, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = 12.dp)) {
                 Text(video.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(video.facts, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(video.facts, style = MaterialTheme.typography.bodySmall, color = GrabbitColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             SquareButton(Icons.Default.Download, "Download ${video.title}", onDownload, main = true)
         }
@@ -297,22 +271,16 @@ private fun LeadVideo(video: FoundVideo, site: String, onDownload: () -> Unit) {
 
 @Composable
 private fun VideoLine(video: FoundVideo, site: String, onDownload: () -> Unit) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().background(GrabbitColors.Surface)
-    ) {
-        FilmLeader(site, video.format, Modifier.width(96.dp).aspectRatio(16f / 9f))
-        Column(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 4.dp)) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        RiverPicture(
+            null, remember(site) { inkFor(site) }, video.format,
+            Modifier.width(96.dp).aspectRatio(16f / 9f), shape = SmallVesselShape
+        )
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Text(video.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Text(video.facts, style = MaterialTheme.typography.bodySmall, color = GrabbitColors.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
-        SquareButton(
-            Icons.Default.Download,
-            "Download ${video.title}",
-            onDownload,
-            main = true,
-            modifier = Modifier.padding(end = 6.dp)
-        )
+        SquareButton(Icons.Default.Download, "Download ${video.title}", onDownload, main = true)
     }
 }
 
@@ -329,7 +297,6 @@ internal fun PageList(
         Text(
             title,
             style = MaterialTheme.typography.headlineSmall,
-            textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)
         )
         if (pages.isEmpty()) {
@@ -351,7 +318,7 @@ internal fun PageList(
                         Text(page.url, style = MaterialTheme.typography.bodySmall, color = GrabbitColors.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (onRemove != null) {
-                        SquareButton(Icons.Default.Delete, "Remove", { onRemove(page) }, fill = Color.Transparent)
+                        SquareButton(Icons.Default.Delete, "Remove", { onRemove(page) })
                     }
                 }
             }

@@ -1,8 +1,5 @@
 package com.grabbit.android.ui.screens
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,23 +14,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,13 +35,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -60,17 +51,22 @@ import com.grabbit.android.core.Quality
 import com.grabbit.android.engine.PlaylistEntry
 import com.grabbit.android.service.SiteQueueOps
 import com.grabbit.android.ui.PlaylistUiState
-import com.grabbit.android.ui.theme.GrabbitColors
-import com.grabbit.android.ui.common.FlatButton
+import com.grabbit.android.ui.common.Ask
 import com.grabbit.android.ui.common.BigPage
-import com.grabbit.android.ui.stage.FilmLeader
+import com.grabbit.android.ui.common.FlatButton
+import com.grabbit.android.ui.common.LineField
 import com.grabbit.android.ui.common.OnPaper
 import com.grabbit.android.ui.common.OnPaperMuted
-import com.grabbit.android.ui.common.Paper
-import com.grabbit.android.ui.common.Square
+import com.grabbit.android.ui.common.PaperItem
+import com.grabbit.android.ui.common.PaperMenu
+import com.grabbit.android.ui.common.RiverPicture
 import com.grabbit.android.ui.common.SquareButton
 import com.grabbit.android.ui.common.SquareCheck
+import com.grabbit.android.ui.theme.GrabbitColors
+import com.grabbit.android.ui.theme.SmallVesselShape
+import com.grabbit.android.ui.theme.inkFor
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlaylistDialog(
     initialUrl: String,
@@ -157,7 +153,7 @@ fun PlaylistDialog(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.padding(top = 12.dp)
                             ) {
-                                PaperField(urlInput, { urlInput = it }, "Playlist, channel or profile link")
+                                LineField(urlInput, { urlInput = it }, "Playlist, channel or profile link", Modifier.fillMaxWidth(), clearable = true)
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically
@@ -196,20 +192,23 @@ fun PlaylistDialog(
                                     if (res.note.isNotBlank()) {
                                         Text(res.note, style = MaterialTheme.typography.bodySmall, color = GrabbitColors.Warning)
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        FlatButton("All", { onSelectAll(true, filtered.map { it.url }) }, Modifier.weight(1f), padding = 4.dp)
-                                        FlatButton("None", { onSelectAll(false, filtered.map { it.url }) }, Modifier.weight(1f), padding = 4.dp)
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        FlatButton("All", { onSelectAll(true, filtered.map { it.url }) }, Modifier.weight(1f), padding = 10.dp)
+                                        FlatButton("None", { onSelectAll(false, filtered.map { it.url }) }, Modifier.weight(1f), padding = 10.dp)
                                         FlatButton(
                                             "First N",
                                             { selectionMode = if (selectionMode == false) null else false },
                                             Modifier.weight(1.2f),
-                                            padding = 4.dp
+                                            padding = 10.dp
                                         )
                                         FlatButton(
                                             "Budget",
                                             { selectionMode = if (selectionMode == true) null else true },
                                             Modifier.weight(1.2f),
-                                            padding = 4.dp
+                                            padding = 10.dp
                                         )
                                     }
                                     if (selectionMode == false) {
@@ -217,12 +216,12 @@ fun PlaylistDialog(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            PaperField(
+                                            LineField(
                                                 firstCountText,
                                                 { firstCountText = it.filter(Char::isDigit).take(5) },
                                                 "How many",
                                                 Modifier.width(96.dp),
-                                                KeyboardType.Number
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                                             )
                                             FlatButton(
                                                 "Pick the first",
@@ -245,12 +244,12 @@ fun PlaylistDialog(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            PaperField(
+                                            LineField(
                                                 budgetGbText,
                                                 { budgetGbText = it.filter { ch -> ch.isDigit() || ch == '.' }.take(18) },
                                                 "GB",
                                                 Modifier.width(96.dp),
-                                                KeyboardType.Decimal
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                                             )
                                             Text("GB", style = MaterialTheme.typography.bodyLarge)
                                             FlatButton(
@@ -283,7 +282,10 @@ fun PlaylistDialog(
                                             color = GrabbitColors.Muted
                                         )
                                     }
-                                    PaperField(filterQuery, { filterQuery = it }, "Filter by title")
+                                    LineField(
+                                        filterQuery, { filterQuery = it }, "Filter by title", Modifier.fillMaxWidth(),
+                                        icon = Icons.Default.Search, clearable = true
+                                    )
                                 }
                             }
                             items(filtered, key = { it.url }) { entry ->
@@ -307,65 +309,31 @@ fun PlaylistDialog(
             }
 
             if (showDownloadConfirmation && res != null) {
-                AlertDialog(
-                    onDismissRequest = { showDownloadConfirmation = false },
-                    containerColor = GrabbitColors.Surface,
-                    shape = RoundedCornerShape(6.dp),
-                    title = { Text("Download ${plural(selectedCount, "video")}?") },
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("${res.title}, ${res.entries.size} videos listed")
-                            Text("About ${formatBytes(estimate.bytes)} in ${Quality.label(quality)}")
-                            if (estimate.unknownCount > 0) {
-                                Text("${estimate.unknownCount} video(s) have no duration, so they aren't included in the estimate.")
-                            }
-                            state.availableSharedBytes?.let {
-                                Text("Free shared storage: ${formatBytes(it)}")
-                                Text("Available space can differ for this destination due to Android storage access limits.")
-                            }
+                Ask(
+                    "Download ${plural(selectedCount, "video")}?",
+                    yes = "Download $selectedCount",
+                    onYes = {
+                        showDownloadConfirmation = false
+                        onDownloadSelected(numbered, quality)
+                    },
+                    onClose = { showDownloadConfirmation = false },
+                    no = "Back"
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("${res.title}, ${res.entries.size} videos listed")
+                        Text("About ${formatBytes(estimate.bytes)} in ${Quality.label(quality)}")
+                        if (estimate.unknownCount > 0) {
+                            Text("${estimate.unknownCount} video(s) have no duration, so they aren't included in the estimate.")
                         }
-                    },
-                    confirmButton = {
-                        FlatButton("Download $selectedCount", main = true, onClick = {
-                            showDownloadConfirmation = false
-                            onDownloadSelected(numbered, quality)
-                        })
-                    },
-                    dismissButton = { FlatButton("Back", onClick = { showDownloadConfirmation = false }) }
-                )
+                        state.availableSharedBytes?.let {
+                            Text("Free shared storage: ${formatBytes(it)}")
+                            Text("Available space can differ for this destination due to Android storage access limits.")
+                        }
+                    }
+                }
             }
         }
     }
-}
-
-@Composable
-private fun PaperField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    hint: String,
-    modifier: Modifier = Modifier.fillMaxWidth(),
-    keyboard: KeyboardType = KeyboardType.Text
-) {
-    BasicTextField(
-        value = value,
-        onValueChange = onValueChange,
-        singleLine = true,
-        textStyle = MaterialTheme.typography.bodyLarge.copy(color = OnPaper),
-        cursorBrush = SolidColor(OnPaper),
-        keyboardOptions = KeyboardOptions(keyboardType = keyboard),
-        modifier = modifier.semantics { contentDescription = hint },
-        decorationBox = { inner ->
-            Box(
-                Modifier.clip(Square).background(Paper).heightIn(min = 48.dp).padding(horizontal = 12.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                if (value.isEmpty()) {
-                    Text(hint, style = MaterialTheme.typography.bodyLarge, color = OnPaperMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                inner()
-            }
-        }
-    )
 }
 
 @Composable
@@ -378,10 +346,13 @@ private fun EntryRow(entry: PlaylistEntry, checked: Boolean, site: String, onTog
             .padding(vertical = 8.dp)
     ) {
         SquareCheck(checked)
-        FilmLeader(
-            site,
+        RiverPicture(
+            null,
+            remember(site) { inkFor(site) },
             entry.ext.uppercase().takeIf { it.length in 1..4 } ?: "MP4",
-            Modifier.padding(start = 12.dp).width(80.dp).aspectRatio(16f / 9f)
+            Modifier.padding(start = 12.dp).width(80.dp).aspectRatio(16f / 9f),
+            level = if (checked) 1f else 0f,
+            shape = SmallVesselShape
         )
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(
@@ -404,7 +375,7 @@ private fun EntryRow(entry: PlaylistEntry, checked: Boolean, site: String, onTog
     }
 }
 
-/** The white tray at the foot: what is picked, how big, in which quality, and Download. */
+/** The tray at the foot, under a line of ink: what is picked, how big, in which quality, and Download. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Tray(
@@ -417,8 +388,11 @@ private fun Tray(
     onDownload: () -> Unit
 ) {
     var menu by remember { mutableStateOf(false) }
+    val line = GrabbitColors.Text
     Column(
-        Modifier.fillMaxWidth().background(Paper).padding(horizontal = 16.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth()
+            .drawBehind { drawLine(line, Offset.Zero, Offset(size.width, 0f), 3.dp.toPx()) }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         // With large text the choices drop under the count instead of squeezing it.
@@ -439,44 +413,23 @@ private fun Tray(
                     .padding(horizontal = 8.dp, vertical = 8.dp)
                     .semantics { contentDescription = "Number the files" }
             ) {
-                SquareCheck(numbered, hole = Paper)
+                SquareCheck(numbered)
                 Text("Number", style = MaterialTheme.typography.bodyMedium, color = OnPaper, modifier = Modifier.padding(start = 6.dp))
             }
             Box {
-                OutlinedButton(
-                    onClick = { menu = true },
-                    shape = Square,
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = OnPaper),
-                    border = BorderStroke(1.dp, OnPaperMuted)
-                ) { Text(Quality.label(quality), style = MaterialTheme.typography.labelLarge) }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Paper, shape = Square) {
+                FlatButton(Quality.label(quality), { menu = true })
+                PaperMenu(menu, { menu = false }) {
                     Quality.options.forEach { (value, label) ->
-                        DropdownMenuItem(
-                            text = { Text(label, color = OnPaper, style = MaterialTheme.typography.bodyLarge) },
-                            onClick = {
-                                menu = false
-                                onQuality(value)
-                            }
-                        )
+                        PaperItem(label) {
+                            menu = false
+                            onQuality(value)
+                        }
                     }
                 }
             }
             }
         }
-        Button(
-            onClick = onDownload,
-            enabled = count > 0,
-            shape = Square,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = GrabbitColors.Accent,
-                contentColor = GrabbitColors.AccentText,
-                disabledContainerColor = Color(0xFFE4E0EA),
-                disabledContentColor = OnPaperMuted
-            ),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
-        ) {
-            Text("Download $count", style = MaterialTheme.typography.labelLarge)
-        }
+        FlatButton("Download $count", onDownload, Modifier.fillMaxWidth().heightIn(min = 54.dp), main = true, enabled = count > 0)
     }
 }
 
@@ -504,15 +457,12 @@ private fun LimitSelector(limit: Int, onSelect: (Int) -> Unit) {
     val options = PLAYLIST_LIMITS
     Box {
         FlatButton("List up to $limit", onClick = { expanded = true })
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, containerColor = Paper, shape = Square) {
+        PaperMenu(expanded, { expanded = false }) {
             options.forEach { opt ->
-                DropdownMenuItem(
-                    text = { Text("$opt videos", color = OnPaper) },
-                    onClick = {
-                        onSelect(opt)
-                        expanded = false
-                    }
-                )
+                PaperItem("$opt videos") {
+                    onSelect(opt)
+                    expanded = false
+                }
             }
         }
     }

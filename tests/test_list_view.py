@@ -46,5 +46,5 @@ def test_an_empty_bar_draws_only_its_track(qapp):
         bar.render(image)
         return image.pixelColor(3, 3).name()
 
-    assert pixels(0) == theme.DARK.elevated.lower()
-    assert pixels(win.STEPS // 2) == theme.DARK.accent.lower()
+    assert pixels(0) == theme.current().elevated.lower()
+    assert pixels(win.STEPS // 2) == theme.current().accent.lower()
