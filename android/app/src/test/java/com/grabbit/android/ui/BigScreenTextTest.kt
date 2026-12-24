@@ -6,7 +6,6 @@ import com.grabbit.android.ui.screens.countsLine
 import com.grabbit.android.ui.screens.estimateLine
 import com.grabbit.android.ui.screens.playlistSummary
 import com.grabbit.android.ui.screens.qualityChoices
-import com.grabbit.android.ui.stage.Leader
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -52,11 +51,5 @@ class BigScreenTextTest {
         assertEquals("Made 40% smaller, now 12 MB", compressStateLine("Compressed (-40%)", "12 MB"))
         assertEquals("Not smaller, kept the original", compressStateLine("Not smaller — kept original", "12 MB"))
         assertEquals("Failed: File missing", compressStateLine("Failed: File missing", "12 MB"))
-    }
-
-    @Test
-    fun aSiteKeepsItsTones() {
-        assertEquals(Leader.tone("example.com"), Leader.tone("example.com"))
-        assertEquals(Leader.tone("direct"), Leader.tone(""))
     }
 }

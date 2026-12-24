@@ -402,7 +402,8 @@ class MainActivity : ComponentActivity() {
                                 onStartConsumed = {
                                     listTab = null
                                     listSelect = null
-                                }
+                                },
+                                look = viewModel::look
                             )
                             "waiting" -> {
                                 WaitingScreen(
