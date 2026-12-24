@@ -459,7 +459,7 @@ private fun Speed(layout: NowLayout, bytes: Long) {
         Modifier
             .layout { measurable, limits ->
                 val placed = measurable.measure(limits.copy(minWidth = 0))
-                layout(0, 0) { placed.place((layout.speedRight - placed.width).roundToInt(), (layout.narrowsY + 12 * layout.k - placed.height).roundToInt()) }
+                layout(0, 0) { placed.place((layout.speedRight - placed.width).roundToInt(), (layout.narrowsY + 26 * layout.k - placed.height).roundToInt()) }
             }
             .clearAndSetSemantics { contentDescription = "Speed $number $unit" },
     ) {
@@ -468,7 +468,9 @@ private fun Speed(layout: NowLayout, bytes: Long) {
             style = MaterialTheme.typography.titleMedium,
             color = GrabbitColors.Text,
             // Words never lie on moving water without a patch of paper.
-            modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(GrabbitColors.Bg).padding(horizontal = 4.dp),
+            modifier = Modifier
+                .absoluteOffset { IntOffset(0, (18 * layout.k).roundToInt()) }
+                .clip(RoundedCornerShape(6.dp)).background(GrabbitColors.Bg).padding(horizontal = 4.dp),
         )
         Text(
             number,
@@ -490,10 +492,12 @@ private val PACES = listOf("full" to "Full", "half" to "Half", "quiet" to "Quiet
 private fun Pace(layout: NowLayout, preset: String, onChange: (String) -> Unit) {
     val density = LocalDensity.current
     val limit = SpeedLimit.rateFor(preset)
+    val room = with(density) { (layout.speedRight + 6 * layout.k).toDp() } - 4.dp
+    val side = ((room - 98.dp * density.fontScale) / 6).coerceIn(3.dp, 11.dp)
     Column(
         Modifier
             .absoluteOffset { IntOffset(4.dp.roundToPx(), (layout.narrowsY + 18 * layout.k).roundToInt()) }
-            .width(with(density) { (layout.speedRight + 6 * layout.k).toDp() } - 4.dp),
+            .width(room),
     ) {
         Row {
             PACES.forEach { (value, label) ->
@@ -510,7 +514,7 @@ private fun Pace(layout: NowLayout, preset: String, onChange: (String) -> Unit) 
                             selected = chosen
                             stateDescription = SpeedLimit.rateFor(value).let { if (it == 0L) "No limit" else "At most ${Categories.formatBytes(it)}/s" }
                         }
-                        .padding(horizontal = 11.dp),
+                        .padding(horizontal = side),
                 ) {
                     Text(
                         label,
@@ -634,16 +638,18 @@ private fun FileWords(
             style = MaterialTheme.typography.titleSmall.copy(fontSize = 16.sp, lineHeight = 18.sp),
             color = GrabbitColors.Text, maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
+        val fine = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium, lineHeight = 15.sp)
+        // On a narrow screen the two lines beside the number become one below it.
+        val narrow = wide < 158.dp * density.fontScale
         Row(verticalAlignment = Alignment.CenterVertically) {
             Percent(job, 28)
             Column(Modifier.weight(1f).padding(start = 8.dp, end = 4.dp)) {
-                stateLines(job).forEach {
-                    Text(it, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium, lineHeight = 15.sp), color = GrabbitColors.Text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
+                if (!narrow) stateLines(job).forEach { Text(it, style = fine, color = GrabbitColors.Text, maxLines = 2, overflow = TextOverflow.Ellipsis) }
             }
             if (job.status == JobStatus.RUNNING || job.status == JobStatus.QUEUED) Round(Icons.Default.Pause, "Pause ${job.title}") { hands.pause(job) }
             else if (job.status == JobStatus.DONE) Round(Icons.Default.PlayArrow, "Open ${job.title}") { actions.open(job) }
         }
+        if (narrow) Text(stateLines(job).joinToString(", "), style = fine, color = GrabbitColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

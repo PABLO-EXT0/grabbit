@@ -78,6 +78,10 @@ internal fun lengthWords(seconds: Long): String = when {
     else -> "${seconds / 3600} h ${seconds / 60 % 60} min"
 }
 
+/** A size in a short word: "1.6 GB", "304 MB". */
+internal fun sizeWords(bytes: Long): String =
+    Categories.formatBytes(bytes).let { if (it.substringBefore('.').length > 1) it.replace(Regex("\\.\\d"), "") else it }
+
 private fun hostOf(link: String) =
     link.substringAfter("://").takeWhile { it != '/' && it != '?' && it != '#' }.substringAfterLast('@').substringBefore(':').lowercase().removePrefix("www.")
 
@@ -203,14 +207,14 @@ private fun Drops(sizes: List<SizedQuality>, quality: Int, ink: Ink, onSelect: (
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSelect(size.quality) }
                     .semantics(mergeDescendants = true) { role = Role.RadioButton; selected = here }
                     .then(if (here) Modifier.border(2.5.dp, ink.on, RoundedCornerShape(14.dp)) else Modifier)
-                    .defaultMinSize(minWidth = 58.dp)
-                    .padding(horizontal = 7.dp, vertical = 8.dp),
+                    .defaultMinSize(minWidth = 56.dp)
+                    .padding(horizontal = 4.dp, vertical = 8.dp),
             ) {
                 Box(Modifier.height(54.dp), contentAlignment = Alignment.BottomCenter) {
                     Box(Modifier.size((radii[i] * 2).dp).background(if (here) ink.on else ink.deep, CircleShape))
                 }
                 Text(Quality.label(size.quality), style = MaterialTheme.typography.titleSmall, color = ink.on, modifier = Modifier.padding(top = 6.dp))
-                Text((if (size.rough) "~" else "") + Categories.formatBytes(size.bytes), style = MaterialTheme.typography.labelSmall, color = ink.on)
+                Text((if (size.rough) "~" else "") + sizeWords(size.bytes), style = MaterialTheme.typography.labelSmall, color = ink.on)
             }
         }
     }
