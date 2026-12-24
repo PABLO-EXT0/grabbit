@@ -68,7 +68,7 @@ function measure(W, H, top) {
         G.spring = 92 * s;
         G.numeral = 190 * s;
     }
-    G.span = [W - (G.compact ? 90 : 150 * s), W];
+    G.span = [G.compact ? W + 60 : W - 150 * s, W];
     if (state) bank.gap.jump(gapFor(state.limit));
     S.dirty = S.resized = true;
 }
@@ -235,7 +235,7 @@ function reconcile() {
     const rowH = G.compact ? 72 : 118 * s, heldH = G.compact ? 56 : 74 * s, free = G.col.bottom - G.col.top - run.length * rowH;
     const fits = clamp(Math.floor(free / heldH), run.length ? (state.held.length ? 1 : 0) : 4, run.length ? 3 : 6);
     S.held = by(state.held).slice(0, fits); S.moreHeld = state.heldCount - S.held.length;
-    const room = G.compact ? 0 : Math.max(1, Math.floor((G.bank.w + 20 * s) / (236 * s))); S.shelf = S.focus ? state.shelf.slice(0, Math.max(1, Math.min(room, Math.floor((G.W - closeW() - 98 * s) / (236 * s))))) : state.shelf.slice(0, room);
+    const room = G.compact ? 0 : Math.max(1, Math.floor((G.bank.w + 20 * s) / (236 * s))); S.shelf = S.focus && !G.compact ? state.shelf.slice(0, Math.max(1, Math.min(room, Math.floor((G.W - closeW() - 98 * s) / (236 * s))))) : state.shelf.slice(0, room);
     if (S.focus) { const c = state.closer; if (!c || c.id !== S.focus || c.status === "done") { if (!items.get(S.focus)?.leave) S.focus = 0; } else if (![...S.run, ...S.held, ...S.shelf].some(j => j.id === c.id)) (c.status === "queued" ? S.shelf : S.held).push(c); }
     S.column = [...S.run, ...S.held]; S.order = S.column.map(j => j.id);
     const on = new Set([...S.column, ...S.shelf].map(j => j.id));
@@ -322,7 +322,7 @@ function flowOf(it, dt, from) {
     const pace = done ? 620 * s : held ? 0 : j.speed > 1000 ? (70 + 370 * Math.min(1.5, r)) * s * wet : 26 * s * wet; st.flow += (pace - st.flow) * soft(held ? 0.12 : 0.35);
     st.sag += ((held || done ? 0 : clamp(1 - r * 1.3, 0, 1) * 0.8 * (1 - press) * wet) - st.sag) * soft(0.5);
     st.A.a = d ? d.x.x : G.spring; st.A.c = d ? d.y.x : st.A.c;
-    if (held) { st.A.out += (170 * s - st.A.out) * soft(0.3); it.laneTo = bank.bot + G.stone.t + (92 + 34 * S.held.indexOf(j)) * s; if (G.compact) it.laneTo = Math.min(it.laneTo, G.col.bottom - 10); it.laneH = 20 * s; }
+    if (held) { st.A.out += (170 * s - st.A.out) * soft(0.3); it.laneTo = bank.bot + G.stone.t + (92 + 34 * S.held.indexOf(j)) * s; it.laneTo = Math.min(it.laneTo, G.compact ? G.col.bottom - 10 : G.bank.y - 60 * s); it.laneH = 20 * s; }
     else if (!done) { const k = from[j.site] = (from[j.site] || 0) + 1, m = d && d.v ? d.v.run : 1, want = (m > 1 ? ((k - 1) / (m - 1) - 0.5) * 420 : 170) * s * (G.compact ? 0.6 : 1); it.out = it.out == null ? want : it.out + (want - it.out) * soft(0.25); st.A.out = it.out; }
     if (it.lane == null) { it.lane = it.laneTo ?? G.neck.c; it.laneW = it.laneH || 20 * s; }
     it.lane += ((it.laneTo ?? it.lane) - it.lane) * soft(0.16); it.laneW += ((it.laneH || it.laneW) - it.laneW) * soft(0.16);

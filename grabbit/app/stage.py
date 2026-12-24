@@ -564,7 +564,7 @@ class RiverLine(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         ink = QColor(theme.TEXT)
-        third, y0 = self.width() / 3, max(12.0, (self.height() - 26) * 0.42)
+        third, y0 = self.width() / 3, max(18.0, (self.height() - 26) * 0.46)
 
         def height(x: float) -> float:
             return y0 + 4.2 * math.sin(x * 0.052) + 2 * math.sin(x * 0.021 + 1)
@@ -607,7 +607,7 @@ class Shore(QWidget):
         for each in (self.all_btn, self.tune):
             each.setAutoDefault(False)
             each.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._small = False
+        self._small, self._pixels = False, 24
         self.set_busy(True)
 
     @staticmethod
@@ -637,6 +637,7 @@ class Shore(QWidget):
         self.all_btn.setIcon(sign("pause" if self.busy else "play") if self._small else QIcon())
         for button in (self.tune, self.all_btn):
             button.setIconSize(QSize(20, 20))
+        self._size_link(self._pixels)
         self.update()
 
     def arrange(self, width: int, height: int) -> int:
@@ -683,6 +684,10 @@ class Shore(QWidget):
         return high
 
     def _size_link(self, pixels: int) -> None:
-        sheet = f"font-size: {pixels}px; font-weight: 600; border-width: 0 0 3px 0; padding: 0;"
+        self._pixels = pixels
+        sheet = (
+            f"font-size: {pixels}px; font-weight: 600; padding: 0;"
+            f"border: 0; border-bottom: 3px solid {theme.TEXT}; placeholder-text-color: {theme.TEXT}"
+        )
         if self.link.styleSheet() != sheet:
             self.link.setStyleSheet(sheet)

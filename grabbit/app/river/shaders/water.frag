@@ -50,6 +50,11 @@ float dash(float x, float from, float to, float d, float r, float px) {
 void main() {
     float s = vRun.x, d = vRun.y, h = vRun.z, px = fine.y, un = spring.w;
     float wet = swell.w;
+    if (fine.w > 0.5) {  // a dry bed: a line of dots
+        float dot_ = clamp((1.15 * un - length(vec2((mod(s, 9.0) - 4.5) * un, d))) / px + 0.5, 0.0, 1.0);
+        fragColor = vec4(pencil.rgb * dot_, dot_) * qt_Opacity;
+        return;
+    }
     float body_ = clamp((h - abs(d)) / px + 0.5, 0.0, 1.0) * min(1.0, h / (0.5 * px));
     if (body_ <= 0.003) discard;
     vec3 ink = vInk;

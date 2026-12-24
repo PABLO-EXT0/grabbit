@@ -183,7 +183,7 @@ Item {
         Label {
             id: cap
             text: drag.active || over.hovered || file.job.cap ? root.capText(file.it) : ""
-            anchors { right: parent.left; rightMargin: 4; verticalCenter: parent.verticalCenter }
+            anchors { top: parent.bottom; topMargin: 2; horizontalCenter: parent.horizontalCenter }
             color: root.look.bg; font { pixelSize: 13; weight: Font.DemiBold }
         }
         HoverHandler { id: over; cursorShape: Qt.SizeVerCursor }

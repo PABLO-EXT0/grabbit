@@ -1086,9 +1086,7 @@ class MainWindow(QMainWindow):
             sub = f"Asking {sub} about it"
             self._ask(links[0])
         pool, on = theme.pool_for(hosts[0])
-        plain = all(
-            joblist.type_of_link(link) in ("Other", "Archive", "Document") for link in links
-        )
+        plain = all(link_kind(link) == "file" and not self._is_media(link) for link in links)
         self.now.show_links(
             {
                 "links": len(links),
