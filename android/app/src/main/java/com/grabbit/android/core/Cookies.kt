@@ -89,7 +89,7 @@ object CookieFile {
     }
 }
 
-/** The one place that answers "which cookies go to this URL": saved cookies merged with the WebView's. */
+/** The one place that answers "which cookies go to this URL": saved cookies merged with the browser's. */
 object Cookies {
     const val FILE_NAME = "saved_cookies.txt"
     const val SIGN_IN_HINT = "Sign in on the Browser tab, or import a cookies.txt in Settings > Sign-in cookies."
@@ -132,8 +132,7 @@ object Cookies {
     fun count(): Int = all().size
     fun siteCount(): Int = CookieFile.sites(all())
 
-    private fun webView(url: String): String? =
-        runCatching { android.webkit.CookieManager.getInstance().getCookie(url) }.getOrNull()
+    private fun inBrowser(url: String): String? = BrowserCookies.headerFor(url)
 
     /** Only the saved cookies that apply to [url]. */
     fun saved(url: String): String? = CookieFile.headerFor(all(), url)
@@ -143,7 +142,7 @@ object Cookies {
      * name clash. [useWebView] false leaves the browser's cookies out (a download not started there).
      */
     fun forUrl(url: String, useWebView: Boolean = true): String? =
-        CookieFile.merge(saved(url), if (useWebView) webView(url) else null)
+        CookieFile.merge(saved(url), if (useWebView) inBrowser(url) else null)
 
     /** Whether any cookie, saved or in the browser, would be sent to [url]. */
     fun hasFor(url: String): Boolean = !forUrl(url).isNullOrBlank()

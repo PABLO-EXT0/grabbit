@@ -1,0 +1,404 @@
+package com.grabbit.android.browser
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.grabbit.android.BuildConfig
+import com.grabbit.android.core.BrowserCookies
+import com.grabbit.android.core.BrowserDiagnostics
+import com.grabbit.android.core.BrowserOptions
+import com.grabbit.android.core.ExtensionMessage
+import com.grabbit.android.core.NavDecision
+import com.grabbit.android.core.NavigationPolicy
+import com.grabbit.android.core.PageMediaLog
+import com.grabbit.android.core.TabInfo
+import com.grabbit.android.core.TabList
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoRuntimeSettings
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.StorageController
+import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebRequestError
+import org.mozilla.geckoview.WebResponse
+
+/** What the Browser screen does with things the pages report. Called on the main thread. */
+interface BrowserEvents {
+    fun onVisit(url: String, title: String)
+    fun onMedia(media: ExtensionMessage.Media, userAgent: String?)
+    fun onTap(tap: ExtensionMessage.Tap, pageUrl: String, pageTitle: String, userAgent: String?)
+
+    /** A page started loading in the tab on screen. */
+    fun onPageStart()
+}
+
+/**
+ * The one GeckoView runtime and everything that lives as long as the process: the tabs and their
+ * sessions, the built-in video finder extension and the user's own add-ons. Main thread only.
+ * Holds no Activity: what needs the screen is state the screen reads.
+ */
+object GeckoEngine {
+    private const val BUILT_IN = "resource://android/assets/extensions/grabbit/"
+    private const val BUILT_IN_ID = "videos@grabbit.android"
+    private const val APP = "grabbit"
+
+    val diagnostics = BrowserDiagnostics()
+
+    /** Media requests per page, for the Download button over a video. */
+    val pageMedia = PageMediaLog()
+
+    var tabs by mutableStateOf(TabList())
+        private set
+
+    /** The tab showing a video full screen, or null. */
+    var fullscreenTab by mutableStateOf<Long?>(null)
+        private set
+
+    /** A question from a page or from installing an add-on, waiting for the user. */
+    var prompt by mutableStateOf<BrowserPrompt?>(null)
+        internal set
+
+    var events: BrowserEvents? = null
+
+    private lateinit var appContext: Context
+    private var runtime: GeckoRuntime? = null
+    private var finder: WebExtension? = null
+    private var finderSettled = false
+    private val waiting = mutableListOf<() -> Unit>()
+    private val sessions = HashMap<Long, GeckoSession>()
+    private val userAgents = HashMap<Long, String>()
+    private val main = Handler(Looper.getMainLooper())
+
+    lateinit var addOns: AddOns
+        private set
+
+    fun runtime(context: Context): GeckoRuntime {
+        runtime?.let { return it }
+        appContext = context.applicationContext
+        val created = GeckoRuntime.create(
+            appContext,
+            GeckoRuntimeSettings.Builder()
+                // Lets addons.mozilla.org install an add-on from its own button.
+                .extensionsWebAPIEnabled(true)
+                .extensionsProcessEnabled(true)
+                // chrome://inspect from a PC; never in a shipped build: the pages are signed in.
+                .remoteDebuggingEnabled(BuildConfig.DEBUG)
+                .consoleOutput(BuildConfig.DEBUG)
+                .preferredColorScheme(colorScheme())
+                .build()
+        )
+        runtime = created
+        addOns = AddOns(this, created)
+        diagnostics.log("gecko", "runtime created")
+        created.webExtensionController.ensureBuiltIn(BUILT_IN, BUILT_IN_ID).accept(
+            { extension -> extension?.let(::attachFinder); finderReady() },
+            { error ->
+                diagnostics.log("gecko", "video finder failed: ${error?.message}")
+                toast("Video finder failed to start: ${error?.message}")
+                finderReady()
+            }
+        )
+        return created
+    }
+
+    // --- tabs -------------------------------------------------------------------------------------
+
+    fun session(id: Long): GeckoSession? = sessions[id]
+
+    val activeSession: GeckoSession? get() = sessions[tabs.activeId]
+
+    fun tabOf(session: GeckoSession?): Long? = sessions.entries.firstOrNull { it.value === session }?.key
+
+    /** Opens a tab and loads [url] once the video finder is in place, so no first request is missed. */
+    fun newTab(url: String, select: Boolean = true): Long {
+        val (id, session) = addTab(url, select)
+        session.open(checkNotNull(runtime))
+        whenReady { if (sessions[id] === session) load(id, url) }
+        return id
+    }
+
+    /** A tab GeckoView opens and loads itself (window.open, an add-on's tabs.create). */
+    internal fun adoptTab(url: String): GeckoSession {
+        val (id, session) = addTab(url, select = false)
+        main.post { select(id) }
+        return session
+    }
+
+    private fun addTab(url: String, select: Boolean): Pair<Long, GeckoSession> {
+        val previous = tabs.activeId
+        tabs = tabs.open(url, select)
+        val id = tabs.tabs.last().id
+        val session = GeckoSession(sessionSettings())
+        sessions[id] = session
+        wire(id, session)
+        if (tabs.activeId == id) activeChanged(previous, id)
+        return id to session
+    }
+
+    fun select(id: Long) {
+        if (!tabs.has(id) || tabs.activeId == id) return
+        val previous = tabs.activeId
+        tabs = tabs.select(id)
+        activeChanged(previous, id)
+    }
+
+    fun close(id: Long) {
+        if (!tabs.has(id)) return
+        val wasActive = tabs.activeId
+        tabs = tabs.close(id)
+        val session = sessions.remove(id)
+        userAgents.remove(id)
+        if (fullscreenTab == id) fullscreenTab = null
+        addOns.forget(id)
+        // The view lets go of the session before it is closed.
+        session?.let { main.postDelayed({ if (it.isOpen) it.close() }, 500) }
+        if (tabs.tabs.isEmpty()) newTab(BLANK) else if (tabs.activeId != wasActive) activeChanged(wasActive, tabs.activeId)
+    }
+
+    private fun activeChanged(from: Long, to: Long) {
+        val controller = runtime?.webExtensionController ?: return
+        sessions[from]?.let { controller.setTabActive(it, false) }
+        fullscreenTab?.let { sessions[it]?.exitFullScreen() }
+        main.post { sessions[to]?.takeIf { it.isOpen }?.let { controller.setTabActive(it, true) } }
+    }
+
+    fun load(id: Long, url: String) {
+        tabs = tabs.update(id) { it.copy(url = url, title = "") }
+        sessions[id]?.loadUri(url)
+    }
+
+    private fun sessionSettings(): GeckoSessionSettings {
+        val desktop = BrowserOptions.desktopSite
+        return GeckoSessionSettings.Builder()
+            .userAgentMode(if (desktop) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP else GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
+            .viewportMode(if (desktop) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP else GeckoSessionSettings.VIEWPORT_MODE_MOBILE)
+            .build()
+    }
+
+    /** Applies the page switches to every tab and reloads the one on screen. */
+    fun settingsChanged() {
+        runtime?.settings?.preferredColorScheme = colorScheme()
+        val desktop = BrowserOptions.desktopSite
+        sessions.values.forEach {
+            it.settings.userAgentMode =
+                if (desktop) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+            it.settings.viewportMode =
+                if (desktop) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+        }
+        userAgents.clear()
+        activeSession?.reload()
+    }
+
+    private fun colorScheme(): Int =
+        if (BrowserOptions.darkPageTheme) GeckoRuntimeSettings.COLOR_SCHEME_DARK else GeckoRuntimeSettings.COLOR_SCHEME_LIGHT
+
+    /** The User-Agent the tab on screen sends, or null until its first page has started. */
+    fun userAgent(): String? = userAgents[tabs.activeId]
+
+    /** Signs out of everything: cookies, site data, caches and the tabs. Add-ons and their settings stay. */
+    fun clearData() {
+        val runtime = runtime ?: return
+        val old = tabs.tabs.map { it.id }
+        newTab(BLANK)
+        old.forEach(::close)
+        pageMedia.clear()
+        runtime.storageController.clearData(
+            StorageController.ClearFlags.COOKIES or StorageController.ClearFlags.ALL_CACHES or
+                StorageController.ClearFlags.AUTH_SESSIONS or StorageController.ClearFlags.PERMISSIONS or
+                StorageController.ClearFlags.DOM_STORAGES
+        )
+        BrowserCookies.clear()
+    }
+
+    // --- the built-in video finder ----------------------------------------------------------------
+
+    private fun finderReady() {
+        finderSettled = true
+        waiting.toList().forEach { it() }
+        waiting.clear()
+        addOns.refresh()
+    }
+
+    private fun whenReady(action: () -> Unit) {
+        if (finderSettled) action() else waiting += action
+    }
+
+    private fun attachFinder(extension: WebExtension) {
+        finder = extension
+        extension.setMessageDelegate(background, APP)
+        sessions.values.forEach { it.webExtensionController.setMessageDelegate(extension, content, APP) }
+    }
+
+    private val port = object : WebExtension.PortDelegate {
+        override fun onPortMessage(message: Any, port: WebExtension.Port) {
+            when (val parsed = ExtensionMessage.parse(message)) {
+                is ExtensionMessage.Media -> {
+                    pageMedia.record(parsed.pageUrl, parsed.url)
+                    // The User-Agent the browser really sent with this request.
+                    events?.onMedia(parsed, parsed.header("User-Agent"))
+                }
+                is ExtensionMessage.AllCookies -> BrowserCookies.replace(parsed.cookies)
+                is ExtensionMessage.CookieChange ->
+                    if (parsed.removed) BrowserCookies.remove(parsed.cookie) else BrowserCookies.put(parsed.cookie)
+                else -> Unit
+            }
+        }
+    }
+
+    private val background = object : WebExtension.MessageDelegate {
+        override fun onConnect(connected: WebExtension.Port) {
+            connected.setDelegate(port)
+        }
+    }
+
+    /** Messages from the content script of one tab. */
+    private val content = object : WebExtension.MessageDelegate {
+        override fun onMessage(nativeApp: String, message: Any, sender: WebExtension.MessageSender): GeckoResult<Any>? {
+            val id = tabOf(sender.session) ?: return null
+            when (val parsed = ExtensionMessage.parse(message)) {
+                is ExtensionMessage.Hello ->
+                    return GeckoResult.fromValue(org.json.JSONObject().put("videoButtons", BrowserOptions.videoButtons))
+                is ExtensionMessage.Tap -> {
+                    // Only the page on screen can have been tapped.
+                    if (id != tabs.activeId || !sender.isTopLevel) return null
+                    val tab = tabs.active ?: return null
+                    events?.onTap(parsed, tab.url, tab.title, userAgent())
+                }
+                is ExtensionMessage.Report -> diagnostics.log("videobtn", "js: ${parsed.text}")
+                else -> Unit
+            }
+            return null
+        }
+    }
+
+    // --- one tab's session ------------------------------------------------------------------------
+
+    private fun update(id: Long, change: (TabInfo) -> TabInfo) {
+        tabs = tabs.update(id, change)
+    }
+
+    private fun wire(id: Long, session: GeckoSession) {
+        finder?.let { session.webExtensionController.setMessageDelegate(it, content, APP) }
+        addOns.wire(id, session)
+        session.promptDelegate = PagePrompts
+        session.permissionDelegate = PagePermissions
+
+        session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onLocationChange(
+                session: GeckoSession,
+                url: String?,
+                perms: List<GeckoSession.PermissionDelegate.ContentPermission>,
+                hasUserGesture: Boolean
+            ) {
+                if (url == null || url == BLANK) return
+                diagnostics.log("nav", "location $url")
+                update(id) { it.copy(url = url) }
+                if (NavigationPolicy.isWebUrl(url)) events?.onVisit(url, "")
+            }
+
+            override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) = update(id) { it.copy(canGoBack = canGoBack) }
+
+            override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) =
+                update(id) { it.copy(canGoForward = canGoForward) }
+
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest
+            ): GeckoResult<AllowOrDeny>? {
+                // An add-on's own pages.
+                if (request.uri.startsWith("moz-extension:")) return GeckoResult.allow()
+                return when (val decision = NavigationPolicy.decide(request.uri)) {
+                    NavDecision.Allow -> GeckoResult.allow()
+                    NavDecision.Block -> GeckoResult.deny()
+                    is NavDecision.Redirect -> {
+                        main.post { session.loadUri(decision.url) }
+                        GeckoResult.deny()
+                    }
+                }
+            }
+
+            override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession> =
+                GeckoResult.fromValue(adoptTab(uri))
+
+            override fun onLoadError(session: GeckoSession, uri: String?, error: WebRequestError): GeckoResult<String> {
+                diagnostics.log("page", "error ${error.code} $uri")
+                return GeckoResult.fromValue(errorPage(uri.orEmpty()))
+            }
+        }
+
+        session.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onTitleChange(session: GeckoSession, title: String?) {
+                if (title.isNullOrBlank()) return
+                update(id) { it.copy(title = title) }
+                val url = tabs.tabs.firstOrNull { it.id == id }?.url.orEmpty()
+                if (NavigationPolicy.isWebUrl(url)) events?.onVisit(url, title)
+            }
+
+            override fun onCloseRequest(session: GeckoSession) = close(id)
+
+            override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
+                fullscreenTab = if (fullScreen) id else null
+            }
+
+            override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                val type = response.headers.entries.firstOrNull { it.key.equals("content-type", true) }?.value.orEmpty()
+                runCatching { response.body?.close() }
+                if (type.startsWith("application/x-xpinstall") || response.uri.substringBefore('?').endsWith(".xpi")) {
+                    addOns.install(response.uri)
+                } else {
+                    toast("Downloading links straight from a page is not in this test version yet.")
+                }
+            }
+
+            override fun onCrash(session: GeckoSession) = revive(id, session, "crashed")
+
+            override fun onKill(session: GeckoSession) = revive(id, session, "was stopped by Android")
+        }
+
+        session.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onPageStart(session: GeckoSession, url: String) {
+                diagnostics.log("page", "started $url")
+                if (id == tabs.activeId) events?.onPageStart()
+                session.userAgent.accept { agent -> agent?.let { userAgents[id] = it } }
+                update(id) { it.copy(progress = 5) }
+            }
+
+            override fun onProgressChange(session: GeckoSession, progress: Int) = update(id) { it.copy(progress = progress) }
+
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                diagnostics.log("page", "stopped success=$success")
+                update(id) { it.copy(progress = 100) }
+            }
+        }
+    }
+
+    private fun revive(id: Long, session: GeckoSession, what: String) {
+        diagnostics.log("gecko", "tab $what")
+        val runtime = runtime ?: return
+        val url = tabs.tabs.firstOrNull { it.id == id }?.url.orEmpty()
+        main.post {
+            if (sessions[id] !== session) return@post
+            if (!session.isOpen) session.open(runtime)
+            session.loadUri(url.ifBlank { BLANK })
+        }
+    }
+
+    private fun errorPage(url: String): String {
+        val safe = android.text.Html.escapeHtml(url)
+        val page = "<meta name=viewport content='width=device-width'><body style='font-family:sans-serif;padding:24px'>" +
+            "<h2>This page did not load</h2><p style='word-break:break-all'>$safe</p>"
+        return "data:text/html;charset=utf-8," + android.net.Uri.encode(page)
+    }
+
+    internal fun toast(message: String) {
+        if (::appContext.isInitialized) Toast.makeText(appContext, message, Toast.LENGTH_LONG).show()
+    }
+
+    const val BLANK = "about:blank"
+}

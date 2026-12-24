@@ -244,7 +244,8 @@ class MainActivity : ComponentActivity() {
                         }
                         // The list stands beside the page it was opened from.
                         val shown = if (currentTab == "downloads" && listOpen) listFrom else currentTab
-                        BottomBar(shown, counts) { route ->
+                        // A full-screen video takes the whole screen.
+                        if (com.grabbit.android.browser.GeckoEngine.fullscreenTab == null || currentTab != "browser") BottomBar(shown, counts) { route ->
                             if (route == "downloads") {
                                 listOpen = false
                                 focusId = null
@@ -254,8 +255,7 @@ class MainActivity : ComponentActivity() {
                     }
                 ) { innerPadding ->
                     androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
-                        // The Browser tab stays composed under the others: its WebView (page, cookies, running
-                        // in-browser downloads) must survive tab switches. Hidden = transparent and swallowing touches.
+                        // The Browser tab stays composed under the others: its pages must survive tab switches. Hidden = transparent and swallowing touches.
                         val browserVisible = currentTab == "browser"
                         androidx.compose.foundation.layout.Box(
                             modifier = Modifier
@@ -294,9 +294,6 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onDownloadVideo = { plan, pageUrl, title, ua, onResult ->
                                         viewModel.downloadVideoFromPage(plan, pageUrl, title, ua, onResult)
-                                    },
-                                    onDownloadKvs = { items, pageUrl, title, ua ->
-                                        viewModel.downloadKvsFromPage(items, pageUrl, title, ua)
                                     },
                                     onGetPlaylistFromPage = { url ->
                                         playlistFromBrowser = true

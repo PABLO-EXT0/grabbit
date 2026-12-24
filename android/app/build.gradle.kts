@@ -20,9 +20,14 @@ fun secret(env: String, property: String): String? =
     System.getenv(env)?.takeIf { it.isNotEmpty() } ?: keystoreProps.getProperty(property)
 val releaseStore = secret("GRABBIT_KEYSTORE", "storeFile")?.let { rootProject.file(it) }
 
+// arm64 ships; -PtestAbi=x86_64 is for trying the same code on an emulator.
+val testAbi = (findProperty("testAbi") as String?) ?: "arm64-v8a"
+
 android {
     namespace = "com.grabbit.android"
-    compileSdk = 35
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "com.grabbit.android"
@@ -35,8 +40,13 @@ android {
             "\"${findProperty("updateUrl") ?: "https://api.github.com/repos/PABLO-EXT0/grabbit/releases/latest"}\""
         )
 
+        // Off only in the geckotest build, which must never offer or install the real Grabbit.
+        buildConfigField("boolean", "UPDATES_ENABLED", "true")
+        // The folder under Downloads that finished files are saved in.
+        buildConfigField("String", "DOWNLOAD_ROOT", "\"Grabbit\"")
+
         ndk {
-            abiFilters += "arm64-v8a" // each further ABI adds ~35 MB
+            abiFilters += testAbi // each further ABI adds ~100 MB with GeckoView
         }
     }
 
@@ -67,15 +77,22 @@ android {
                 "proguard-rules.pro"
             )
         }
+        // The GeckoView test copy: installs beside the real Grabbit, minified like a release, debug-key signed.
+        create("geckotest") {
+            initWith(getByName("release"))
+            matchingFallbacks += "release"
+            applicationIdSuffix = ".geckotest"
+            versionNameSuffix = "-geckotest"
+            signingConfig = signingConfigs.getByName("debug")
+            buildConfigField("boolean", "UPDATES_ENABLED", "false")
+            buildConfigField("String", "UPDATE_URL", "\"\"")
+            buildConfigField("String", "DOWNLOAD_ROOT", "\"Grabbit Test\"")
+        }
     }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    kotlinOptions {
-        jvmTarget = "17"
     }
 
     buildFeatures {
@@ -90,7 +107,22 @@ android {
     }
 }
 
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
+// GeckoView asks for androidx.core 1.19 and lifecycle 2.11, which need AGP 9; the older ones have what it uses.
+configurations.all {
+    resolutionStrategy.force("androidx.core:core:1.17.0", "androidx.core:core-ktx:1.17.0")
+    resolutionStrategy.eachDependency {
+        if (requested.group == "androidx.lifecycle") useVersion("2.10.0")
+    }
+}
+
 dependencies {
+    implementation(if (testAbi == "x86_64") libs.geckoview.emulator else libs.geckoview.arm64)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

@@ -221,14 +221,16 @@ fun SettingsScreen(
                 if (shows("background battery screen off")) {
                     BackgroundField()
                 }
-                if (shows("check updates startup release github")) {
+                if (BuildConfig.UPDATES_ENABLED && shows("check updates startup release github")) {
                     FieldRow("Check for updates at startup", "Asks GitHub for the latest release", inline = true) {
                         SquareSwitch(settings.checkUpdates, onCheckUpdatesChange, "Check for updates at startup")
                     }
                 }
                 if (shows("grabbit version update install about")) {
                     FieldRow("Grabbit ${BuildConfig.VERSION_NAME}") {
-                        FlatButton(
+                        if (!BuildConfig.UPDATES_ENABLED) {
+                            StatusText("Test copy: updates are off.")
+                        } else FlatButton(
                             update.release?.let { "Install ${it.version}" } ?: "Check for updates",
                             onClick = if (update.release == null) onCheckUpdate else onInstallUpdate,
                             enabled = !update.busy,
