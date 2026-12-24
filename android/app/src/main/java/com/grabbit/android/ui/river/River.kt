@@ -70,6 +70,9 @@ internal class River {
         var since = 0f
         var gone = false
         var shown = true
+
+        /** Another file is looked at closely. */
+        var hidden = false
         /** Dragged by its loose end: the part of the way the finger has pulled it, or -1. */
         var pulled = -1f
         /** Cut by hand; the engine has yet to say that it is paused. */
@@ -147,9 +150,13 @@ internal class River {
 
         for (i in items.indices) items[i].shown = false
         flows.forEachIndexed { i, flow ->
-            val item = items.firstOrNull { it.id == flow.id && !it.gone } ?: Item(flow.id, Random(flow.id)).also { items.add(it) }
+            val item = items.firstOrNull { it.id == flow.id && !it.gone } ?: Item(flow.id, Random(flow.id)).also {
+                it.vessel.picture(pictures[flow.id])
+                items.add(it)
+            }
             item.shown = true
             item.flow = flow
+            item.hidden = layout.close && i > 0
             if (item.ink != flow.ink) {
                 item.ink = flow.ink
                 item.tones = tonesOf(flow.ink)
@@ -196,7 +203,11 @@ internal class River {
         if (still || first) settle(first)
     }
 
+    /** A picture can be ready before its file has a place. */
+    private val pictures = HashMap<Long, ImageBitmap?>()
+
     fun picture(id: Long, picture: ImageBitmap?) {
+        pictures[id] = picture
         items.firstOrNull { it.id == id && !it.gone }?.vessel?.picture(picture)
         awake = max(awake, 0.1f)
     }
@@ -423,7 +434,10 @@ internal class River {
                 item.stream = null
                 v.show -= dt * 2.6f
                 v.y.x += dt * 90 * l.k
-                if (v.show <= 0f || still) items.removeAt(i)
+                if (v.show <= 0f || still) {
+                    items.removeAt(i)
+                    if (items.none { it.id == item.id }) pictures.remove(item.id)
+                }
             } else if (v.show < 1f) v.show = min(1f, v.show + dt * 4)
         }
         for (i in ghosts.indices.reversed()) {
@@ -502,8 +516,7 @@ internal class River {
         }
         item.since += dt
         val r = sqrt(flow.speed / BROAD).coerceIn(0f, 1.3f)
-        val hidden = l.close && !v.isShown(l)
-        s.alpha += ((if (hidden) 0f else 1f) - s.alpha) * ease(dt, 0.12f)
+        s.alpha += ((if (item.hidden) 0f else 1f) - s.alpha) * ease(dt, 0.12f)
 
         val down = if (held) 54f else max(12f, 107 * r)
         val up = if (held) (if (flow.failed) 46f else 60f) else max(19f, (146 + 40 * press) * 0.8f * r.pow(0.72f - 0.4f * press))
@@ -520,7 +533,7 @@ internal class River {
         s.fromX = disc.x.x
         s.fromY = disc.y.x
         if (held) {
-            item.laneTo = l.bankLeft(l.gapFull) - l.stoneWide - (60 + 20 * index) * u
+            item.laneTo = disc.x.x - 30 * u
             item.halfTo = 20 * u
             s.swing += (170 * u - s.swing) * ease(dt, 0.3f)
         } else {
@@ -592,8 +605,6 @@ internal class River {
         s.step(dt, bed, !still)
     }
 
-    private fun Vessel.isShown(l: NowLayout) = abs(w.to - l.places[0].w) < 1f
-
     /** Nothing to do: one calm bundle of threads, one of every ink, still there to be played with. */
     private fun idle(l: NowLayout, dt: Float) {
         val s = idle
@@ -630,7 +641,7 @@ internal class River {
         for (i in items.indices) {
             val item = items[i]
             val v = item.vessel
-            if (l.close && !v.isShown(l)) continue
+            if (item.hidden) continue
             if (v.y.x > to || v.y.x + v.h.x < from) continue
             v.draw(this, item.ink, colors, bed.unit, density, item.flow?.role == Role.RUN && !still)
         }
@@ -642,7 +653,7 @@ internal class River {
         for (i in bed.rings.indices) {
             val r = bed.rings[i]
             val f = 1 - r.r / (210 * bed.unit * 1.5f)
-            if (f > 0) drawCircle(colors.ink, r.r, Offset(r.x, r.y), f * 0.4f, thin)
+            if (f > 0) drawCircle(colors.ink, r.r, Offset(r.x, r.y), f * 0.28f, thin)
         }
         slash()
     }
