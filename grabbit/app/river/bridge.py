@@ -315,14 +315,14 @@ class WaitingLine(QAbstractListModel):
                 self._tell()  # seconds count down
             return
         self.held, self.queue = held, queue
-        self._sort()
+        self._sort(keep_place=True)
 
     @Slot(str)
     def find(self, words: str) -> None:
         self.words = words.strip().lower()
         self._sort()
 
-    def _sort(self) -> None:
+    def _sort(self, keep_place: bool = False) -> None:
         rows = [(job, 0) for job in self.held]
         rows += [(job, place) for place, job in enumerate(self.queue, 1)]
         if self.words:
@@ -331,9 +331,12 @@ class WaitingLine(QAbstractListModel):
                 for row in rows
                 if self.words in f"{headline(row[0])} {joblist.site_of(row[0])}".lower()
             ]
-        same = [job.id for job, _ in rows] == [job.id for job, _ in self.rows]
-        if same:
+        new = [job.id for job, _ in rows]
+        old = [job.id for job, _ in self.rows]
+        if new == old:
             self.rows = rows
+            self._tell()
+        elif keep_place and self._splice(rows, old, new):
             self._tell()
         else:
             self.beginResetModel()
@@ -346,6 +349,37 @@ class WaitingLine(QAbstractListModel):
         )
         self._total = human(left) if left else ""
         self.counted.emit()
+
+    def _splice(self, rows: list, old: list, new: list) -> bool:
+        """Take rows out and put rows in one run at a time, so the view holds on to what is being
+        read. False, and nothing done, when those that stay also changed places."""
+        before, after = set(old), set(new)
+        if [i for i in old if i in after] != [i for i in new if i in before]:
+            return False
+        end = len(old)
+        while end:  # from the bottom, so the places above stay true
+            start = end
+            while start and old[start - 1] not in after:
+                start -= 1
+            if start < end:
+                self.beginRemoveRows(QModelIndex(), start, end - 1)
+                del self.rows[start:end]
+                self.endRemoveRows()
+                end = start
+            else:
+                end -= 1
+        start = 0
+        while start < len(new):
+            end = start
+            while end < len(new) and new[end] not in before:
+                end += 1
+            if end > start:
+                self.beginInsertRows(QModelIndex(), start, end - 1)
+                self.rows[start:start] = rows[start:end]
+                self.endInsertRows()
+            start = end + 1
+        self.rows = rows
+        return True
 
     def _tell(self) -> None:
         if self.rows:
