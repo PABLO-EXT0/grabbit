@@ -117,6 +117,21 @@ internal object PagePermissions : PermissionDelegate {
         return GeckoResult.fromValue(value)
     }
 
+    /** For a page nobody is looking at: nothing at all, not even a video starting by itself. */
+    val NoAutoplay = object : PermissionDelegate {
+        override fun onContentPermissionRequest(session: GeckoSession, perm: PermissionDelegate.ContentPermission) =
+            GeckoResult.fromValue(PermissionDelegate.ContentPermission.VALUE_DENY)
+
+        override fun onAndroidPermissionsRequest(
+            session: GeckoSession, permissions: Array<String>?, callback: PermissionDelegate.Callback
+        ) = callback.reject()
+
+        override fun onMediaPermissionRequest(
+            session: GeckoSession, uri: String, video: Array<PermissionDelegate.MediaSource>?,
+            audio: Array<PermissionDelegate.MediaSource>?, callback: PermissionDelegate.MediaCallback
+        ) = callback.reject()
+    }
+
     override fun onAndroidPermissionsRequest(
         session: GeckoSession,
         permissions: Array<String>?,
