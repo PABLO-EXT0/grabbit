@@ -13,7 +13,7 @@ from tests.helpers import drain
 
 def test_settings_defaults_and_normalization():
     s = Settings()
-    assert s.theme == "dark"
+    assert s.theme == "auto"
     assert s.site_order == []
     assert s.speed_preset == "full"
 
@@ -25,7 +25,7 @@ def test_settings_defaults_and_normalization():
     loaded = Settings.from_json(raw)
     assert loaded.site_order == ["example.com", "cdn.site.org"]
     assert loaded.speed_preset == "full"
-    assert loaded.theme == "dark"
+    assert loaded.theme == "auto"
 
     s.speed_preset = "turbo"
     with pytest.raises(ValueError, match="speed_preset"):
@@ -41,7 +41,7 @@ def test_settings_from_json_legacy_theme_and_normalization():
         }
     )
     loaded = Settings.from_json(payload)
-    assert loaded.theme == "dark"
+    assert loaded.theme == "auto"
     assert loaded.site_order == ["beta.io", "alpha.io"]
     assert loaded.speed_preset == "quiet"
 

@@ -193,7 +193,8 @@ async def test_the_speed_limit_reaches_every_engine(manager, tmp_path, monkeypat
     monkeypatch.setattr(queue, "download_stream" if kind == "stream" else "download_link", engine)
     job_id = manager.add("http://a.test/x", None, tmp_path, kind=kind)
     await until(lambda: manager.get(job_id).status == "failed")
-    assert seen == [(manager._queue.bucket,)]
+    [limiters] = seen  # the one for everything, then the download's own
+    assert limiters == (manager._queue.bucket, manager._queue.job_buckets[job_id])
 
 
 @needs_ffmpeg

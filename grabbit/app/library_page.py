@@ -1,27 +1,30 @@
-"""Library: a wall of everything that finished or failed."""
+"""Library: everything that finished or failed, afloat, and a closer look at one of them."""
 
 from __future__ import annotations
 
 import os
+from collections import Counter
 
-from PySide6.QtCore import QPoint, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QComboBox, QLineEdit, QWidget
+from PySide6.QtCore import QEvent, QPoint, Qt, QUrl, Signal
+from PySide6.QtGui import QAction, QDesktopServices
+from PySide6.QtWidgets import QBoxLayout, QComboBox, QHBoxLayout, QLineEdit, QWidget
 
 from grabbit.core.__main__ import human, printable, size_text
 from grabbit.core.api import Job
 
-from . import joblist, pictures
-from .pageui import Page, PictureGrid, Segmented, Tile, button, label
+from . import art, joblist, pictures
+from .afloat import Afloat
+from .look import Look
+from .pageui import NARROW, Page, Segmented, Tile, button, label, margin_for
 from .service import AppService
 from .widgets import FlowLayout
 
-PAGE = 60  # how many more come in as the wall is scrolled
+PAGE = 60  # how many more come in as the page is scrolled
 EVERYTHING = 1_000_000  # sorting and filtering by site need the whole list
 TYPES = (
     ("All", ""),
-    ("Video", "Video"),
-    ("Audio", "Audio"),
+    ("Videos", "Video"),
+    ("Music", "Audio"),
     ("Archives", "Archives"),
     ("Documents", "Documents"),
     ("Other", "Other"),
@@ -29,14 +32,18 @@ TYPES = (
 SORTS = (("Newest first", "new"), ("By name", "name"), ("Largest first", "size"))
 
 
-def _bytes(job: Job) -> int:
-    """A finished file's size. A stream counts pieces, so the disk is asked."""
+def _on_disk(job: Job) -> tuple[int, bool]:
+    """A finished file's size, and whether it is gone. A stream counts pieces, so the disk is
+    asked."""
+    gone = False
     if job.path:
         try:
-            return os.stat(job.path).st_size
+            return os.stat(job.path).st_size, False
+        except FileNotFoundError:
+            gone = job.status == "done"
         except OSError:
             pass
-    return 0 if job.kind == "stream" else job.size or 0
+    return 0 if job.kind == "stream" else job.size or 0, gone
 
 
 class HistoryPage(Page):
@@ -45,6 +52,9 @@ class HistoryPage(Page):
     chosen = Signal(int)  # show this one on the Now page
     menu = Signal(int, QPoint)
     clear_requested = Signal()
+    folder_requested = Signal(int)
+    remove_requested = Signal(int)
+    again_requested = Signal(int)  # try a failed one again, fetch a missing one again
 
     def __init__(self, service: AppService, parent=None):
         super().__init__("Library", parent)
@@ -52,16 +62,19 @@ class HistoryPage(Page):
         self.total = 0
         self.jobs: list[Job] = []
         self._seen: tuple = ()
-        self._sizes: dict[int, tuple[Job, int]] = {}
+        self._sizes: dict[int, tuple[Job, int, bool]] = {}
+        self.look: Look | None = None  # the open puddle
 
         self.category = Segmented(TYPES, "Type")
-        for index in range(self.category.count()):
-            self.category.buttonAt(index).setProperty("tight", True)
+        self.category.setAccessibleName("Type")
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search")
         self.search.setClearButtonEnabled(True)
-        self.search.setFixedWidth(170)
+        self.search.setMinimumWidth(170)
+        self.search.setMaximumWidth(270)
         self.search.setAccessibleName("Search the library")
+        self.lens = QAction(self.search)
+        self.search.addAction(self.lens, QLineEdit.ActionPosition.LeadingPosition)
         self.status = QComboBox()
         self.status.setAccessibleName("Result")
         for text, value in (("Any result", ""), ("Done", "done"), ("Failed", "failed")):
@@ -73,16 +86,27 @@ class HistoryPage(Page):
         self.sort.setAccessibleName("Sort")
         for text, value in SORTS:
             self.sort.addItem(text, value)
-        self.clear_btn = button("Clear list")
+        self.clear_btn = button("Clear list", "ghostBtn")
         self.clear_btn.setToolTip("Take finished downloads off the list")
+        self.title.hide()  # the river's course above already says Library
+        self.head.setSpacing(6)
+        self.top = QHBoxLayout()
+        self.top.setSpacing(18)
+        self.kinds = QWidget()
+        kinds = FlowLayout(self.kinds)
+        kinds.addWidget(self.category)
+        self.top.addWidget(self.kinds, 3)
+        self.top.addWidget(self.search, 1)
+        self.head.addLayout(self.top)
         tools = QWidget()
-        row = FlowLayout(tools, spacing=10)
-        for widget in (self.category, self.search, self.status, self.site, self.sort):
+        row = FlowLayout(tools, spacing=16)
+        self.summary.setContentsMargins(0, 0, 0, 0)
+        self.summary.setWordWrap(False)
+        for widget in (self.status, self.site, self.sort, self.clear_btn, self.summary):
             row.addWidget(widget)
-        row.addWidget(self.clear_btn)
         self.head.addWidget(tools)
 
-        self.wall = PictureGrid(pictures.of(service), "wall", "Library")
+        self.wall = Afloat(pictures.of(service), "Library")
         self.body.addWidget(self.wall)
         self.empty = label("", "meta", wrap=True)
         self.empty.setContentsMargins(32, 24, 32, 24)
@@ -95,7 +119,7 @@ class HistoryPage(Page):
         self.site.currentIndexChanged.connect(self._filtered)
         self.sort.currentIndexChanged.connect(self._filtered)
         self.clear_btn.clicked.connect(self.clear_requested)
-        self.wall.chosen.connect(self.chosen)
+        self.wall.chosen.connect(self.show_look)
         self.wall.menu.connect(self.menu)
         self.wall.opened.connect(self._open)
         self.area.verticalScrollBar().valueChanged.connect(self._scrolled)
@@ -129,11 +153,14 @@ class HistoryPage(Page):
             found.sort(key=self._size_of, reverse=True)
         self.jobs, self.total = found, len(found)
 
-    def _size_of(self, job: Job) -> int:
+    def _known(self, job: Job) -> tuple[Job, int, bool]:
         known = self._sizes.get(job.id)
         if known is None or known[0] != job:
-            known = self._sizes[job.id] = (job, _bytes(job))
-        return known[1]
+            known = self._sizes[job.id] = (job, *_on_disk(job))
+        return known
+
+    def _size_of(self, job: Job) -> int:
+        return self._known(job)[1]
 
     def reload(self) -> None:
         """Ask again, keeping as much loaded as before, so the scroll position stays."""
@@ -165,7 +192,15 @@ class HistoryPage(Page):
     @staticmethod
     def _signature(jobs: list[Job]) -> tuple:
         return tuple(
-            (job.id, job.status, job.dest, job.error)
+            (
+                job.id,
+                job.status,
+                job.dest,
+                job.error,
+                job.path,
+                job.compress_queued,
+                job.compressed_from,
+            )
             for job in jobs
             if job.status in ("done", "failed")
         )
@@ -184,6 +219,13 @@ class HistoryPage(Page):
         self.summary.setText(f"{files}, {human(total)}" if done else "Nothing saved yet")
         self.clear_btn.setEnabled(bool(done))
         sites = sorted({joblist.site_of(j) for j in jobs if j.status in ("done", "failed")} - {""})
+        kinds = Counter(joblist.type_of(j) for j in jobs if j.status in ("done", "failed"))
+        for index, (text, kind) in enumerate(TYPES):
+            count = kinds[kind] if kind else kinds.total()
+            chip = self.category.buttonAt(index)
+            if chip.text() != (wanted := f"{text}  {count}" if count else text):
+                chip.setText(wanted)
+            chip.setVisible(bool(count) or not kind or chip.isChecked())
         box = self.site
         if [box.itemData(i) for i in range(1, box.count())] != sites:
             kept = box.currentData()
@@ -216,14 +258,27 @@ class HistoryPage(Page):
         else:
             size = self._size_of(job)
             facts.append(human(size) if size else size_text(job))
+            if self._known(job)[2]:
+                facts = ["The file is not there any more"]
+            elif job.compress_queued:
+                facts.append("being made smaller")
+            else:
+                facts.append(joblist.added_text(job.created_at).lower())
             tip = f"{name}\n{site}, added {joblist.added_text(job.created_at).lower()}"
+        tag = ""
+        if job.status == "failed":
+            tag = "Failed"
+        elif self._known(job)[2]:
+            tag = "Missing"
+        elif joblist.type_of(job) == "Audio":
+            tag = "Music"
         return Tile(
             job.id,
             job,
             title,
-            ", ".join(facts),
-            tag="Failed" if job.status == "failed" else "",
-            bad=job.status == "failed",
+            ", ".join(fact for fact in facts if fact),
+            tag=tag,
+            bad=tag in ("Failed", "Missing"),
             tip=tip,
         )
 
@@ -237,8 +292,44 @@ class HistoryPage(Page):
             or self.site.currentData()
         )
         self.empty.setText(
-            "Nothing here matches." if filtered else "Finished downloads show up here, as pictures."
+            "Nothing here matches."
+            if filtered
+            else "Nothing here yet. Finished downloads drift down to this place."
         )
+        if self.look is not None:
+            tile = self.wall.tile(self.look.job.id)
+            if tile is None:
+                self.look.close_soon()
+            else:
+                self.look.set_job(tile.job, self._size_of(tile.job))
+
+    # --- a closer look
+
+    def show_look(self, job_id: int) -> None:
+        """One file up close, in a pool of its site's ink, with everything you can do with it."""
+        tile = self.wall.tile(job_id)
+        if tile is None:
+            return
+        if self.look is not None:
+            self.look.shut()
+        self._sizes.pop(job_id, None)  # look again: the file may have been moved since
+        look = Look(self, self.service, tile, self._size_of(tile.job))
+        box = self.wall.picture_box(job_id)
+        look.come_from(box.translated(self.wall.mapTo(self, QPoint(0, 0))))
+        look.open_file.connect(self._open)
+        look.folder.connect(self.folder_requested)
+        look.again.connect(self.again_requested)
+        look.remove.connect(self.remove_requested)
+        look.more.connect(self.menu)
+        look.closed.connect(self._look_closed)
+        look.changed.connect(self.reload)
+        self.look = look
+
+    def _look_closed(self) -> None:
+        look, self.look = self.look, None
+        if look is not None:
+            look.deleteLater()
+        self.wall.setFocus()
 
     def _open(self, job_id: int) -> None:
         tile = self.wall.tile(job_id)
@@ -248,11 +339,38 @@ class HistoryPage(Page):
         if job.status == "done" and job.path and os.path.isfile(job.path):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(job.path)))
         else:
-            self.chosen.emit(job_id)
+            self.show_look(job_id)  # it says what is wrong, and what can be done
+
+    # --- the frame
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        width = event.size().width()
+        side = margin_for(width)
+        self.head.setContentsMargins(side, 10, side, 4)
+        self.empty.setContentsMargins(side, 24, side, 24)
+        self.top.setDirection(
+            QBoxLayout.Direction.TopToBottom if width < NARROW else QBoxLayout.Direction.LeftToRight
+        )
+        if self.look is not None:
+            self.look.fit()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.StyleChange:
+            self.lens.setIcon(art.icon("search"))
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        self.lens.setIcon(art.icon("search"))
+        for job in self.jobs:  # files may have come or gone meanwhile
+            self._sizes.pop(job.id, None)
         self.reload()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        if self.look is not None:
+            self.look.shut()
 
     def keyPressEvent(self, event) -> None:
         if event.key() == Qt.Key.Key_Escape:

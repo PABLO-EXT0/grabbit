@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QLinearGradient, QPainter
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
@@ -27,7 +27,6 @@ from grabbit.core.api import Job
 
 from . import art, theme
 from .pictures import Pictures
-from .stage import icon
 
 NARROW = 900  # below this a page uses small margins and stacks its halves
 
@@ -126,7 +125,7 @@ class Page(QWidget):
 
 
 class Segmented(QFrame):
-    """A row of choices, one of them white. It answers like a combo box."""
+    """A row of choices, the picked one in a pill of ink. It answers like a combo box."""
 
     currentIndexChanged = Signal(int)
     activated = Signal(int)  # only when the person picks
@@ -137,7 +136,7 @@ class Segmented(QFrame):
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.setAccessibleName(name)
         self._row = QHBoxLayout(self)
-        self._row.setContentsMargins(3, 3, 3, 3)
+        self._row.setContentsMargins(0, 0, 0, 0)
         self._row.setSpacing(2)
         self._group = QButtonGroup(self)
         self._data: list = []
@@ -191,34 +190,35 @@ class Segmented(QFrame):
 
 
 class Switch(QCheckBox):
-    """An on/off switch: a check box drawn as a track with a square knob."""
+    """An on/off switch: a check box drawn as a round track with a round knob."""
 
     def __init__(self, name: str = "", parent=None):
         super().__init__(parent)
         self.setAccessibleName(name)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedSize(62, 36)
+        self.setFixedSize(64, 38)
 
     def sizeHint(self) -> QSize:
-        return QSize(62, 36)
+        return QSize(64, 38)
 
     def hitButton(self, pos: QPoint) -> bool:
         return self.rect().contains(pos)
 
     def paintEvent(self, event) -> None:
+        p = theme.current()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen)
         if self.hasFocus():
-            painter.setBrush(QColor(theme.TEXT))
-            painter.drawRoundedRect(QRectF(0, 0, 62, 36), 5, 5)
-            painter.setBrush(QColor(theme.BG))
-            painter.drawRoundedRect(QRectF(1.5, 1.5, 59, 33), 4, 4)
+            painter.setPen(QPen(QColor(p.accent), 2))
+            painter.drawRoundedRect(QRectF(1, 1, 62, 36), 18, 18)
+        ink = QColor(p.text if self.isEnabled() else p.faint)
         on = self.isChecked()
-        painter.setBrush(QColor(theme.ACCENT) if on else QColor(255, 255, 255, 52))
-        painter.drawRoundedRect(QRectF(3, 3, 56, 30), 4, 4)
-        painter.setBrush(QColor(theme.ACCENT_TEXT if on else theme.TEXT))
-        painter.drawRoundedRect(QRectF(33 if on else 7, 7, 22, 22), 2, 2)
+        painter.setPen(QPen(ink, 2.5))
+        painter.setBrush(ink if on else Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(QRectF(5.5, 5.5, 53, 27), 13.5, 13.5)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(p.bg) if on else ink)
+        painter.drawEllipse(QPointF(45 if on else 19, 19), 9, 9)
 
 
 @dataclass(eq=False)
@@ -242,8 +242,8 @@ class Tile:
 class PictureGrid(QWidget):
     """Pictures with a few words, painted by hand: only what is in view costs anything.
 
-    `style` is "wall" (edge to edge, the first one twice as big, words on the picture), "grid"
-    (words below, any number can be picked) or "reel" (one row that scrolls sideways)."""
+    `style` is "grid" (words below, any number can be picked) or "reel" (one row that scrolls
+    sideways). The library's floating pictures build on this too: see `afloat.py`."""
 
     chosen = Signal(int)  # a click or Enter: show this one
     opened = Signal(int)  # a double click: open its file
@@ -308,58 +308,34 @@ class PictureGrid(QWidget):
 
     def columns(self, width: int | None = None) -> int:
         width = self.width() if width is None else width
-        if self.style == "wall":
-            return max(2, width // 250)
-        return max(2, (width - 2 * margin_for(width) + 8) // 214)
+        return max(2, (width - 2 * margin_for(width) + 16) // 216)
 
     def cell(self, index: int) -> QRect:
         width = self.width()
         if self.style == "reel":
             wide = 210 if self.window().width() < NARROW else 264
             side = margin_for(self.window().width())
-            return QRect(side + index * (wide + 4), 0, wide, round(wide * 9 / 16) + 30)
+            return QRect(side + index * (wide + 14), 3, wide, round(wide * 9 / 16) + 30)
         cols = self.columns()
-        if self.style == "grid":
-            side = margin_for(width)
-            step = (width - 2 * side + 8) / cols
-            high = round((step - 8) * 9 / 16) + 52
-            row, col = divmod(index, cols)
-            left = side + round(col * step)
-            return QRect(
-                left, 4 + row * (high + 12), round(side + (col + 1) * step - 8) - left, high
-            )
-        step = (width + 4) / cols
-        high = round((step - 4) * 9 / 16) + 4
-
-        def box(col: int, row: int, across: int, down: int) -> QRect:
-            left = round(col * step)
-            return QRect(left, row * high, round((col + across) * step) - 4 - left, down * high - 4)
-
-        if index == 0:
-            return box(0, 0, 2, 2)
-        beside = 2 * (cols - 2)  # the places to the right of the big one
-        if index <= beside:
-            row, col = divmod(index - 1, cols - 2)
-            return box(col + 2, row, 1, 1)
-        row, col = divmod(index - 1 - beside, cols)
-        return box(col, row + 2, 1, 1)
+        side = margin_for(width)
+        step = (width - 2 * side + 16) / cols
+        high = round((step - 16) * 9 / 16) + 52
+        row, col = divmod(index, cols)
+        left = side + round(col * step)
+        return QRect(left, 4 + row * (high + 14), round(side + (col + 1) * step - 16) - left, high)
 
     def _size(self) -> None:
         count = len(self.tiles)
         if self.style == "reel":
             last = self.cell(max(0, count - 1))
             self.setFixedSize(
-                last.right() + margin_for(self.window().width()) + 1, last.height() + 2
+                last.right() + margin_for(self.window().width()) + 1, last.height() + 6
             )
             return
         if not count:
             self.setFixedHeight(0)
             return
-        if self.style == "wall":
-            high = max(self.cell(0).bottom(), self.cell(count - 1).bottom()) + 1
-        else:
-            high = self.cell(count - 1).bottom() + 16
-        self.setFixedHeight(high)
+        self.setFixedHeight(self.cell(count - 1).bottom() + 16)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -381,38 +357,26 @@ class PictureGrid(QWidget):
             last = (area.right() - self.cell(0).left()) // step + 1
             return range(max(0, first), max(0, min(count, last + 1)))
         cols = self.columns()
-        if self.style == "grid":
-            high = self.cell(0).height() + 12
-            first = (area.top() - 4) // high * cols
-            last = ((area.bottom() - 4) // high + 1) * cols
-        else:
-            high = max(1, (self.cell(0).height() + 4) // 2)
-            first = (area.top() // high - 2) * cols
-            last = (area.bottom() // high + 2) * cols
+        high = self.cell(0).height() + 14
+        first = (area.top() - 4) // high * cols
+        last = ((area.bottom() - 4) // high + 1) * cols
         return range(max(0, first), max(0, min(count, last)))
 
     def index_at(self, point: QPoint) -> int | None:
         for index in self.visible_range(QRect(point, QSize(1, 1))):
             if self.cell(index).contains(point):
                 return index
-        if self.style == "wall" and self.tiles and self.cell(0).contains(point):
-            return 0
         return None
 
     def _image_rect(self, rect: QRect) -> QRect:
-        if self.style == "wall":
-            return rect
         high = rect.height() - (30 if self.style == "reel" else 52)
         return QRect(rect.left(), rect.top(), rect.width(), high)
-
-    def _more_rect(self, rect: QRect) -> QRect:
-        return QRect(rect.right() - 43, rect.top() + 8, 36, 36)
 
     def _chip_rect(self, rect: QRect, text: str) -> QRect:
         metrics = QFontMetrics(_font(13, bold=True))
         image = self._image_rect(rect)
-        wide = min(image.width() - 12, metrics.horizontalAdvance(text) + 34)
-        return QRect(image.left() + 8, image.bottom() - 36, wide, 28)
+        wide = min(image.width() - 20, metrics.horizontalAdvance(text) + 38)
+        return QRect(image.left() + 10, image.bottom() - 37, wide, 28)
 
     # --- painting
 
@@ -420,92 +384,60 @@ class PictureGrid(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         area = event.rect()
-        shown = list(self.visible_range(area))
-        if self.style == "wall" and self.tiles and 0 not in shown:
-            shown.insert(0, 0)
-        for index in shown:
+        for index in self.visible_range(area):
             rect = self.cell(index)
             if rect.adjusted(-4, -4, 4, 4).intersects(area):
                 self._paint(painter, index, rect, self.tiles[index])
 
     def _paint(self, painter: QPainter, index: int, rect: QRect, tile: Tile) -> None:
-        big = self.style == "wall" and index == 0
         self.pictures.want(tile.job)
-        picture = self.pictures.large(tile.job) if big else self.pictures.small(tile.job)
+        picture = self.pictures.small(tile.job)
         image = self._image_rect(rect)
+        p = theme.current()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        shape = art.vessel(QRectF(image), 18)
         if not picture.isNull():
+            painter.save()
+            painter.setClipPath(shape)
             painter.drawImage(
                 QRectF(image), picture, art.cover(picture, image.width(), image.height())
             )
-        if tile.bad:
-            painter.fillRect(image, QColor(11, 9, 14, 140))
+            if tile.bad or index == self._hover:
+                painter.fillRect(image, QColor(11, 11, 28, 120 if tile.bad else 40))
+            painter.restore()
         if tile.tag:
-            painter.setFont(_font(13, bold=True))
-            wide = painter.fontMetrics().horizontalAdvance(tile.tag) + 16
-            box = QRect(image.left() + 8, image.top() + 8, wide, 24)
-            painter.fillRect(box, QColor(theme.DANGER) if tile.bad else QColor(11, 9, 14, 220))
-            painter.setPen(QColor("#2C0A02") if tile.bad else QColor(theme.TEXT))
-            painter.drawText(box, Qt.AlignmentFlag.AlignCenter, tile.tag)
-        if self.style == "wall":
-            self._words_on(painter, rect, tile, big)
-            more = self._more_rect(rect)
-            painter.fillRect(more, QColor(11, 9, 14, 230 if index == self._hover else 160))
-            icon("more").paint(painter, more.adjusted(8, 8, -8, -8))
-        else:
-            self._words_below(painter, rect, image, tile)
+            badge(painter, QPoint(image.left() + 10, image.top() + 10), tile.tag, bad=tile.bad)
+        self._words_below(painter, rect, image, tile)
         if tile.chip:
             chip = self._chip_rect(rect, tile.chip)
-            painter.fillRect(chip, QColor(theme.DARK.paper))
-            painter.setPen(QColor(theme.DARK.on_paper))
-            painter.setFont(_font(13, bold=True))
-            painter.drawText(chip.adjusted(10, 0, -20, 0), Qt.AlignmentFlag.AlignVCenter, tile.chip)
-            x, y = chip.right() - 12, chip.center().y()
-            painter.setBrush(QColor(theme.DARK.on_paper))
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawPolygon([QPointF(x - 4, y - 2), QPointF(x + 4, y - 2), QPointF(x, y + 3)])
+            painter.setBrush(QColor(p.main))
+            painter.drawRoundedRect(chip, 14, 14)
+            painter.setPen(QColor(p.on_main))
+            painter.setFont(_font(13, bold=True))
+            painter.drawText(chip.adjusted(12, 0, -20, 0), Qt.AlignmentFlag.AlignVCenter, tile.chip)
+            x, y = chip.right() - 14, chip.center().y()
+            painter.setBrush(QColor(p.on_main))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawPolygon([QPointF(x - 4, y - 1), QPointF(x + 4, y - 1), QPointF(x, y + 4)])
+        painter.setBrush(Qt.BrushStyle.NoBrush)
         if tile.id in self.picked:
-            _frame(painter, image, QColor(theme.ACCENT), 4)
-        if tile.id == self.current and self.hasFocus():
-            _frame(
-                painter,
-                image.adjusted(4, 4, -4, -4)
-                if self.style == "wall"
-                else image.adjusted(-3, -3, 3, 3),
-                QColor(theme.TEXT),
-                3,
+            painter.setPen(QPen(QColor(p.accent), 4))
+            painter.drawPath(art.vessel(QRectF(image).adjusted(2, 2, -2, -2), 16))
+            spot = QPointF(image.right() - 19, image.top() + 20)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(p.accent))
+            painter.drawEllipse(spot, 12, 12)
+            art.icon("check", "on_accent").paint(
+                painter, QRect(round(spot.x()) - 7, round(spot.y()) - 7, 14, 14)
             )
-
-    def _words_on(self, painter: QPainter, rect: QRect, tile: Tile, big: bool) -> None:
-        pad = 16 if big else 12
-        width = rect.width() - 2 * pad
-        title = _font(30 if big else 15, bold=True, family=theme.DISPLAY if big else theme.SANS)
-        metrics = QFontMetrics(title)
-        lines = _wrap(tile.title, metrics, width, 2 if big or rect.height() > 120 else 1)
-        step = metrics.height() - (4 if big else 1)
-        total = len(lines) * step + 22 + pad
-        shade_top = rect.bottom() - min(rect.height(), total + 44)
-        shade = QLinearGradient(0, shade_top, 0, rect.bottom())
-        for at, alpha in ((0, 0), (0.45, 170), (1, 238)):
-            shade.setColorAt(at, QColor(11, 9, 14, alpha))
-        painter.fillRect(
-            QRect(rect.left(), shade_top, rect.width(), rect.bottom() - shade_top + 1), shade
-        )
-        y = rect.bottom() - total + 2
-        painter.setFont(title)
-        painter.setPen(QColor(theme.TEXT))
-        for line in lines:
-            painter.drawText(QPoint(rect.left() + pad, y + metrics.ascent()), line)
-            y += step
-        painter.setFont(_font(13))
-        painter.setPen(QColor("#DDD7E4"))
-        small = painter.fontMetrics()
-        painter.drawText(
-            QPoint(rect.left() + pad, y + small.ascent() + 3),
-            small.elidedText(tile.sub, Qt.TextElideMode.ElideRight, width),
-        )
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+        if tile.id == self.current and self.hasFocus():
+            painter.setPen(QPen(QColor(p.text), 2.5))
+            painter.drawPath(art.vessel(QRectF(image).adjusted(-1.5, -1.5, 1.5, 1.5), 20, 5))
 
     def _words_below(self, painter: QPainter, rect: QRect, image: QRect, tile: Tile) -> None:
-        painter.setFont(_font(15, bold=self.style == "grid"))
+        painter.setFont(_font(15, bold=True))
         painter.setPen(QColor(theme.TEXT))
         metrics = painter.fontMetrics()
         painter.drawText(
@@ -566,8 +498,6 @@ class PictureGrid(QWidget):
             return
         elif tile.chip and self._chip_rect(rect, tile.chip).contains(point):
             self.chipped.emit(tile.id, event.globalPosition().toPoint())
-        elif self.style == "wall" and self._more_rect(rect).contains(point):
-            self.menu.emit(tile.id, self.mapToGlobal(self._more_rect(rect).bottomLeft()))
         elif self.style == "grid":
             self.toggle(tile.id)
         else:
@@ -666,31 +596,18 @@ class PictureGrid(QWidget):
 def _font(size: int, *, bold: bool = False, family: str = theme.SANS) -> QFont:
     font = QFont(family)
     font.setPixelSize(size)
-    font.setBold(bold)
+    font.setWeight(QFont.Weight.DemiBold if bold else QFont.Weight.Medium)
     return font
 
 
-def _frame(painter: QPainter, rect: QRect, color: QColor, width: int) -> None:
-    for edge in (
-        QRect(rect.left(), rect.top(), rect.width(), width),
-        QRect(rect.left(), rect.bottom() - width + 1, rect.width(), width),
-        QRect(rect.left(), rect.top(), width, rect.height()),
-        QRect(rect.right() - width + 1, rect.top(), width, rect.height()),
-    ):
-        painter.fillRect(edge, color)
-
-
-def _wrap(text: str, metrics: QFontMetrics, width: int, most: int) -> list[str]:
-    """Up to `most` lines of words that fit `width`, the last one cut with an ellipsis."""
-    lines: list[str] = []
-    words = text.split()
-    for number, word in enumerate(words):
-        joined = f"{lines[-1]} {word}" if lines else word
-        if lines and metrics.horizontalAdvance(joined) <= width:
-            lines[-1] = joined
-        elif len(lines) < most:
-            lines.append(word)
-        else:
-            lines[-1] = f"{lines[-1]} {' '.join(words[number:])}"
-            break
-    return [metrics.elidedText(line, Qt.TextElideMode.ElideRight, width) for line in lines]
+def badge(painter: QPainter, at: QPoint, text: str, *, bad: bool = False) -> None:
+    """A word in a pill of ink, lying on a picture."""
+    p = theme.current()
+    painter.setFont(_font(13, bold=True))
+    wide = painter.fontMetrics().horizontalAdvance(text) + 20
+    box = QRect(at, QSize(wide, 24))
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(p.danger if bad else p.main))
+    painter.drawRoundedRect(box, 12, 12)
+    painter.setPen(QColor(p.on_main))
+    painter.drawText(box, Qt.AlignmentFlag.AlignCenter, text)

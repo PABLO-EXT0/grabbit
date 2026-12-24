@@ -14,26 +14,25 @@ from functools import partial
 from html import escape
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
     QBrush,
     QColor,
     QDesktopServices,
-    QImage,
     QKeySequence,
     QLinearGradient,
     QPainter,
     QPainterPath,
 )
+from PySide6.QtNetwork import QNetworkInformation
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
-    QFrame,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -55,12 +54,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from grabbit.core import playlist
 from grabbit.core.__main__ import human, percent, printable, size_text
 from grabbit.core.api import Event, Job, link_kind
+from grabbit.core.categories import category
 from grabbit.core.clipboard import downloadable_urls, extract_urls
 from grabbit.core.probe import filename_from
 from grabbit.core.queue import site_rank
-from grabbit.core.settings import SPEED_PRESETS
 
 from . import art, joblist, pictures, power, theme
 from .batch import BatchDialog
@@ -83,8 +83,9 @@ from .pages import (
     SitesLogsPage,
 )
 from .playlist_dialog import PlaylistDialog, duration_text
+from .river.course import headline
 from .service import FINISHED, AppService
-from .stage import Backdrop, NowPage, Show, icon
+from .stage import NowPage, Shore
 from .widgets import FlowLayout, JobInspectorDrawer
 
 NAME, SIZE, PROGRESS, SPEED, ETA, STATUS, ADDED = range(7)
@@ -98,11 +99,9 @@ FILE_POLL = 2.0  # seconds between looks at the disk (polling: no dependency, wo
 STEPS = 1000  # progress bar resolution; byte counts would overflow its 32-bit range
 COMPACT_BREAKPOINT = 900
 DETAILS_ROOM = 1420  # below this window width, the open details leave no room for every column
-FILM_STATES = ("running", "queued", "paused", "failed")  # what the strip shows, in this order
 
-NAV_ITEMS = (
-    ("downloads", "Now"),
-    ("history", "Library"),
+RIVER_PAGES = ("downloads", "history")  # they have a place on the river line
+MENU_PAGES = (  # the others are reached from the button beside it
     ("playlists", "Playlists"),
     ("compress", "Compress"),
     ("sites", "Sites"),
@@ -261,40 +260,54 @@ class _Style(QProxyStyle):
 
 
 def apply_palette(app: QApplication, palette: theme.Palette | None = None) -> None:
-    """Style the whole application from the dark palette, the only one."""
+    """Style the whole application from a palette (default: the active one)."""
     from PySide6.QtGui import QPalette
 
-    dark = theme.DARK if palette is None else palette
+    look = palette or theme.current()
     theme.load_fonts()
-    sheet = theme.stylesheet(dark)
-    if app.property("_grabbit_palette") == dark.name and app.styleSheet() == sheet:
+    sheet = theme.stylesheet(look)
+    if app.property("_grabbit_palette") == look.name and app.styleSheet() == sheet:
         return
-    app.setProperty("_grabbit_palette", dark.name)
+    app.setProperty("_grabbit_palette", look.name)
     if not app.property("_grabbit_style"):  # once: replacing a style in use crashes Qt
         app.setProperty("_grabbit_style", True)
         app.setStyle(_Style("Fusion"))
     qt = QPalette()
     Role = QPalette.ColorRole
     for role, color in {
-        Role.Window: dark.surface,
-        Role.WindowText: dark.text,
-        Role.Base: dark.bg,
-        Role.AlternateBase: dark.surface,
-        Role.Text: dark.text,
-        Role.PlaceholderText: dark.muted,
-        Role.Button: dark.elevated,
-        Role.ButtonText: dark.text,
-        Role.ToolTipBase: dark.surface,
-        Role.ToolTipText: dark.text,
-        Role.Highlight: dark.accent,
-        Role.HighlightedText: dark.on_accent,
-        Role.Link: dark.accent_ink,
+        Role.Window: look.surface,
+        Role.WindowText: look.text,
+        Role.Base: look.bg,
+        Role.AlternateBase: look.surface,
+        Role.Text: look.text,
+        Role.PlaceholderText: look.muted,
+        Role.Button: look.elevated,
+        Role.ButtonText: look.text,
+        Role.ToolTipBase: look.surface,
+        Role.ToolTipText: look.text,
+        Role.Highlight: look.accent,
+        Role.HighlightedText: look.on_accent,
+        Role.Link: look.accent_ink,
     }.items():
         qt.setColor(role, QColor(color))
     for role in (Role.WindowText, Role.Text, Role.ButtonText):
-        qt.setColor(QPalette.ColorGroup.Disabled, role, QColor(dark.muted))
+        qt.setColor(QPalette.ColorGroup.Disabled, role, QColor(look.muted))
     app.setPalette(qt)
     app.setStyleSheet(sheet)
+    art.repaint_icons()
+
+
+class _Ground(QWidget):
+    """The window's inside. It tells the window when it has a new size to lay out."""
+
+    def __init__(self, arrange):
+        super().__init__()
+        self._arrange = weakref.WeakMethod(arrange)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if arrange := self._arrange():
+            arrange()
 
 
 CLIP_REOFFER = 60.0  # seconds before a dismissed copied link may be offered again
@@ -321,7 +334,6 @@ class MainWindow(QMainWindow):
         self.events: dict[int, Event] = {}  # latest per job, for speed and ETA
         self.statuses: dict[int, str] = {}
         self._drawn: dict[int, tuple] = {}  # what each row shows, to redraw only changes
-        self._shows: dict[int, tuple[tuple, Show]] = {}  # the strip, per job
         self.missing: set[int] = set()  # finished jobs whose file is gone from the disk
         self.ytdlp_ids: set[int] = set()  # failed jobs yt-dlp can be offered for
         self.close_to_tray = False  # set once there is a tray icon to bring the window back
@@ -336,14 +348,20 @@ class MainWindow(QMainWindow):
         self.notify.connect(self._forget_notice)  # first, so it runs before the notice shows
         self.listings: set[asyncio.Task] = set()  # playlists being listed
         self._compact = False
-        self._nav_counts: dict[str, int] = {}
-        self._speed_preset_drawn = ""
         self.pictures = pictures.of(service)
         self.pictures.changed.connect(self._picture_found)
         self._jobs: list[Job] = []  # as of the last refresh
         self._logged: dict[int, tuple] | None = None  # what the log has already said
-        self.focus_id = 0  # the download on the big picture
+        self.focus_id = 0  # the download looked at closely
         self._typed_quality: int | None = None  # chosen for the links in the field
+        self._typed = ""  # what the field held when its links were last looked at
+        self._lookup: asyncio.Task | None = None  # asks the page of the typed link
+        self._looked_up: dict[str, playlist.Playlist] = {}  # and what it said
+        self._added: list[int] = []  # to say where they stand in line
+        self._say_added = QTimer(self)
+        self._say_added.setSingleShot(True)
+        self._say_added.setInterval(1200)
+        self._say_added.timeout.connect(self._tell_added)
         self._disk_checked = 0.0
         self._disk = ""
 
@@ -373,7 +391,7 @@ class MainWindow(QMainWindow):
         self.inspector.retry_requested.connect(self._inspector_retry)
         self.inspector.toggle_requested.connect(self._inspector_toggle)
 
-        self.now = NowPage(QUALITIES)
+        self.now = NowPage(service, self.pictures)
         self.list_view = QWidget()
         self.list_view.setObjectName("page")
         dl_outer = QHBoxLayout(self.list_view)
@@ -404,6 +422,9 @@ class MainWindow(QMainWindow):
             page.chosen.connect(self.focus_job)
             page.menu.connect(self._stage_menu)
         self.history.clear_requested.connect(self._clear_completed)
+        self.history.folder_requested.connect(self._stage_folder)
+        self.history.again_requested.connect(self._stage_toggle)
+        self.history.remove_requested.connect(self._stage_remove)
         self.sites_page.order_changed.connect(self.refresh)
         self.sites_page.only_requested.connect(self._only_site)
         self.sites_page.others_requested.connect(self._other_sites)
@@ -422,12 +443,17 @@ class MainWindow(QMainWindow):
             page.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
             self.pages.addWidget(page)
 
-        self.backdrop = central = Backdrop()
-        outer = QVBoxLayout(central)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-        outer.addWidget(self._top_bar())
-        outer.addWidget(self.pages, 1)
+        self.backdrop = central = _Ground(self._lay_out)
+        central.setObjectName("page")
+        self.pages.setParent(central)
+        self.shore = self.top_bar = Shore(central)
+        self.shore.line.chosen.connect(self._place_chosen)
+        self.shore.all_btn.clicked.connect(self._toggle_all)
+        self.shore.tune.clicked.connect(self._open_menu)
+        self.all_btn = self.shore.all_btn
+        self.quick_url = self.shore.link
+        self.quick_url.textChanged.connect(self._link_typed)
+        self.quick_url.returnPressed.connect(self._quick_add)
         self.setCentralWidget(central)
         self.toast = QLabel(central)  # short news, over whatever is on
         self.toast.setObjectName("toast")
@@ -435,23 +461,29 @@ class MainWindow(QMainWindow):
         self.toast.hide()
         self.statusBar().hide()  # it still times the messages; the toast shows them
         self.statusBar().messageChanged.connect(self._show_toast)
-        self._side_controls()
 
-        self.now.toggle.connect(self._stage_toggle)
-        self.now.menu.connect(self._stage_menu)
-        self.now.first.connect(self._stage_first)
-        self.now.folder.connect(self._stage_folder)
-        self.now.chosen.connect(self.focus_job)
-        self.now.typed.connect(self._link_typed)
-        self.now.submitted.connect(self._quick_add)
-        self.now.picked.connect(self._quality_picked)
-        self.now.dropped.connect(self._drop_links)
-        self.now.options.connect(self._link_options)
-        self.now.playlist.connect(self._link_playlist)
-        self.quick_url = self.now.link
+        now = self.now
+        now.toggle.connect(self._stage_toggle)
+        now.menu.connect(self._stage_menu)
+        now.first.connect(self._river_first)
+        now.move.connect(self._river_move)
+        now.remove.connect(self._stage_remove)
+        now.clear.connect(self._clear_waiting)
+        now.library.connect(self._to_library)
+        now.listing.connect(self._river_list)
+        now.to_link.connect(self._to_link)
+        now.submitted.connect(self._quick_add)
+        now.picked.connect(self._quality_picked)
+        now.dropped.connect(self._drop_links)
+        now.options.connect(self._link_options)
+        now.playlist.connect(self._link_playlist)
+        now.looked.connect(self._looked_at)
+        now.wanted.connect(self._pictures_wanted)
+        now.travelled.connect(self.shore.line.set_along)
+        now.answered.connect(self._answered)
+        now.trouble.connect(self._river_failed)
 
         self.pages.setCurrentIndex(self.PAGES["downloads"])
-        self.nav_button["downloads"].setChecked(True)
 
         self.setAcceptDrops(True)
         self._pending_links: list[str] = []  # copied links waiting for a click on the notice
@@ -523,6 +555,7 @@ class MainWindow(QMainWindow):
         self.watch_action.setCheckable(True)
         self.watch_action.setChecked(service.settings.clipboard_watch)
         QApplication.clipboard().dataChanged.connect(self._clipboard_changed)
+        QApplication.styleHints().colorSchemeChanged.connect(self._apply_theme)
         self._fill_list_row()
         self.table.cellDoubleClicked.connect(self._double_clicked)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -545,76 +578,9 @@ class MainWindow(QMainWindow):
         self._update_actions()
         self._apply_theme()
         self._fill_profiles()
-        self._sync_speed_preset_buttons()
         self._update_disk_pill(force=True)
         self._apply_responsive(self.width())
-        self.now.link.setFocus()
-
-    def _top_bar(self) -> QWidget:
-        """The name, the pages and the speed; it lies on the picture."""
-        self.top_bar = bar = QWidget()
-        row = QHBoxLayout(bar)
-        row.setContentsMargins(theme.MARGIN, 12, theme.MARGIN, 8)
-        row.setSpacing(2)
-        self.brand = QLabel("Grabbit")
-        self.brand.setObjectName("wordmark")
-        self.nav = QButtonGroup(self)
-        self.nav_button: dict[str, QPushButton] = {}
-        self.stat = QLabel()  # speed, and free space when there is none
-        self.stat.setObjectName("strong")
-        self.stat.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        row.addWidget(self.brand, 1)
-        for key, label in NAV_ITEMS:
-            button = QPushButton(label)
-            button.setObjectName("nav")
-            button.setCheckable(True)
-            button.setAutoDefault(False)
-            button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setProperty("page", key)
-            self.nav.addButton(button)
-            self.nav_button[key] = button
-            row.addWidget(button)
-        row.addWidget(self.stat, 1)
-        self.nav.buttonClicked.connect(self._navigated)
-        return bar
-
-    def _side_controls(self) -> None:
-        """Beside the film strip: how fast, pause everything, and the list."""
-        group = QFrame()
-        group.setObjectName("segmented")
-        row = QHBoxLayout(group)
-        row.setContentsMargins(3, 3, 3, 3)
-        row.setSpacing(2)
-        self.speed_preset_group = QButtonGroup(self)
-        self.speed_preset_group.setExclusive(True)
-        self.speed_preset_buttons: dict[str, QPushButton] = {}
-        for preset, label in SPEED_PRESET_LABELS:
-            btn = QPushButton(label)
-            btn.setObjectName("chip")
-            btn.setCheckable(True)
-            btn.setAutoDefault(False)
-            btn.setProperty("preset", preset)
-            btn.setToolTip(f"Speed: {label.lower()}")
-            self.speed_preset_group.addButton(btn)
-            self.speed_preset_buttons[preset] = btn
-            row.addWidget(btn, 1)
-        self.speed_preset_group.buttonClicked.connect(self._speed_preset_clicked)
-        buttons = QHBoxLayout()
-        buttons.setSpacing(8)
-        self.all_btn = QPushButton("Pause all")
-        self.all_btn.clicked.connect(self._toggle_all)
-        self.list_btn = QPushButton()
-        self.list_btn.setObjectName("square")
-        self.list_btn.setIcon(icon("list"))
-        self.list_btn.setAccessibleName("Show as a list")
-        self.list_btn.setToolTip("Show as a list (Ctrl+J)")
-        self.list_btn.clicked.connect(self.toggle_list)
-        for button in (self.all_btn, self.list_btn):
-            button.setAutoDefault(False)
-        buttons.addWidget(self.all_btn, 1)
-        buttons.addWidget(self.list_btn)
-        self.now.side_layout.addWidget(group)
-        self.now.side_layout.addLayout(buttons)
+        self.quick_url.setFocus()
 
     def _filter_bar(self) -> QWidget:
         """Three compact rows: what to do, which rows to show, and how the queue runs."""
@@ -669,7 +635,7 @@ class MainWindow(QMainWindow):
 
     def _fill_list_row(self) -> None:
         """The list's buttons run the same actions as the menus and shortcuts."""
-        back = QPushButton("Big picture")
+        back = QPushButton("Back to the river")
         back.setObjectName("accentBtn")
         back.clicked.connect(self.toggle_list)
         self.list_row.addWidget(back)
@@ -709,22 +675,33 @@ class MainWindow(QMainWindow):
 
     # --- responsive layout & overlays
 
+    def setVisible(self, visible: bool) -> None:  # noqa: N802
+        if visible:
+            self.now.load()
+        super().setVisible(visible)
+
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._apply_responsive(event.size().width())
 
+    def _lay_out(self) -> None:
+        """The river takes the whole window, under the shore; every other page starts below."""
+        size = self.backdrop.size()
+        high = self.shore.arrange(size.width(), size.height())
+        self.now.river.top = high
+        top = 0 if self._on_stage() else high
+        self.pages.setGeometry(0, top, size.width(), size.height() - top)
+        self.shore.raise_()
+        self._place_toast()
+
     def _apply_responsive(self, width: int) -> None:
         self._compact = compact = width < COMPACT_BREAKPOINT
-        self.brand.setVisible(not compact)
-        self.stat.setVisible(width >= 700)
         margin = 16 if compact else theme.MARGIN
-        self.top_bar.layout().setContentsMargins(margin, 12, margin, 8)
         head = [self.list_row.itemAt(i).widget() for i in range(self.list_row.count())]
-        for button in (*self.nav_button.values(), *head):
+        for button in head:
             if button.property("tight") != compact:
                 button.setProperty("tight", compact)
                 _repolish(button)
-        self.now.set_narrow(compact)
         self._list_layout.setContentsMargins(margin - 10, 6, margin - 10, 6)
         self.inspector.setFixedWidth(270 if compact else 320)
         self._fit_columns(width)
@@ -788,160 +765,190 @@ class MainWindow(QMainWindow):
         self.show_list(self.downloads.currentWidget() is self.now)
 
     def show_list(self, on: bool) -> None:
-        self.nav_button["downloads"].setChecked(True)
         self.pages.setCurrentIndex(self.PAGES["downloads"])
         self.downloads.setCurrentWidget(self.list_view if on else self.now)
-        if on:
-            self.table.setFocus()
         self._light()
+        if on:
+            self.refresh()
+            self.table.setFocus()
         self._refresh_now()
 
     def _on_stage(self) -> bool:
         return self.pages.currentIndex() == 0 and self.downloads.currentWidget() is self.now
 
     def _light(self) -> None:
-        self.backdrop.set_lit(self._on_stage())
+        """The page changed: give it its room, and show on the river line where that is."""
+        self._lay_out()
+        line, page = self.shore.line, self.pages.currentIndex()
+        if self._on_stage():
+            line.travel(self.now.river.place)
+        elif page == self.PAGES["history"]:
+            line.travel(2)
+        else:
+            line.set_along(None)
 
     def focus_job(self, job_id: int) -> None:
-        """Put a download on the big picture."""
-        self.focus_id = job_id
+        """Look at a download closely, where it is: on the river, or in the library."""
+        if self.statuses.get(job_id) == "done":
+            self.show_page("history")
+            self.history.show_look(job_id)
+            return
         if self.quick_url.text():
             self.quick_url.clear()
         if not self._on_stage():
             self.show_list(False)
+        self.focus_id = job_id
+        self.now.look_at(job_id)
+        self._refresh_now()
+
+    def _looked_at(self, job_id: int) -> None:
+        self.focus_id = job_id
         self._refresh_now()
 
     def _picture_found(self, job_id: int) -> None:
-        self._shows.pop(job_id, None)
         self._refresh_now()
 
-    def _film_jobs(self) -> list[Job]:
-        order = {status: place for place, status in enumerate(FILM_STATES)}
-        jobs = [job for job in self._jobs if job.status in order]
-        sites = self.service.site_order
-        return sorted(
-            jobs,
-            key=lambda j: (
-                order[j.status],
-                -j.priority,
-                site_rank(joblist.site_of(j), sites),
-                j.id,
-            ),
-        )
+    def _pictures_wanted(self, ids: tuple) -> None:
+        """Only what can be looked at right now is worth a picture."""
+        by_id = {job.id: job for job in self._jobs}
+        for job_id in ids:
+            if job := by_id.get(job_id):
+                self.pictures.want(job)
 
     def _refresh_now(self) -> None:
-        """Bring the big picture and the strip up to date."""
-        film = self._film_jobs()
-        by_id = {job.id: job for job in self._jobs}
-        focus = by_id.get(self.focus_id)
-        if focus is None or focus.status == "cancelled":
-            finished = [job for job in self._jobs if job.status == "done"]
-            focus = film[0] if film else finished[0] if finished else None
-            self.focus_id = focus.id if focus else 0
-        # Only what can be looked at right now is worth a picture.
-        for job in [focus, *film[:12]] if focus else film[:12]:
-            self.pictures.want(job)
-        busy = any(job.status in PAUSABLE for job in film)
-        self.all_btn.setText("Pause all" if busy else "Resume all")
-        self.all_btn.setEnabled(busy or any(job.status == "paused" for job in film))
+        """Bring the river and the shore up to date."""
+        now = self.now
+        now.course.metered = self.held
+        Reach = QNetworkInformation.Reachability
+        now.course.online = not (
+            self.network
+            and hasattr(self.network, "reachability")
+            and self.network.reachability() == Reach.Disconnected
+        )
+        now.set_look()
+        now.show_state(self._jobs, self.events)
+        state = now.state
+        self.focus_id = now.course.closer_id
+        self._pictures_wanted(tuple(now.course.shown))
+        self.shore.set_busy(any(status in PAUSABLE for status in self.statuses.values()))
+        self.all_btn.setEnabled(self.shore.busy or "paused" in self.statuses.values())
+        stops = self.shore.line.stops
+        waiting = state["waiting"]
+        stops["waiting"].set_count(f"{waiting:,}" if waiting else "")
+        running = f"{state['number']} {state['numberUnit']}" if state["run"] else ""
+        stops["downloads"].set_count("" if self._on_stage() else running)
+        done = sum(status == "done" for status in self.statuses.values())
+        stops["history"].set_count(f"{done:,}" if done else "")
+
+    # --- what the river asks for
+
+    def _place_chosen(self, key: str) -> None:
+        if key == "history":
+            self.show_page(key)
+            return
         if not self._on_stage():
+            self.show_page("downloads")
+            self.show_list(False)
+        self.now.go(0 if key == "waiting" else 1)
+        self.now.setFocus()
+
+    def _to_library(self) -> None:
+        self.show_page("history")
+
+    def _to_link(self, text: str) -> None:
+        self.quick_url.setFocus()
+        if links := extract_links(text):
+            self.quick_url.setText(" ".join(links))
+        self.quick_url.selectAll()
+
+    def _river_first(self, job_id: int) -> None:
+        self._start(self.service.manager.go_first, [job_id])
+
+    def _river_move(self, job_id: int, place: int) -> None:
+        """Put a waiting download at a place in the line."""
+        line = [job.id for job in self.now.course.line]
+        if job_id not in line:
             return
-        typed = bool(self.quick_url.text().strip())
-        self.now.set_shows([self._film_show(job) for job in film], 0 if typed else self.focus_id)
-        if typed:
-            self._show_typed()
-            return
-        show = self._show_of(focus, big=True) if focus else None
-        self.now.show_job(show)
-        if show:
-            self.backdrop.set_picture(show.picture, show.filled)
-        else:
-            self.backdrop.set_picture(art.leader("", "3"), ())
+        line.remove(job_id)
+        line.insert(place, job_id)
+        # only up to the place it moved to or came from: the rest keeps its order
+        upto = max(place, [job.id for job in self.now.course.line].index(job_id)) + 1
+        try:
+            self.service.manager.line_up(line[:upto])
+        except sqlite3.Error as error:
+            self.statusBar().showMessage(printable(f"Could not move it: {error}"), 8000)
+        self.refresh()
 
-    def _film_show(self, job: Job) -> Show:
-        """`_show_of` for the strip, made again only when something about the job changed."""
-        key = (
-            job,
-            self.events.get(job.id),
-            job.id in self.missing,
-            self.held,
-            int(self.service.manager.rate_limit_wait(job) + 0.99),
-            date.today(),
-        )
-        known = self._shows.get(job.id)
-        if not known or known[0] != key:
-            known = self._shows[job.id] = (key, self._show_of(job))
-        return known[1]
+    def _clear_waiting(self) -> None:
+        ids = [job.id for job in self.now.course.line]
+        if ids:
+            count = (
+                f"all {len(ids):,} waiting downloads" if len(ids) > 1 else "the waiting download"
+            )
+            self._ask_loss(self.service.remove, ids, f"Remove {count} from the list?")
 
-    def _show_of(self, job: Job, *, big: bool = False) -> Show:
-        event = self.events.get(job.id)
-        live = event if event and event.status == job.status == "running" else None
-        downloaded = live.downloaded if live else job.downloaded
-        share = percent(downloaded, job.size, job.status)
-        wait = self.service.manager.rate_limit_wait(job)
-        missing = job.id in self.missing
-        badge = {"paused": "Paused", "failed": "Failed", "queued": "Waiting"}.get(job.status, "")
-        if job.status == "running":
-            badge = f"{int(100 * min(share, 1))}%" if share is not None else "Running"
-            speed = f"{human(live.speed)}/s" if live and live.speed > 0 else "Starting"
-            left = duration_text(live.eta) if live and live.eta is not None else ""
-            state = f"{speed}, {left} left" if left else speed
-        elif job.status == "queued":
-            state = "Waiting for its turn"
-            if job.link_state in ("need", "asked"):
-                state = "Waiting for the browser to send its link"
-            elif self.held:
-                state = "Waiting: the connection is metered"
-            if wait > 0:
-                badge = f"Site busy, {int(wait + 0.99)} s"
-                state = f"The site asked for a break. Trying again in {int(wait + 0.99)} s"
-        elif job.status == "failed":
-            state = job.error or "It did not work"
-        elif job.status == "done":
-            state = f"Saved {joblist.added_text(job.created_at).lower()}"
-            if missing:
-                state = "The file was moved or deleted"
-        else:
-            state = badge or job.status.capitalize()
-        filled, marks = self._parts(job, share)
-        facts = []
-        if job.max_height:
-            facts.append(f"{job.max_height}p")
-        elif job.max_height == 0:
-            facts.append("Audio")
-        if job.kind == "stream" and job.size and job.status != "done":
-            facts.append(f"{downloaded} of {job.size} pieces")
-        elif job.size and job.status != "done":
-            facts.append(f"{human(downloaded)} of {human(job.size)}")
-        elif job.status == "done":
-            facts.append(size_text(job))
-        elif downloaded:
-            facts.append(human(downloaded))
-        if len(marks) and job.status == "running":
-            facts.append(f"{len(marks) + 1} connections")
-        return Show(
-            id=job.id,
-            status=job.status,
-            title=printable(self._headline(job)),
-            source=printable(joblist.site_of(job)),
-            state=printable(state),
-            facts=printable(", ".join(facts)),
-            share=None if share is None else min(share, 1.0),
-            filled=filled,
-            marks=marks,
-            badge=badge,
-            picture=self.pictures.large(job) if big else QImage(),
-            small=QImage() if big else self.pictures.small(job),
-        )
+    def _answered(self, key: str) -> None:
+        if key == "refresh":
+            self.refresh()
+        elif key == "waiting":
+            self.now.go(0)
+        elif key.startswith("first"):
+            self._river_first(int(key.removeprefix("first")))
 
-    @staticmethod
-    def _headline(job: Job) -> str:
-        """A title to read, not a file name: no extension, no underscores."""
-        if not job.path and job.title:
-            return job.title
-        stem, ext = os.path.splitext(joblist.name(job))
-        text = stem if 1 < len(ext) <= 6 else stem + ext
-        return text if " " in text else text.replace("_", " ").replace("+", " ")
+    def _river_list(self) -> None:
+        self.show_list(True)
+
+    def _river_failed(self, why: str) -> None:
+        """Whatever a graphics driver does, the downloads stay in reach."""
+        self.statusBar().showMessage(why, 15000)
+        self.show_list(True)
+
+    def _open_menu(self) -> None:
+        """Every other page and tool, from the button at the end of the shore."""
+        menu = self.shore_menu()
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        button = self.shore.tune
+        corner = button.mapToGlobal(QPoint(button.width(), button.height() + 6))
+        menu.popup(corner - QPoint(menu.sizeHint().width(), 0))
+
+    def shore_menu(self) -> QMenu:
+        self._update_actions()
+        menu = QMenu(self)
+        here = self.pages.currentIndex()
+        for key, label in MENU_PAGES:
+            page = menu.addAction(label)
+            page.setCheckable(True)
+            page.setChecked(here == self.PAGES[key])
+            page.triggered.connect(partial(self.show_page, key))
+        menu.addSeparator()
+        menu.addActions([self.add_action, self.batch_action, self.playlist_action])
+        menu.addSeparator()
+        for text, handler in (("Show as a list", self.show_list), ("Details", self.show_details)):
+            view = menu.addAction(text)
+            view.triggered.connect(partial(handler, True))
+        menu.addAction(self.palette_action)
+        menu.addSeparator()
+        menu.addActions([self.pause_all_action, self.resume_all_action])
+        retry = menu.addAction("Retry failed")
+        retry.setEnabled("failed" in self.statuses.values())
+        retry.triggered.connect(self._retry_failed)
+        menu.addActions([self.clear_action, self.watch_action])
+        speed = QMenu("Speed profile", menu)  # owned by the menu, gone with it
+        menu.addMenu(speed)
+        settings = self.service.manager.settings
+        for profile in settings.profiles:
+            item = speed.addAction(printable(profile.name))
+            item.setCheckable(True)
+            item.setChecked(profile.name == settings.active_profile)
+            item.triggered.connect(partial(self.set_profile, profile.name))
+        if self._disk:
+            menu.addSeparator()
+            menu.addAction(self._disk).setEnabled(False)
+        return menu
+
+    def show_details(self, on: bool = True) -> None:
+        self.show_list(True)
+        self.set_inspector_visible(on)
 
     def _parts(self, job: Job, share: float | None) -> tuple[tuple, tuple]:
         """Which parts of the file are on the disk, and where the connections' parts meet."""
@@ -970,16 +977,13 @@ class MainWindow(QMainWindow):
         self.select_job(job_id)
         self._popup(where)
 
-    def _stage_first(self, job_id: int) -> None:
-        host = joblist.site_of(self.service.manager.get(job_id))
-        if host:
-            self.service.prioritize_site(host)
-            self.statusBar().showMessage(f"{printable(host)} goes first now.", 5000)
-            self.refresh()
-
     def _stage_folder(self, job_id: int) -> None:
         self.select_job(job_id)
         self._open_folder()
+
+    def _stage_remove(self, job_id: int) -> None:
+        self.select_job(job_id)
+        self._remove()
 
     # --- what the other pages ask for
 
@@ -1040,7 +1044,10 @@ class MainWindow(QMainWindow):
     def _link_typed(self, text: str) -> None:
         if not text.strip():
             self._typed_quality = None
-        self._refresh_now()
+        elif not self._on_stage() or self.now.river.place != 1:
+            self._place_chosen("downloads")
+            self.quick_url.setFocus()
+        self._show_typed()
 
     def _quality(self) -> int | None:
         """The height for the typed links, as the engine takes it (None: the best)."""
@@ -1049,17 +1056,17 @@ class MainWindow(QMainWindow):
         return None if self._typed_quality < 0 else self._typed_quality
 
     def _show_typed(self) -> None:
+        """Say what the links in the field are, in a pool that wells up under it."""
         links = self._typed_links()
         chosen = self._quality()
-        value = -1 if chosen is None else chosen
+        if self._lookup and links[:1] != [self._typed]:
+            self._lookup.cancel()
+            self._lookup = None
         if not links:
-            self.now.show_links(
-                0, "", "That is not a link yet", value, "Paste the address of a video or a file."
-            )
-            self.backdrop.set_picture(art.leader("", "?"), ())
+            self._typed = ""
+            self.now.show_links({})
             return
         hosts = sorted({(urlsplit(link).hostname or "").removeprefix("www.") for link in links})
-        source = printable(", ".join(hosts[:3]) + (" and more" if len(hosts) > 3 else ""))
         known = [link for link in links if self.service.manager.find_duplicates(link)]
         why = f"Goes to {printable(str(self.service.settings.folder))}"
         if known and len(links) == 1:
@@ -1067,8 +1074,82 @@ class MainWindow(QMainWindow):
         elif known:
             why = f"{len(known)} of these are already in your list."
         title = f"{len(links)} links" if len(links) > 1 else self._link_name(links[0])
-        self.now.show_links(len(links), source, printable(title), value, why)
-        self.backdrop.set_picture(art.leader(hosts[0], str(len(links))), ())
+        sub = printable(", ".join(hosts[:3]) + (" and more" if len(hosts) > 3 else ""))
+        listing = self._looked_up.get(links[0]) if len(links) == 1 else None
+        heights: set[int] = set()
+        if listing and listing.entries and listing.single:
+            entry = listing.entries[0]
+            title = printable(entry.title) or title
+            heights = {v[0] for v in entry.variants if v[0]}
+            if entry.duration:
+                sub = f"{duration_text(entry.duration)}, from {sub}"
+        elif listing and listing.entries:
+            title = printable(listing.title) or title
+            sub = f"A playlist, from {sub}"
+            why = "Download takes this one address. The playlist lets you choose from all of it."
+        elif len(links) == 1 and self._worth_asking(links[0]):
+            sub = f"Asking {sub} about it"
+            self._ask(links[0])
+        pool, on = theme.pool_for(hosts[0])
+        plain = all(link_kind(link) == "file" and not self._is_media(link) for link in links)
+        self.now.show_links(
+            {
+                "links": len(links),
+                "title": printable(title),
+                "sub": sub,
+                "why": why,
+                "site": hosts[0],
+                "pool": pool,
+                "on": on,
+                "tones": theme.tones_for(hosts[0]),
+                "qualities": [] if plain else self.now.qualities(QUALITIES, heights),
+                "chosen": -1 if chosen is None else chosen,
+                "isList": bool(listing and not listing.single and len(listing.entries) > 0),
+                "label": f"Download all {len(links)}" if len(links) > 1 else "Download",
+            }
+        )
+
+    @staticmethod
+    def _is_media(link: str) -> bool:
+        return category(filename_from(None, link)) in ("Video", "Audio")
+
+    def _worth_asking(self, link: str) -> bool:
+        """Whether a page is asked what it offers while its link is still in the field."""
+        return (
+            link_kind(link) == "link"
+            and link not in self._looked_up
+            and self.pictures.network
+            and not self.held
+            and self.isVisible()
+        )
+
+    def _ask(self, link: str) -> None:
+        if self._lookup and not self._lookup.done():
+            return
+        self._typed = link
+        try:
+            self._lookup = asyncio.get_running_loop().create_task(self._look_up(link))
+        except RuntimeError:  # no event loop, as in a test
+            self._lookup = None
+
+    async def _look_up(self, link: str) -> None:
+        manager = self.service.manager
+        await asyncio.sleep(0.6)  # the link may still be growing
+        found = playlist.Playlist("", [], False)
+        try:
+            found = await playlist.list_playlist(
+                link, 1, browser=manager.cookies_from_browser, cookies_file=manager.cookies_file
+            )
+        except playlist.PlaylistError as error:
+            log.info("nothing to say about the typed link: %s", error)
+        except (OSError, ValueError):
+            log.info("could not ask about the typed link", exc_info=True)
+        self._looked_up[link] = found
+        while len(self._looked_up) > 20:
+            self._looked_up.pop(next(iter(self._looked_up)))
+        self._lookup = None
+        if self._typed_links() == [link]:
+            self._show_typed()
 
     @staticmethod
     def _link_name(link: str) -> str:
@@ -1077,7 +1158,7 @@ class MainWindow(QMainWindow):
 
     def _quality_picked(self, value: int) -> None:
         self._typed_quality = value
-        self._refresh_now()
+        self._show_typed()
 
     def _drop_links(self) -> None:
         self.quick_url.clear()
@@ -1174,34 +1255,32 @@ class MainWindow(QMainWindow):
                 left.append(url)
                 self.statusBar().showMessage(printable(f"Could not add: {error}"), 8000)
         if added:
-            self.focus_id = added[0]
+            host = joblist.site_of(self.service.manager.get(added[0]))
+            self.now.river.pourAsked.emit(host or "this computer", added[0])
+            self._added = added
+            self._say_added.start()
         self.quick_url.setText(" ".join(left))
         self.refresh()
 
-    def _speed_preset_clicked(self, button: QPushButton) -> None:
-        preset = str(button.property("preset") or "full")
-        if preset not in SPEED_PRESETS:
+    def _tell_added(self) -> None:
+        """Say where new downloads stand when they did not start at once."""
+        added, self._added = self._added, []
+        line = [job.id for job in self.now.course.line]
+        waiting = [job_id for job_id in added if job_id in line]
+        if not waiting:
             return
-        try:
-            self.service.set_speed_preset(preset)
-            self._speed_preset_drawn = preset
-            self.statusBar().showMessage(f"Speed preset: {preset.capitalize()}", 4000)
-        except ValueError as error:
-            self.statusBar().showMessage(printable(f"Could not set preset: {error}"), 8000)
-
-    def _sync_speed_preset_buttons(self) -> None:
-        preset = self.service.speed_preset
-        if preset == self._speed_preset_drawn:
+        if len(added) > 1:
+            self.now.note(f"{len(waiting):,} new downloads wait", "See them", "waiting")
             return
-        self._speed_preset_drawn = preset
-        if btn := self.speed_preset_buttons.get(preset):
-            btn.blockSignals(True)
-            btn.setChecked(True)
-            btn.blockSignals(False)
+        place = line.index(waiting[0]) + 1
+        title = headline(self.service.manager.get(waiting[0]))
+        where = "is next in line" if place == 1 else f"waits, number {place} in line"
+        self.now.note(f"{title} {where}", "" if place == 1 else "Go first", f"first{waiting[0]}")
 
     def set_speed_preset(self, preset: str) -> None:
         self.service.set_speed_preset(preset)
-        self._sync_speed_preset_buttons()
+        self.statusBar().showMessage(f"Speed: {preset}", 4000)
+        self._refresh_now()
 
     def _retry_failed(self) -> None:
         count = self.service.retry_failed()
@@ -1299,6 +1378,12 @@ class MainWindow(QMainWindow):
         """The session is ending: let the window close."""
         self._quitting = True
 
+    def keyPressEvent(self, event) -> None:
+        if event.text() == "/":  # nobody was typing: to the link field
+            self._to_link("")
+        else:
+            super().keyPressEvent(event)
+
     def closeEvent(self, event) -> None:
         store = self.service.settings.store
         store.setValue("window/geometry", self.saveGeometry())
@@ -1316,7 +1401,10 @@ class MainWindow(QMainWindow):
             return
         for dialog in self.findChildren(PlaylistDialog):
             dialog.reject()  # stops a listing in progress
+        if self._lookup:
+            self._lookup.cancel()
         self.pictures.stop()
+        self.now.shut()
         super().closeEvent(event)
         self.closed.emit()
 
@@ -1373,26 +1461,25 @@ class MainWindow(QMainWindow):
         self.apply_metered()  # polled: covers the setting and the network changing
         self._apply_theme()
         self._fill_profiles()
-        self._sync_speed_preset_buttons()
         self._update_disk_pill()
         jobs = self.service.jobs()
         self.statuses = {job.id: job.status for job in jobs}
-        if self._shows.keys() - self.statuses.keys():
-            self._shows = {i: v for i, v in self._shows.items() if i in self.statuses}
         if self._seen is None or self._seen.keys() - self.statuses.keys():
             self.pictures.forget_except(jobs)  # once at the start, then when jobs go
         self.missing &= self.statuses.keys()
         self.ytdlp_ids = {job.id for job in jobs if self.service.manager.can_use_ytdlp(job)}
         # With thousands of rows, repainting each new one as it is filled takes a minute.
         bulk = self.statuses.keys() != self._drawn.keys()  # rows come or go
-        if bulk:
-            self.table.setUpdatesEnabled(False)
-        try:
-            self._sync(jobs)
-            self._arrange(jobs)
-        finally:
+        if bulk or len(jobs) < 500 or self.table.isVisibleTo(self):
             if bulk:
-                self.table.setUpdatesEnabled(True)
+                self.table.setUpdatesEnabled(False)
+            try:
+                self._sync(jobs)
+                self._arrange(jobs)
+            finally:
+                if bulk:
+                    self.table.setUpdatesEnabled(True)
+        # else a long list that nobody sees: show_list() brings it up to date
         self._jobs = jobs
         self._update_actions()
         self._summarize(jobs)
@@ -1520,15 +1607,12 @@ class MainWindow(QMainWindow):
     def _summarize(self, jobs: list[Job]) -> None:
         running = [job.id for job in jobs if job.status == "running"]
         speed = sum(e.speed for i in running if (e := self.events.get(i)) and e.status == "running")
-        speed_text = f"{human(speed)}/s" if speed > 0 else "0 B/s"
         text = f"{len(running)} active"
         if speed > 0:
             text += f", {human(speed)}/s"
         if self.held:
             text = "Waiting: metered connection"
         self.summary.setText(text)
-        self.stat.setText(speed_text if running else self._disk)
-        self.stat.setToolTip(self._disk)
 
     def _forget_notice(self, *_) -> None:
         self.finished_notice = None
@@ -1620,14 +1704,18 @@ class MainWindow(QMainWindow):
             bar.setFormat("%p%")
         cell.label.setText(bar.text())
 
-    # --- theme (dark mode only), speed profiles, pages
+    # --- theme, speed profiles, pages
 
     def _apply_theme(self) -> None:
-        if self._applied_theme == "dark":
+        """Follow the theme setting, and the system while that is "auto"; polled by refresh()."""
+        palette = theme.set_mode(self.service.manager.settings.theme)
+        if self._applied_theme == palette.name:
             return
-        self._applied_theme = "dark"
-        apply_palette(QApplication.instance(), theme.DARK)
+        self._applied_theme = palette.name
+        apply_palette(QApplication.instance(), palette)
         self._drawn.clear()  # row colours follow the palette
+        self.now.set_look()
+        self.shore.dress()
 
     def _fill_profiles(self) -> None:
         settings = self.service.manager.settings
@@ -1673,13 +1761,8 @@ class MainWindow(QMainWindow):
         if (item := self.sender()) is not None:
             self.set_profile(item.data())
 
-    def _navigated(self, button) -> None:
-        self.show_page(button.property("page"))
-
     def show_page(self, key: str) -> None:
         """Switch the sidebar page; Queue alias filters to unfinished downloads."""
-        nav_key = "downloads" if key == "queue" else key
-        self.nav_button[nav_key].setChecked(True)
         index = self.PAGES[key]
         self.pages.setCurrentIndex(index)
         if key in ("downloads", "queue"):
@@ -1687,6 +1770,7 @@ class MainWindow(QMainWindow):
             self._filtered()
             if key == "queue":  # someone asked for the queue as such
                 self.downloads.setCurrentWidget(self.list_view)
+                self.refresh()
         self._light()
         self._refresh_now()
         page = self.pages.widget(index)
@@ -2163,9 +2247,12 @@ class MainWindow(QMainWindow):
     def _confirm_loss(self, operation, ids: list[int], question: str) -> None:
         """Run `operation`, asking first if it would throw away partly downloaded data."""
         jobs = map(self.service.manager.get, ids)
-        if not any(job.status not in FINISHED and job.downloaded for job in jobs):
+        if any(job.status not in FINISHED and job.downloaded for job in jobs):
+            self._ask_loss(operation, ids, question)
+        else:
             self._start(operation, ids)
-            return
+
+    def _ask_loss(self, operation, ids: list[int], question: str) -> None:
         self._unconfirmed = (operation, ids)  # the box is window-modal, so only one waits
         Button = QMessageBox.StandardButton
         box = QMessageBox(
