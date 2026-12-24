@@ -211,6 +211,8 @@ Author, reviewer and approver: [PABLO-EXT0](https://github.com/PABLO-EXT0)
 ## Privacy
 
 Grabbit has no telemetry and no analytics. It connects to the sites you download from, and to GitHub to check for
-updates (at startup and daily; you can turn this off in Settings). The browser extension talks to the app on your own
+updates (at startup and daily; you can turn this off in Settings). On Windows, the installed app also downloads ffmpeg
+(from GitHub) and Deno (from files.pythonhosted.org) when it first starts, and again when a new version of Grabbit
+asks for newer ones. The browser extension talks to the app on your own
 computer. Browser cookies are used only for the downloads that need them, and are sent only to the site they belong
 to. How to uninstall is under "Good to know".
