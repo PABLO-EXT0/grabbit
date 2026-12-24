@@ -152,7 +152,7 @@ class JobInspectorDrawer(QFrame):
 
         self.pacing = QLabel("")
         self.pacing.setWordWrap(True)
-        self.pacing.setStyleSheet(f"color: {theme.WARNING};")
+        theme.set_tone(self.pacing, "warning")
         self.pacing.hide()
 
         self.error = QLabel("")
@@ -226,7 +226,7 @@ class JobInspectorDrawer(QFrame):
 
         status = str(info.get("status", "idle") or "idle")
         self.status.setText(status.capitalize())
-        self.status.setStyleSheet(f"color: {theme.status_color(status)};")
+        theme.set_tone(self.status, theme.status_tone(status))
 
         self.speed.setText(str(info.get("speed", "") or ""))
         value = max(0, min(100, int(info.get("progress", 0))))
