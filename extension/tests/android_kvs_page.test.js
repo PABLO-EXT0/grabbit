@@ -64,22 +64,38 @@ test("listing crawl: a failed page is retried after 3 s and 8 s, then reported a
   assert.equal(out.failedPages, 1);
 });
 
-test("listing crawl: a page that adds no new links ends the crawl", async () => {
-  const card = (id) => `<a href="/videos/${id}/clip-${id}/" title="Clip ${id}">x</a>`;
+const crawlPages = async (pages) => {
   const asked = [];
-  const pages = {
-    "https://s.test/models/a/2/": `${card(1)}<a rel="next" href="/models/a/3/">n</a>`,
-    "https://s.test/models/a/3/": `${card(9)}`,
-  };
   const out = await page.crawlListing({
-    html: `${card(1)}<a rel="next" href="/models/a/2/">n</a>`,
+    html: pages["https://s.test/models/a/"],
     pageUrl: "https://s.test/models/a/",
     fetchText: async (u) => (asked.push(u), pages[u]),
     sleep: async () => {},
     progress: () => {},
   });
-  assert.deepEqual(asked, ["https://s.test/models/a/2/"]);
-  assert.equal(out.items.length, 1);
+  return { asked, titles: out.items.map((i) => i.title) };
+};
+const card = (id) => `<a href="/videos/${id}/clip-${id}/" title="Clip ${id}">x</a>`;
+const next = (n) => `<a rel="next" href="/models/a/${n}/">n</a>`;
+
+test("listing crawl: two pages in a row without new links end the crawl", async () => {
+  const { asked, titles } = await crawlPages({
+    "https://s.test/models/a/": card(1) + next(2),
+    "https://s.test/models/a/2/": card(1) + next(3),
+    "https://s.test/models/a/3/": card(1) + next(4),
+    "https://s.test/models/a/4/": card(9),
+  });
+  assert.equal(asked.length, 2);
+  assert.deepEqual(titles, ["Clip 1"]);
+});
+
+test("listing crawl: one page without new links (a pager the site ignores) does not end it", async () => {
+  const { titles } = await crawlPages({
+    "https://s.test/models/a/": card(1) + next(2),
+    "https://s.test/models/a/2/": card(1) + next(3),
+    "https://s.test/models/a/3/": card(2),
+  });
+  assert.deepEqual(titles, ["Clip 1", "Clip 2"]);
 });
 
 test("playlist ?video= page: each selected video becomes a permalink item", async () => {
