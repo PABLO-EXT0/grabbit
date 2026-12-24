@@ -314,3 +314,13 @@ def test_priority_status_and_abandon_reach_the_app(monkeypatch, kind, starts):
     monkeypatch.setattr(host, "request", lambda m: used.append("request") or {"ok": True})
     assert host._handle(json.dumps({"type": kind}).encode()) == {"ok": True}
     assert used == ["forward" if starts else "request"]
+
+
+def test_the_watching_peek_never_starts_the_app(monkeypatch):
+    def closed(message):
+        raise host.NOT_RUNNING[0]
+
+    monkeypatch.setattr(host, "request", closed)
+    monkeypatch.setattr(host, "start_app", lambda: pytest.fail("started the app"))
+    reply = host._handle(b'{"type": "links_wanted", "peek": true, "start": false}')
+    assert reply == {"ok": False, "error": "Grabbit is not running."}
