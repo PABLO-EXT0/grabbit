@@ -120,6 +120,30 @@ class QualityDialog(QDialog):
         layout.addRow(buttons)
 
 
+class PageQualityDialog(QDialog):
+    """The qualities a pasted page offers, as the browser read them."""
+
+    def __init__(self, title: str, heights: list[int], parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Choose quality")
+        self.setMinimumWidth(420)
+        layout = _form_layout(self)
+        name = QLabel(title)
+        name.setTextFormat(Qt.TextFormat.PlainText)  # a page's words, never markup
+        name.setWordWrap(True)
+        layout.addRow(name)
+        self.quality = QComboBox()
+        for height in heights:
+            self.quality.addItem(f"{height}p" if height else "Video", height)
+        layout.addRow("Video quality", self.quality)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
+        buttons.addButton("Download", QDialogButtonBox.ButtonRole.AcceptRole)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        _accent(buttons)
+        layout.addRow(buttons)
+
+
 class DownloadSettingsDialog(QDialog):
     """Connections (and optionally video quality) for the selected queued or paused downloads."""
 

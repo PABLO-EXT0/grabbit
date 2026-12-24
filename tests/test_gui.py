@@ -33,7 +33,12 @@ from PySide6.QtWidgets import (
 from grabbit.app import reveal
 from grabbit.app import window as columns
 from grabbit.app.__main__ import run
-from grabbit.app.dialogs import AddDialog, QualityDialog, SettingsDialog
+from grabbit.app.dialogs import (
+    AddDialog,
+    PageQualityDialog,
+    QualityDialog,
+    SettingsDialog,
+)
 from grabbit.app.ipc_server import _answer
 from grabbit.app.service import AppService, Settings
 from grabbit.app.window import MainWindow
@@ -636,7 +641,30 @@ async def test_a_pasted_page_with_a_browser_check_opens_in_the_browser(
     )
     window._quick_add()
     await until(lambda: text_starts(window, "failed") and not service.pasted)
-    assert [link.toString() for link in opened] == ([url] if page else [])
+    links = [link.toString() for link in opened]
+    if not page:
+        assert links == []
+        return
+    address, token = links[0].split("#grabbit-ask=")
+    assert address == url and len(links) == 1
+
+    def ask(**message):
+        return _answer(service, lambda: None, lambda _: None, json.dumps(message).encode())
+
+    offer = {"type": "qualities", "token": token, "heights": [480, 1080, 480], "title": "<b>Clip"}
+    assert not ask(**offer, url="https://elsewhere.example/")["ok"]
+    assert not ask(**{**offer, "token": "guess", "url": url})["ok"]
+    assert ask(**offer, url=url)["ok"] and ask(**offer, url=url)["ok"]
+    (dialog,) = window.findChildren(PageQualityDialog)
+    assert [dialog.quality.itemText(i) for i in range(dialog.quality.count())] == ["1080p", "480p"]
+    assert ask(type="picked", token=token) == {"ok": True, "state": "waiting"}
+    dialog.quality.setCurrentIndex(1)
+    dialog.accept()
+    assert ask(type="picked", token=token) == {"ok": True, "state": "chosen", "height": 480}
+    assert service.jobs()  # the failed entry stays until the video has arrived
+    assert ask(type="picked", token=token, done=True)["ok"]
+    await until(lambda: not service.jobs())
+    assert ask(type="picked", token=token) == {"ok": True, "state": "cancelled"}
 
 
 def _with_error(job, error):
