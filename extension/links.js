@@ -10,7 +10,7 @@
  *   pacers (optional, from GrabbitKVS.createPacers): per-site spacing with jitter that widens on limits
  *   and slow replies, so each site is asked for links at its own pace.
  */
-export function createLinkLoop({ ask, resolve, deliver, sleep, onIdle, pollMs = 3000, maxErrors = 5, jobMs = 45000, now = () => Date.now(), pacers = null }) {
+export function createLinkLoop({ ask, resolve, deliver, sleep, onIdle, pollMs = 3000, maxErrors = 5, jobMs = 100000, now = () => Date.now(), pacers = null }) {
   const inflight = new Set();
   const cool = new Map(); // site -> { until (ms), delay (s) }: sites that said slow down
   let running = false;
