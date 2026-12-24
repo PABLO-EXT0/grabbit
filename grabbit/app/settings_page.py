@@ -89,9 +89,9 @@ class _Editor(QWidget):
             manager.save_settings(self.collect(manager.settings))
         except ValueError as error:
             self.message.setText(printable(str(error)))
-            self.message.setStyleSheet(f"color: {theme.DANGER};")
+            theme.set_tone(self.message, "danger")
             return False
-        self.message.setStyleSheet("")
+        theme.set_tone(self.message)
         self.message.setText("Saved.")
         return True
 

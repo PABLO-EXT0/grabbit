@@ -8,6 +8,7 @@ from functools import partial
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLineEdit, QScrollArea, QVBoxLayout, QWidget
 
 from grabbit.core.__main__ import printable
@@ -42,7 +43,7 @@ class _Sideways(QScrollArea):
 
 
 class _Reel(QWidget):
-    """One folder: its name, how much is saved, the pictures and a thin line."""
+    """One folder: its name, how much is saved in words and as a thin line, and the pictures."""
 
     def __init__(self, shared: pictures.Pictures):
         super().__init__()
@@ -61,15 +62,15 @@ class _Reel(QWidget):
         self.top.addStretch(1)
         self.top.addWidget(self.retry)
         layout.addLayout(self.top)
-        self.grid = PictureGrid(shared, "reel", "Videos")
-        self.scroll = _Sideways(self.grid)
-        layout.addWidget(self.scroll)
         self.line = _Line()
         row = QHBoxLayout()
         row.setContentsMargins(theme.MARGIN, 0, theme.MARGIN, 0)
         row.addWidget(self.line)
         self.line_row = row
         layout.addLayout(row)
+        self.grid = PictureGrid(shared, "reel", "Videos")
+        self.scroll = _Sideways(self.grid)
+        layout.addWidget(self.scroll)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -127,11 +128,13 @@ class _Line(QFrame):
             self.update()
 
     def paintEvent(self, event) -> None:
-        from PySide6.QtGui import QColor, QPainter
-
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor(255, 255, 255, 38))
-        painter.fillRect(0, 0, round(self.width() * self.share), 6, QColor(theme.ACCENT))
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        for share, color in ((1.0, theme.ELEVATED), (self.share, theme.ACCENT)):
+            if share:
+                painter.setBrush(QColor(color))
+                painter.drawRoundedRect(0, 0, max(6, round(self.width() * share)), 6, 3, 3)
 
 
 class PlaylistsPage(Page):

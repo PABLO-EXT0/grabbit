@@ -57,6 +57,7 @@ class _Stage(QWidget):
 
     def __init__(self):
         super().__init__()
+        self.setObjectName("lit")  # its words stand on a darkened picture, day and night
         self.picture = QImage()
         self.setMinimumHeight(290)
         layout = QVBoxLayout(self)
@@ -67,7 +68,7 @@ class _Stage(QWidget):
         self.detail = label("", wrap=True)
         self.bar = QProgressBar()
         self.bar.setRange(0, 100)
-        self.stop = button("Stop", "dangerBtn")
+        self.stop = button("Stop")
         layout.addWidget(self.title)
         layout.addWidget(self.detail)
         layout.addWidget(self.bar)
@@ -81,15 +82,17 @@ class _Stage(QWidget):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setClipPath(art.vessel(QRectF(self.rect()), 24))
         if self.picture.isNull():
-            painter.fillRect(self.rect(), QColor(theme.SURFACE))
+            painter.fillRect(self.rect(), QColor(theme.current().paper))
             return
         painter.drawImage(
             QRectF(self.rect()), self.picture, art.cover(self.picture, self.width(), self.height())
         )
         shade = QLinearGradient(0, self.height() * 0.25, 0, self.height())
-        for at, alpha in ((0, 0), (0.55, 180), (1, 245)):
-            shade.setColorAt(at, QColor(11, 9, 14, alpha))
+        for at, alpha in ((0, 0), (0.6, 130), (1, 215)):
+            shade.setColorAt(at, QColor(11, 11, 28, alpha))
         painter.fillRect(self.rect(), shade)
 
 
@@ -122,13 +125,16 @@ class _Bars(QWidget):
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
         self.layout().activate()
         for value, share, color in (
-            (self.values[0], 1.0, QColor(255, 255, 255, 64)),
+            (self.values[0], 1.0, QColor(theme.current().border)),
             (self.values[1], self.share, QColor(theme.ACCENT)),
         ):
             top = value.geometry().bottom() + 5
-            painter.fillRect(QRect(0, top, round(self.width() * share), 18), color)
+            painter.setBrush(color)
+            painter.drawRoundedRect(QRect(0, top, round(self.width() * share), 18), 9, 9)
 
 
 class CompressPage(Page):

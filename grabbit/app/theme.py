@@ -263,6 +263,26 @@ def status_color(status: str, palette: Palette | None = None) -> str:
     }.get(status, p.muted)
 
 
+def status_tone(status: str) -> str:
+    """The meaning of a download's status, for set_tone()."""
+    return {
+        "done": "success",
+        "failed": "danger",
+        "paused": "warning",
+        "running": "accent",
+    }.get(status, "muted")
+
+
+def set_tone(widget, tone: str = "") -> None:
+    """Give a label a meaning ("danger", "warning", "success", "accent", "muted" or none).
+
+    The stylesheet knows the colour, so it stays right when day turns to night."""
+    if (widget.property("tone") or "") != tone:
+        widget.setProperty("tone", tone)
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
+
+
 def stylesheet(p: Palette) -> str:
     def icon(name: str) -> str:  # drawn in dark ink ("-ink") or in light ink
         return f'url("{(ICONS / name).as_posix()}")'
@@ -314,15 +334,18 @@ QLabel#meta, QLabel#micro, QLabel#pct {{
     font-size: 14px;
     color: {p.muted};
 }}
-QLabel#error, QLabel[tone="danger"] {{
+QLabel#error, QLabel[tone="danger"], QLabel#meta[tone="danger"] {{
     color: {p.danger};
     font-weight: 600;
 }}
-QLabel[tone="warning"] {{
+QLabel[tone="warning"], QLabel#meta[tone="warning"] {{
     color: {p.warning};
     font-weight: 600;
 }}
-QLabel[tone="success"] {{
+QLabel[tone="accent"] {{
+    color: {p.accent_ink};
+}}
+QLabel[tone="success"], QLabel#meta[tone="success"] {{
     color: {p.success};
     font-weight: 600;
 }}
@@ -498,14 +521,30 @@ QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
     width: 11px;
     height: 11px;
 }}
+QComboBox {{
+    combobox-popup: 0;
+}}
 QComboBox QAbstractItemView {{
     background: {p.paper};
     color: {p.on_paper};
     border: 0;
     outline: 0;
-    padding: 6px;
+    padding: 6px 0;
     selection-background-color: {p.pool};
     selection-color: {p.on_paper};
+}}
+QComboBox QAbstractItemView::item {{
+    color: {p.on_paper};
+    min-height: 34px;
+    padding: 0 6px;
+    border: 0;
+}}
+QComboBox QAbstractItemView::item:hover, QComboBox QAbstractItemView::item:selected {{
+    background: {p.pool};
+    color: {p.on_paper};
+}}
+QComboBox QAbstractItemView QScrollBar::handle {{
+    background: {p.faint};
 }}
 QCheckBox {{
     spacing: 10px;
@@ -586,6 +625,22 @@ QProgressBar::chunk {{
     border-radius: {PROGRESS_HEIGHT // 2}px;
 }}
 
+QWidget#lit QLabel {{
+    color: #FFFFFF;
+}}
+QWidget#lit QPushButton {{
+    color: #FFFFFF;
+    border-color: #FFFFFF;
+}}
+QWidget#lit QPushButton:hover {{
+    background: rgba(255, 255, 255, 40);
+}}
+QWidget#lit QProgressBar {{
+    background: rgba(255, 255, 255, 70);
+}}
+QWidget#lit QProgressBar::chunk {{
+    background: #FFFFFF;
+}}
 QFrame#inspector {{
     background: {p.surface};
 }}
@@ -652,8 +707,9 @@ QFrame#tray QLabel#total {{
 QDialog QLabel#section {{
     font-size: 26px;
 }}
-QMessageBox QLabel {{
+QMessageBox QLabel, QInputDialog QLabel {{
     font-size: 16px;
+    padding: 8px 6px;
 }}
 QMessageBox QPushButton, QDialogButtonBox QPushButton {{
     min-width: 92px;
@@ -736,6 +792,10 @@ QScrollBar::handle {{
 }}
 QScrollBar::handle:hover {{
     background: {p.text};
+}}
+QAbstractScrollArea::corner {{
+    background: transparent;
+    border: 0;
 }}
 QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {{
     background: transparent;
