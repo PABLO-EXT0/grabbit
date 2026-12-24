@@ -334,7 +334,6 @@ class MainActivity : ComponentActivity() {
                                 onFocus = { focusId = it },
                                 actions = actions,
                                 prompts = prompts,
-                                siteOrder = settings.siteOrder,
                                 heldForWifi = heldForWifi,
                                 engineError = ytDlpInitError,
                                 defaultQuality = settings.maxHeight,

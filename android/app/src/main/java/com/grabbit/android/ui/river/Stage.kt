@@ -4,7 +4,6 @@ import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.model.JobKind
 import com.grabbit.android.data.model.JobStatus
 import com.grabbit.android.data.model.SegmentEntity
-import com.grabbit.android.ui.stage.Words
 
 /** One connection's part of the file and its speed, worked out from the rows the engine keeps. */
 internal class PartMeter {
@@ -55,17 +54,18 @@ internal class Cast(val run: List<DownloadJob>, val held: List<DownloadJob>, val
          * [settling] are downloads that were told to run or have just finished: they keep their place although the
          * engine has them waiting, or done.
          */
-        fun of(jobs: List<DownloadJob>, siteOrder: List<String>, settling: Set<Long>, close: Long?): Cast {
-            val live = Words.live(jobs.filter { it.status != JobStatus.CANCELLED }, siteOrder)
-            val run = live.filter { it.status == JobStatus.RUNNING || (it.status == JobStatus.QUEUED && it.id in settling) } +
-                jobs.filter { it.status == JobStatus.DONE && it.id in settling }
-            val held = live.filter { it.status == JobStatus.PAUSED || it.status == JobStatus.FAILED }
+        fun of(jobs: List<DownloadJob>, settling: Set<Long>, close: Long?): Cast {
+            // This runs at every step of every download, and thousands may be waiting: the queue is only counted.
+            val run = jobs.filter {
+                it.status == JobStatus.RUNNING || (it.id in settling && (it.status == JobStatus.QUEUED || it.status == JobStatus.DONE))
+            }
+            val held = jobs.filter { it.status == JobStatus.PAUSED || it.status == JobStatus.FAILED }.sortedBy { it.id }
             val room = if (run.isEmpty()) 6 else 4
             val shown = held.take(room).toMutableList()
             held.firstOrNull { it.id == close && it !in shown }?.let(shown::add)
             return Cast(
                 run.sortedBy { it.id }, shown, held.size - shown.size,
-                live.count { it.status == JobStatus.QUEUED && it.id !in settling },
+                jobs.count { it.status == JobStatus.QUEUED && it.id !in settling },
             )
         }
     }
