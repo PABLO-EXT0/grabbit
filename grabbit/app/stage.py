@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import time
 from functools import lru_cache
 from pathlib import Path
 
@@ -53,6 +54,9 @@ ICONS = Path(__file__).with_name("icons")
 SWITCH = "GRABBIT_RIVER"  # "still" draws without the graphics card, "alive" always with it
 STARTING = "river/starting"  # set while the graphics card is asked for the first picture
 LIVE_MS = 120  # how often a limit that is being dragged is really set
+RETRY_MS = 30_000  # after running water proved too slow, it is tried again
+RETRY_MOST_MS = 600_000
+RETRY_SOON_S = 60  # failing within this long of a retry doubles the next pause
 # The radius of a quality's drop beside the biggest one: the root of its usual size
 DROPS = {-1: 1.0, 2160: 1.0, 1440: 0.77, 1080: 0.6, 720: 0.44, 480: 0.32, 360: 0.24, 0: 0.16}
 
@@ -173,6 +177,12 @@ class NowPage(QWidget):
         self.warnings: list[str] = []
         self._trusted = False  # the graphics card has drawn a first picture
         self._limit: int | None = None  # dragged, not set yet
+        self._broken = False  # a shader failed: the water stays still
+        self._revived = -math.inf  # when running water was last tried again
+        self._wait = RETRY_MS
+        self._retry = QTimer(self)
+        self._retry.setSingleShot(True)
+        self._retry.timeout.connect(self._revive)
         self._live = QTimer(self)
         self._live.setSingleShot(True)
         self._live.setInterval(LIVE_MS)
@@ -271,6 +281,7 @@ class NowPage(QWidget):
 
     def shut(self) -> None:
         """The window closes for good."""
+        self._retry.stop()
         QGuiApplication.instance().applicationStateChanged.disconnect(self._wake)
         self.course.save()
         if self.glass is not None:
@@ -402,12 +413,27 @@ class NowPage(QWidget):
 
     def _on_broken(self, message: str) -> None:
         log.error("a shader failed, the water stands still from now on: %s", message)
+        self._broken = True
         self.river.gpu = False
 
     def _on_too_slow(self) -> None:
-        if os.environ.get(SWITCH) != "alive":
-            log.warning("the graphics card is too slow for running water")
+        if os.environ.get(SWITCH) != "alive" and self.river.gpu:
+            log.warning("the graphics card is too slow for running water, for now")
             self.river.gpu = False
+            # failing again soon after a retry: leave a longer pause before the next one
+            soon = time.monotonic() - self._revived < RETRY_SOON_S
+            self._wait = min(RETRY_MOST_MS, self._wait * 2) if soon else RETRY_MS
+            self._retry.start(self._wait)
+
+    def _revive(self) -> None:
+        """Try running water again: what slowed it down has often passed."""
+        if self._broken:
+            return
+        if not self.river.awake:  # nobody looks, so nothing could be measured
+            self._retry.start(RETRY_MS)
+            return
+        self._revived = time.monotonic()
+        self.river.gpu = True
 
     # the speed
 

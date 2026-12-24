@@ -234,5 +234,5 @@ async def test_a_video_is_asked_of_the_browser_that_queued_it(manager, tmp_path,
     manager.links_wanted("two")
     assert [j.id for j in manager.links_wanted("one")] == [mine]
     monkeypatch.setattr(queue, "BROWSER_GONE", 0.0)  # browser two is closed
-    monkeypatch.setattr(queue, "LINK_ASK_TIMEOUT", 0.0)
+    monkeypatch.setattr(queue, "LINK_ASK_TIMEOUT", -1.0)  # the Windows clock ticks coarsely
     assert [j.id for j in manager.links_wanted("one")] == [mine, theirs]
