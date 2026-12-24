@@ -229,7 +229,7 @@ function reconcile() {
     for (const it of items.values()) {
         const id = it.job.id, fate = state.left[id];
         if (it.leave && it.leave.kind === "finish" && !it.leave.off && !run.some(j => j.id === id)) run.push(it.job);
-        else if (!it.leave && fate === "done" && it.role !== "shelf") { it.leave = { kind: "finish", t: 0, full: 0 }; it.job = Object.assign({}, it.job, { share: 1, status: "done" }); it.view.job = it.job; it.level.to = 1; run.push(it.job); }
+        else if (!it.leave && fate === "done" && it.role !== "shelf") { it.leave = { kind: "finish", t: 0, full: 0 }; it.job = Object.assign({}, it.job, { share: 1, percent: "100", speedText: "Done", leftText: "", status: "done" }); it.view.job = it.job; it.level.to = 1; run.push(it.job); }
     }
     S.run = by(run);
     const rowH = G.compact ? 72 : 118 * s, heldH = G.compact ? 56 : 74 * s, free = G.col.bottom - G.col.top - run.length * rowH;
@@ -430,7 +430,7 @@ function furniture() {
 /* whether anything still moves; if not, the frames can stop */
 function resting() {
     if (!S.motion) return !S.dirty;
-    if (S.dirty || ghosts.length || !cam.still || !bank.gap.still || finger.want || finger.near > 0 || bank.held || S.lifted || S.wait0 > S.now) return false;
+    if (S.dirty || ghosts.length || !cam.still || !bank.gap.still || Math.abs(finger.want - finger.near) > 0.01 || Date.now() - finger.at < 700 || Math.abs(finger.stir.x) > 0.3 || bank.held || S.lifted || S.wait0 > S.now) return false;
     if (state && state.online && (state.run.length || idle.on)) return false;
     if (S.dry > 0.01 && S.dry < 0.99) return false;
     for (const it of items.values()) { if (it.leave || !it.x.still || !it.y.still || !it.w.still || !it.lift.still || !it.split.still || (it.stream && (it.stream.pull || it.stream.flow > 2 || !it.head.still || !it.curl.still)) || it.drop.g && it.drop.t < 2) return false; }

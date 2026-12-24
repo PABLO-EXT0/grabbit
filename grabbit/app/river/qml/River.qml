@@ -162,8 +162,9 @@ Rectangle {
 
     HoverHandler {
         id: hand
-        onPointChanged: { const p = point.position, t = root.childAt(p.x, p.y); World.feel(p.x + root.camera, p.y, hovered && !root.sheetOpen && root.place === 1 ? 1 : 0); root.wake(); }
-        onHoveredChanged: if (!hovered) { World.away(); root.wake(); }
+        property point last: Qt.point(-1, -1)
+        onPointChanged: { const p = point.position; if (p.x === last.x && p.y === last.y) return; last = Qt.point(p.x, p.y); const t = root.childAt(p.x, p.y); World.feel(p.x + root.camera, p.y, hovered && !root.sheetOpen && root.place === 1 ? 1 : 0); root.wake(); }
+        onHoveredChanged: if (!hovered) { last = Qt.point(-1, -1); World.away(); root.wake(); }
     }
     function wake() { idleFor = 0; }
     Keys.onPressed: event => {
