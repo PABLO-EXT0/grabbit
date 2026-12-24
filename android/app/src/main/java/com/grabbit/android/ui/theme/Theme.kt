@@ -201,6 +201,19 @@ internal fun isNight(mode: ThemeMode, systemDark: Boolean): Boolean = when (mode
     ThemeMode.DARK -> true
 }
 
+/** Draws [content] in the colours of [palette], whatever the look around it. */
+@Composable
+fun InPalette(palette: GrabbitPalette, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalGrabbitPalette provides palette) {
+        MaterialTheme(
+            colorScheme = schemeFor(palette),
+            typography = GrabbitType,
+            shapes = GrabbitShapes,
+            content = content
+        )
+    }
+}
+
 @Composable
 fun GrabbitTheme(mode: ThemeMode = ThemeMode.AUTO, content: @Composable () -> Unit) {
     val palette = if (isNight(mode, isSystemInDarkTheme())) NightPalette else DayPalette
@@ -218,12 +231,5 @@ fun GrabbitTheme(mode: ThemeMode = ThemeMode.AUTO, content: @Composable () -> Un
             controller.isAppearanceLightNavigationBars = !palette.dark
         }
     }
-    CompositionLocalProvider(LocalGrabbitPalette provides palette) {
-        MaterialTheme(
-            colorScheme = schemeFor(palette),
-            typography = GrabbitType,
-            shapes = GrabbitShapes,
-            content = content
-        )
-    }
+    InPalette(palette, content)
 }

@@ -7,6 +7,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -78,7 +81,7 @@ internal fun mainAction(job: DownloadJob, actions: JobActions): MainAction = whe
 }
 
 /** A flat row of the list: picture, title, one line of facts, the main action and the menu. */
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun JobCard(
     job: DownloadJob,
@@ -145,7 +148,9 @@ fun JobCard(
                 }
             }
             if (!selecting) {
-                Row {
+                // Beside each other, or one above the other where the words need the room.
+                val narrow = LocalConfiguration.current.let { it.screenWidthDp / it.fontScale < 330f }
+                FlowRow(maxItemsInEachRow = if (narrow) 1 else 2) {
                     val main = mainAction(job, actions)
                     SquareButton(main.icon, main.label, main.run, size = 44.dp)
                     JobMenu(job, actions, prompts, onSelect = onToggleSelected) { open ->
