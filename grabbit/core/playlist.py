@@ -25,6 +25,7 @@ from .streams.base import DRM_MESSAGE, StreamError, best
 from .streams.facebook import LOGIN_REQUIRED, is_login_error, resolve
 from .streams.firefox import site_cookie
 from .streams.ytdlp import SIGN_IN, cookie_options
+from .toolbox import toolbox
 
 LIMIT = 200  # listed unless the user asks for more
 LIMITS = (LIMIT, 500, 1000, 5000)
@@ -234,6 +235,7 @@ async def _ask_ytdlp(url: str, limit: int, browser: str = "", cookies_file: str 
         url = await resolve(url)  # Facebook share links redirect to the real page
     except StreamError as error:
         raise PlaylistError(str(error)) from error
+    await toolbox.ensure("Deno")  # YouTube needs it; the first start may still be fetching it
     async with cookie_options(browser, cookies_file) as cookies:
         process = await asyncio.create_subprocess_exec(
             *_command(),

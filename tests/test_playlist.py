@@ -226,6 +226,18 @@ async def test_ytdlp_is_run_without_cookies_and_its_output_read(fake):
     ]
 
 
+async def test_listing_waits_for_deno(fake, monkeypatch):
+    fake(f"print({json.dumps(listing(flat('http://s.test/1')))!r})\n")
+    asked = []
+
+    async def ensure(*names):
+        asked.append(names)
+
+    monkeypatch.setattr(playlist.toolbox, "ensure", ensure)
+    await playlist.list_playlist("http://s.test/list")
+    assert asked == [("Deno",)]
+
+
 @pytest.mark.parametrize(
     "line, message",
     [
