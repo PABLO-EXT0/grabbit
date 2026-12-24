@@ -1,12 +1,6 @@
 package com.grabbit.android.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,8 +14,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -30,16 +24,19 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,20 +44,25 @@ import androidx.compose.ui.unit.dp
 import com.grabbit.android.core.Categories
 import com.grabbit.android.core.DownloadRules
 import com.grabbit.android.core.Files
+import com.grabbit.android.core.JobList
 import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.prefs.CompressMode
-import com.grabbit.android.service.SiteQueueOps
-import com.grabbit.android.ui.theme.GrabbitColors
-import com.grabbit.android.ui.common.FlatButton
-import com.grabbit.android.ui.common.PageTitle
 import com.grabbit.android.ui.common.BigPage
+import com.grabbit.android.ui.common.FlatButton
+import com.grabbit.android.ui.common.JobThumb
+import com.grabbit.android.ui.common.PageTitle
+import com.grabbit.android.ui.common.RiverPicture
+import com.grabbit.android.ui.common.Rope
 import com.grabbit.android.ui.common.Segmented
-import com.grabbit.android.ui.stage.PictureImage
-import com.grabbit.android.ui.stage.rememberPicture
-import com.grabbit.android.ui.stage.FilmLeader
-import androidx.compose.runtime.key
-import androidx.compose.ui.unit.IntSize
+import com.grabbit.android.ui.common.SquareCheck
 import com.grabbit.android.ui.common.bleed
+import com.grabbit.android.ui.common.rememberDrift
+import com.grabbit.android.ui.theme.GrabbitColors
+import com.grabbit.android.ui.theme.Inks
+import com.grabbit.android.ui.theme.SmallVesselShape
+import com.grabbit.android.ui.theme.VesselShape
+import com.grabbit.android.ui.theme.inkFor
+import kotlinx.coroutines.delay
 
 private val PRESETS = CompressMode.entries.filter { it != CompressMode.OFF }.map { it to it.label }
 
@@ -97,13 +99,13 @@ fun CompressScreen(
         LazyVerticalGrid(
             columns = GridCells.Adaptive(150.dp),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
             modifier = Modifier.fillMaxSize()
         ) {
             item(key = "head", span = { GridItemSpan(maxLineSpan) }) {
                 Column {
-                    PageTitle("Compress", "Makes videos smaller. A file is only replaced if it shrinks.", Modifier.padding(top = 20.dp, bottom = 16.dp))
+                    PageTitle("Compress", "Makes videos smaller. A file is only replaced if it shrinks.", Modifier.padding(top = 12.dp, bottom = 16.dp))
                     Stage(
                         running = running,
                         idle = if (chosen.isEmpty()) "Pick videos below" else plural(chosen.size, "video") + " picked",
@@ -183,13 +185,7 @@ fun CompressScreen(
     }
 }
 
-/** The same picture the Library shows for this download. */
-@Composable
-private fun CompressPicture(job: DownloadJob, modifier: Modifier, small: Boolean = true) {
-    PictureImage(rememberPicture(job, small, if (small) IntSize(360, 204) else IntSize(720, 405)), modifier)
-}
-
-/** The big picture: the video being compressed with Stop, or an invitation to pick. */
+/** The video being compressed, afloat on water that runs while the work does, or an invitation to pick. */
 @Composable
 private fun Stage(
     running: DownloadJob?,
@@ -200,67 +196,56 @@ private fun Stage(
     onStop: (Long) -> Unit
 ) {
     val shown = running ?: lead
-    BoxWithConstraints(Modifier.fillMaxWidth().bleed(16.dp)) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height((maxWidth * 9 / 16).coerceIn(180.dp, 300.dp))
-                .clipToBounds()
-        ) {
-            if (shown == null) FilmLeader("", "MP4", Modifier.fillMaxSize())
-            else key(shown.id) { CompressPicture(shown, Modifier.fillMaxSize(), small = false) }
+    val drift = rememberDrift()
+    LaunchedEffect(drift, running?.id) {
+        // The compressor reports no percentage; the moving water only says that work is going on.
+        while (running != null) {
+            drift.wake()
+            delay(10_000)
+        }
+    }
+    val rope = remember { Rope(3) }
+    val inks = remember(shown?.url, shown?.pageUrl) {
+        listOf(shown?.let { inkFor(JobList.siteOf(it)) } ?: Inks.first())
+    }
+    val glint = if (GrabbitColors.Night) Color.White.copy(alpha = 0.8f) else Color.White
+    Column(Modifier.fillMaxWidth()) {
+        BoxWithConstraints(Modifier.fillMaxWidth().bleed(16.dp)) {
+            val high = ((maxWidth - 80.dp) * 9 / 16).coerceAtMost(260.dp)
             Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            0.35f to GrabbitColors.Bg.copy(alpha = 0.2f),
-                            1f to GrabbitColors.Bg.copy(alpha = 0.96f)
-                        )
-                    )
-            )
-            Column(
-                Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                contentAlignment = Alignment.TopCenter,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(high + 34.dp)
+                    .drawBehind { with(rope) { draw(drift.seconds.value, high.toPx(), inks, glint) } }
             ) {
+                val afloat = Modifier.height(high).aspectRatio(16f / 9f).graphicsLayer {
+                    translationY = bob(7, 0, 0, drift.seconds.value).dp.toPx()
+                }
+                if (shown == null) RiverPicture(null, inks[0], "MP4", afloat)
+                else JobThumb(shown, afloat, small = false)
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f)) {
                 Text(
                     running?.title ?: idle,
                     style = MaterialTheme.typography.titleLarge,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (running != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            if (waiting > 0) "Compressing, $waiting more after this" else "Compressing",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f)
-                        )
-                        FlatButton("Stop", onClick = { onStop(running.id) })
-                    }
-                    MovingBar()
-                } else {
-                    Text(idleDetail, style = MaterialTheme.typography.bodyMedium)
-                }
+                Text(
+                    when {
+                        running == null -> idleDetail
+                        waiting > 0 -> "Compressing, $waiting more after this"
+                        else -> "Compressing"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = GrabbitColors.Muted
+                )
             }
+            if (running != null) FlatButton("Stop", onClick = { onStop(running.id) })
         }
-    }
-}
-
-/** The compressor reports no percentage, so the bar only says that work is going on. */
-@Composable
-private fun MovingBar() {
-    // Always left to right: in from the left edge, out at the right.
-    val position by rememberInfiniteTransition(label = "compressing").animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1600, easing = LinearEasing), RepeatMode.Restart),
-        label = "position"
-    )
-    BoxWithConstraints(Modifier.fillMaxWidth().height(6.dp).clipToBounds().background(Color.White.copy(alpha = 0.18f))) {
-        val piece = maxWidth * 0.3f
-        Box(Modifier.offset(x = (maxWidth + piece) * position - piece).width(piece).height(6.dp).background(GrabbitColors.Accent))
     }
 }
 
@@ -270,16 +255,12 @@ private fun PickTile(job: DownloadJob, line: String, bad: Boolean, picked: Boole
         Modifier
             .fillMaxWidth()
             .semantics { stateDescription = if (picked) "Picked" else "Not picked" }
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Checkbox, onClick = onClick)
     ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 9f)
-        ) {
-            CompressPicture(job, Modifier.fillMaxSize())
-            if (picked) Box(Modifier.fillMaxSize().border(4.dp, GrabbitColors.Accent))
-            else Box(Modifier.fillMaxSize().background(GrabbitColors.Bg.copy(alpha = 0.25f)))
+        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+            JobThumb(job, Modifier.fillMaxSize())
+            if (picked) Box(Modifier.fillMaxSize().border(4.dp, GrabbitColors.Accent, VesselShape))
+            SquareCheck(picked, Modifier.align(Alignment.TopEnd).padding(8.dp), hole = GrabbitColors.Bg)
         }
         Text(
             job.title,
@@ -309,7 +290,7 @@ private fun QueuedRow(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            CompressPicture(job, Modifier.width(96.dp).aspectRatio(16f / 9f))
+            JobThumb(job, Modifier.width(96.dp).aspectRatio(16f / 9f), shape = SmallVesselShape)
             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                 Text(job.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(line, style = MaterialTheme.typography.bodySmall, color = GrabbitColors.Muted)
