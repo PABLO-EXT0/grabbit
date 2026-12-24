@@ -7,7 +7,7 @@ import org.junit.Test
 class InBrowserHandleTest {
     private class H(override var alive: Boolean, var top: String?) : BrowserHandle {
         override fun topUrl() = top
-        override suspend fun eval(js: String): String? = null
+        override suspend fun call(fn: String, vararg args: Any?): Any? = null
     }
 
     @Test fun liveHandleOnSameSiteIsUsedEvenWhenAnotherTabIsShown() {

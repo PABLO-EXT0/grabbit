@@ -59,7 +59,7 @@ import com.grabbit.android.ui.theme.GrabbitColors
 import com.grabbit.android.ui.theme.SmallVesselShape
 import com.grabbit.android.ui.theme.inkFor
 
-/** The Browser tab's own controls; the WebView and everything it does stay in BrowserSnifferScreen. */
+/** The Browser tab's own controls; what the page does is in browser/ and BrowserSnifferScreen. */
 
 internal typealias MenuItems = List<Pair<String, () -> Unit>>
 
@@ -85,6 +85,8 @@ internal fun BrowserBar(
     onReload: () -> Unit,
     bookmarked: Boolean,
     onBookmark: () -> Unit,
+    tabCount: Int,
+    onTabs: () -> Unit,
     menu: BrowserMenu
 ) {
     Column(Modifier.fillMaxWidth().background(GrabbitColors.Bg)) {
@@ -111,6 +113,7 @@ internal fun BrowserBar(
                 onBookmark,
                 size = 44.dp
             )
+            TabsButton(tabCount, onTabs)
             Box {
                 SquareButton(Icons.Default.MoreVert, "Browser menu", { menu.onExpand(true) }, size = 44.dp)
                 BrowserDropdown(menu, canGoForward, onForward)

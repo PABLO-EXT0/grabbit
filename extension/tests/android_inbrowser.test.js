@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 await import("../kvs.js");
-const page = require("../../android/app/src/main/assets/kvs_page.js");
+const page = require("../../android/app/src/main/assets/extensions/grabbit/kvs_page.js");
 
 const PAGE = "https://playlist-site.example/playlists/1/x/?video=a";
 const island = (srcs) => {

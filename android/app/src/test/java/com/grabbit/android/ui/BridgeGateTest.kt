@@ -3,6 +3,7 @@ package com.grabbit.android.ui
 import com.grabbit.android.ui.screens.BRIDGE_BATCH_WINDOW_MS
 import com.grabbit.android.ui.screens.BRIDGE_TAP_WINDOW_MS
 import com.grabbit.android.ui.screens.TapGate
+import com.grabbit.android.ui.screens.fileNeedsConfirm
 import com.grabbit.android.ui.screens.needsConfirm
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -75,5 +76,25 @@ class BridgeGateTest {
         )) assertTrue(url, needsConfirm(url, page, listOf(url)))
         // The last two numbers of two addresses are not a shared "site".
         assertTrue(needsConfirm("http://8.8.1.1/a.mp4", "http://9.9.1.1/"))
+    }
+
+    @Test fun aTapPaysForOneFileEvenAfterTheNextPageStarted() {
+        val gate = TapGate(8f)
+        gate.down(1f, 1f, 1_000)
+        gate.up(1f, 1f, 1_050)
+        gate.reset()
+        assertTrue(gate.consumeForFile(5_000))
+        assertFalse(gate.consumeForFile(5_001))
+        gate.down(1f, 1f, 6_000)
+        gate.up(1f, 1f, 6_050)
+        assertFalse(gate.consumeForFile(30_000))
+    }
+
+    @Test fun whichFilesAskFirst() {
+        val page = "https://a.example/p"
+        assertFalse(fileNeedsConfirm("https://cdn.other.example/f.zip", "f.zip", page, true))
+        assertTrue(fileNeedsConfirm("https://a.example/f.zip", "f.zip", page, false))
+        assertTrue(fileNeedsConfirm("https://a.example/f.apk", "f.apk", page, true))
+        assertTrue(fileNeedsConfirm("http://192.168.1.1/f.zip", "f.zip", page, true))
     }
 }

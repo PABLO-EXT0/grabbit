@@ -254,6 +254,9 @@ enum class UserAgentMode(val label: String) {
 object BrowserOptions {
     var userAgentMode: UserAgentMode = UserAgentMode.DESKTOP_CHROME
     var videoButtons: Boolean = true
+
+    /** True asks sites for their desktop layout, the default. */
+    var desktopSite: Boolean = true
     var darkPageTheme: Boolean = false
 
     /** false = the WebView is forced onto the software layer (LAYER_TYPE_SOFTWARE). */

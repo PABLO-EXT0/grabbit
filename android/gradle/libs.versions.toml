@@ -1,13 +1,14 @@
 [versions]
-agp = "8.7.3"
-kotlin = "2.0.21"
-ksp = "2.0.21-1.0.28"
+# GeckoView 162 needs Kotlin 2.3 (to read its 2.4 stdlib), compileSdk 37.2 and this AGP; Gradle 8.13 or newer.
+agp = "8.13.2"
+kotlin = "2.3.21"
+ksp = "2.3.10"
 coreKtx = "1.15.0"
 lifecycleRuntimeKtx = "2.8.7"
 activityCompose = "1.9.3"
 composeBom = "2024.12.01"
 navigationCompose = "2.8.5"
-room = "2.6.1"
+room = "2.8.4"
 datastore = "1.1.1"
 okhttp = "4.12.0"
 jsoup = "1.18.3"
@@ -17,7 +18,9 @@ junit = "4.13.2"
 orgJson = "20240303"
 sqliteJdbc = "3.41.2.2"
 coroutines = "1.9.0"
-media3 = "1.6.1"
+# The same media3 GeckoView brings.
+media3 = "1.11.1"
+geckoview = "162.0.20261218144139"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -47,6 +50,8 @@ youtubedl-ffmpeg = { group = "io.github.junkfood02.youtubedl-android", name = "f
 media3-transformer = { group = "androidx.media3", name = "media3-transformer", version.ref = "media3" }
 media3-effect = { group = "androidx.media3", name = "media3-effect", version.ref = "media3" }
 media3-common = { group = "androidx.media3", name = "media3-common", version.ref = "media3" }
+geckoview-arm64 = { group = "org.mozilla.geckoview", name = "geckoview-arm64-v8a", version.ref = "geckoview" }
+geckoview-emulator = { group = "org.mozilla.geckoview", name = "geckoview-x86_64", version.ref = "geckoview" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 okhttp-mockwebserver = { group = "com.squareup.okhttp3", name = "mockwebserver", version.ref = "okhttp" }
 org-json = { group = "org.json", name = "json", version.ref = "orgJson" }

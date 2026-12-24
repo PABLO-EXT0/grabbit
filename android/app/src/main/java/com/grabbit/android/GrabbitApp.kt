@@ -55,6 +55,9 @@ class GrabbitApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // GeckoView runs pages and extensions in further processes of this app; none of them may start
+        // the database, the downloader or yt-dlp a second time.
+        if (!isMainProcess()) return
         instance = this
         com.grabbit.android.core.Cookies.init(noBackupFilesDir)
 
@@ -103,6 +106,13 @@ class GrabbitApp : Application() {
         }
         // Whatever was queued or cut off when the process last ended goes on now (stream jobs wait for the engine).
         downloadManager.pumpQueue()
+    }
+
+    private fun isMainProcess(): Boolean {
+        val name = if (android.os.Build.VERSION.SDK_INT >= 28) getProcessName() else runCatching {
+            File("/proc/self/cmdline").readText().trim('\u0000', ' ')
+        }.getOrDefault(packageName)
+        return name == packageName
     }
 
     private fun initYoutubeDl() {
