@@ -47,6 +47,7 @@ export function toMessage(item) {
     filename: item.filename,
     referer: kvs ? pageAddress(item.pageUrl ?? "") : referer(item.pageUrl ?? "", item.url),
     dedupe: kvs && item.pageUrl ? true : undefined, // the app skips a video it already has
+    takeover: item.takeover, // moved over from the browser's own downloads
     page_url: stream || kvs ? pageAddress(item.pageUrl ?? "") : "",
     user_agent: item.userAgent?.replace(UNSENDABLE, ""),
     cookies: item.cookies

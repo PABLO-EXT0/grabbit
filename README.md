@@ -5,7 +5,8 @@ playing on a page and sends it to the app in one click.
 
 - Fast downloads over several connections; pause and resume survive a restart.
 - HLS and DASH streams saved as a single mp4. `yt-dlp` fallback for pages it cannot read.
-- A Download button on every video, and optional takeover of large browser downloads.
+- A Download button on every video, and optional takeover of large browser downloads. When a
+  taken-over file finishes, Grabbit says which folder it is in, with a button that opens it.
 - Playlists, channels and profiles: pick the videos a page lists (up to 5000) and save them,
   numbered, in one folder (needs `yt-dlp`).
 - Sites that ask you to sign in or prove you are not a robot (YouTube does, now and then): off by

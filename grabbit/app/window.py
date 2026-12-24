@@ -83,7 +83,9 @@ from .pages import (
     SitesLogsPage,
 )
 from .playlist_dialog import PlaylistDialog, duration_text
+from .reveal import select_file
 from .river.course import headline
+from .saved_card import SavedCard, short
 from .service import FINISHED, AppService
 from .stage import NowPage, Shore
 from .widgets import FlowLayout, JobInspectorDrawer
@@ -346,6 +348,7 @@ class MainWindow(QMainWindow):
         self.held = False
         self.finished_notice: int | None = None  # the job the latest notification is about
         self.notify.connect(self._forget_notice)  # first, so it runs before the notice shows
+        self.saved_card: SavedCard | None = None  # made for the first taken-over download
         self.listings: set[asyncio.Task] = set()  # playlists being listed
         self._compact = False
         self.pictures = pictures.of(service)
@@ -1628,16 +1631,32 @@ class MainWindow(QMainWindow):
     def _announce(self, jobs: list[Job]) -> None:
         """Notify about jobs that finished or failed since the last look."""
         before, self._seen = self._seen, self.statuses
+        # also on the first look: it may have finished just before, or while the app was closed
+        handed_over = self.service.saved_takeovers(jobs)
+        for job in handed_over:
+            self._tell_saved(job)
         if before is None:  # what happened before the window existed is old news
             return
         for job in jobs:
-            if before.get(job.id) == job.status:
+            if before.get(job.id) == job.status or job in handed_over:
                 continue
             if job.status == "done":
                 self.notify.emit("Download finished", printable(joblist.name(job)))
                 self.finished_notice = job.id
             elif job.status == "failed":
                 self.notify.emit("Download failed", printable(f"{joblist.name(job)}: {job.error}"))
+
+    def _tell_saved(self, job: Job) -> None:
+        """The browser no longer knows this file: say where it is."""
+        if self.saved_card is None:
+            self.saved_card = SavedCard(self)
+            self.saved_card.show_folder.connect(self._reveal_job)
+            self.saved_card.open_file.connect(self._open_job)
+        name = joblist.name(job)
+        where = f"{name}, saved in {short(job.path.parent)}"
+        self.notify.emit("Download finished", printable(where))
+        self.finished_notice = job.id
+        self.saved_card.tell(job.id, name, job.path)
 
     def _id(self, row: int) -> int:
         return self.table.item(row, NAME).data(Qt.ItemDataRole.UserRole)
@@ -2298,12 +2317,23 @@ class MainWindow(QMainWindow):
 
     def _open_folder(self) -> None:
         for job_id in self._selected():
+            self._reveal_job(job_id)
+
+    def _reveal_job(self, job_id: int) -> None:
+        """Open the job's folder, with its file selected when it is there."""
+        try:
             job = self.service.manager.get(job_id)
-            if job.path:
-                folder = str(job.path.parent)
-            elif job.dest.endswith(os.sep) or os.path.isdir(job.dest):
-                folder = job.dest
-            else:
-                folder = os.path.dirname(job.dest)
-            folder = os.path.normpath(folder)
-            self._open_path(folder, os.path.isdir(folder))
+        except KeyError:  # removed while the card was up
+            return
+        if job.path:
+            folder = str(job.path.parent)
+        elif job.dest.endswith(os.sep) or os.path.isdir(job.dest):
+            folder = job.dest
+        else:
+            folder = os.path.dirname(job.dest)
+        folder = os.path.normpath(folder)
+        opened = partial(self._open_path, folder, os.path.isdir(folder))
+        if job.status == "done" and job.path and job.path.is_file():
+            select_file(job.path, opened)
+        else:
+            opened()
