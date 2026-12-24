@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from PySide6.QtCore import QCoreApplication
 from PySide6.QtQuick import QSGRendererInterface
+from PySide6.QtTest import QTest
 
 from grabbit import __version__
 from grabbit.app import stage, theme
@@ -240,6 +241,15 @@ def test_a_start_that_a_driver_did_not_survive_goes_without(qapp, settings, monk
     stage.choose_graphics.alive = None
     settings.store.setValue(stage.STARTING, "0.0.1")  # an older version's trouble
     assert stage.choose_graphics(settings.store)
+
+
+def test_a_slash_leads_to_the_link_field(qapp, idle):
+    idle.activateWindow()
+    for widget in (idle.now.glass, idle.shore.tune):
+        widget.setFocus()
+        qapp.processEvents()
+        QTest.keyClick(widget, "/")
+        assert idle.focusWidget() is idle.quick_url and idle.quick_url.text() == ""
 
 
 def test_the_list_takes_over_when_the_river_cannot_be_drawn(idle):
