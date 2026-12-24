@@ -103,7 +103,7 @@ internal object PagePrompts : PromptDelegate {
         }
 }
 
-/** This test browser gives pages no location, camera, microphone, notifications or DRM. */
+/** The browser gives pages no location, camera, microphone, notifications or DRM. */
 internal object PagePermissions : PermissionDelegate {
     override fun onContentPermissionRequest(
         session: GeckoSession,

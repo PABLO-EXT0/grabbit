@@ -31,4 +31,12 @@ browser.cookies.onChanged.addListener(function (change) {
   port.postMessage({ type: 'cookie', removed: change.removed, cookie: grabbit.cookie(change.cookie) });
 });
 
+// Once, after the update from the WebView browser: its sign-ins.
+port.onMessage.addListener(function (message) {
+  if (!message || message.type !== 'importCookies') return;
+  grabbit.importCookies(browser.cookies, message.cookies || []).then(function (done) {
+    port.postMessage({ type: 'cookiesImported', count: done.count, failed: done.failed });
+  });
+});
+
 sendAllCookies();

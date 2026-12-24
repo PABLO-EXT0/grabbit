@@ -34,3 +34,14 @@ test('a redirected media request names where it went', () => {
   );
   assert.strictEqual(g.redirectMessage({ url: 'https://a/page', type: 'main_frame', redirectUrl: 'https://a/other' }), null);
 });
+
+test('old sign-ins are set, but never over a newer cookie', async () => {
+  const set = [];
+  const cookies = {
+    get: async ({ name }) => (name === 'kept' ? { name } : null),
+    set: async (c) => { if (c.name === 'bad') throw new Error('refused'); set.push(c.name); }
+  };
+  const done = await g.importCookies(cookies, [{ name: 'kept' }, { name: 'bad' }, { name: 'new' }]);
+  assert.deepStrictEqual(set, ['new']);
+  assert.deepStrictEqual(done, { count: 1, failed: 1 });
+});

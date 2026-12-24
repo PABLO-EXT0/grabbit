@@ -54,4 +54,8 @@ class ExtensionMessageTest {
         assertEquals(true, answer.value)
         assertEquals("chunk", (parse("""{"type":"dl","m":"chunk"}""") as ExtensionMessage.Download).body.getString("m"))
     }
+
+    @Test fun theImportedCookiesAreCounted() {
+        assertEquals(ExtensionMessage.CookiesImported(3, 1), parse("""{"type":"cookiesImported","count":3,"failed":1}"""))
+    }
 }

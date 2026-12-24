@@ -81,6 +81,10 @@ object GeckoEngine {
     private var runtime: GeckoRuntime? = null
     private var finder: WebExtension? = null
     private var finderSettled = false
+    /** Cookies of the old WebView browser on their way in; no page loads until they arrive. */
+    private var oldCookies = emptyList<org.json.JSONObject>()
+    private var cookiesSettled = true
+    private val crashes = HashMap<Long, Int>()
     private val waiting = mutableListOf<() -> Unit>()
     private val sessions = HashMap<Long, GeckoSession>()
     private val userAgents = HashMap<Long, String>()
@@ -113,7 +117,13 @@ object GeckoEngine {
         runtime = created
         addOns = AddOns(this, created)
         diagnostics.log("gecko", "runtime created")
-        created.webExtensionController.ensureBuiltIn(BUILT_IN, BUILT_IN_ID).accept(
+        oldCookies = OldWebViewData.pendingCookies(appContext)
+        if (oldCookies.isNotEmpty()) {
+            cookiesSettled = false
+            // Never leave the browser waiting; what did not arrive is tried again at the next start.
+            main.postDelayed({ cookiesArrived() }, COOKIE_WAIT_MS)
+        }
+        installFinder(created).accept(
             { extension -> extension?.let(::attachFinder); finderReady() },
             { error ->
                 diagnostics.log("gecko", "video finder failed: ${error?.message}")
@@ -122,6 +132,22 @@ object GeckoEngine {
             }
         )
         return created
+    }
+
+    /**
+     * ensureBuiltIn keeps the installed copy while the manifest's version is the same, so after an app
+     * update the built-in extension is installed again to get the new scripts.
+     */
+    private fun installFinder(runtime: GeckoRuntime): GeckoResult<WebExtension> {
+        val prefs = appContext.getSharedPreferences("browser_engine", Context.MODE_PRIVATE)
+        val controller = runtime.webExtensionController
+        if (prefs.getInt("finder_of", 0) == BuildConfig.VERSION_CODE) {
+            return controller.ensureBuiltIn(BUILT_IN, BUILT_IN_ID)
+        }
+        return controller.installBuiltIn(BUILT_IN).then { extension ->
+            prefs.edit().putInt("finder_of", BuildConfig.VERSION_CODE).apply()
+            GeckoResult.fromValue(extension)
+        }
     }
 
     // --- tabs -------------------------------------------------------------------------------------
@@ -235,19 +261,29 @@ object GeckoEngine {
                 StorageController.ClearFlags.DOM_STORAGES
         )
         BrowserCookies.clear()
+        oldCookies = emptyList()
+        OldWebViewData.delete(appContext)
     }
 
     // --- the built-in video finder ----------------------------------------------------------------
 
     private fun finderReady() {
         finderSettled = true
-        waiting.toList().forEach { it() }
-        waiting.clear()
+        if (cookiesSettled) {
+            waiting.toList().forEach { it() }
+            waiting.clear()
+        }
         addOns.refresh()
     }
 
     private fun whenReady(action: () -> Unit) {
-        if (finderSettled) action() else waiting += action
+        if (finderSettled && cookiesSettled) action() else waiting += action
+    }
+
+    private fun cookiesArrived() {
+        if (cookiesSettled) return
+        cookiesSettled = true
+        if (finderSettled) finderReady()
     }
 
     private fun attachFinder(extension: WebExtension) {
@@ -270,6 +306,12 @@ object GeckoEngine {
                 is ExtensionMessage.AllCookies -> BrowserCookies.replace(parsed.cookies)
                 is ExtensionMessage.CookieChange ->
                     if (parsed.removed) BrowserCookies.remove(parsed.cookie) else BrowserCookies.put(parsed.cookie)
+                is ExtensionMessage.CookiesImported -> {
+                    diagnostics.log("gecko", "old sign-ins moved=${parsed.count} failed=${parsed.failed}")
+                    oldCookies = emptyList()
+                    OldWebViewData.done(appContext)
+                    cookiesArrived()
+                }
                 else -> Unit
             }
         }
@@ -278,6 +320,11 @@ object GeckoEngine {
     private val background = object : WebExtension.MessageDelegate {
         override fun onConnect(connected: WebExtension.Port) {
             connected.setDelegate(port)
+            if (oldCookies.isNotEmpty()) {
+                connected.postMessage(
+                    org.json.JSONObject().put("type", "importCookies").put("cookies", org.json.JSONArray(oldCookies))
+                )
+            }
         }
     }
 
@@ -472,6 +519,10 @@ object GeckoEngine {
         diagnostics.log("gecko", "tab $what")
         val runtime = runtime ?: return
         val url = tabs.tabs.firstOrNull { it.id == id }?.url.orEmpty()
+        // A page that brings the engine down every time must not loop.
+        val times = (crashes[id] ?: 0) + 1
+        crashes[id] = times
+        if (times > 3) return
         main.post {
             if (sessions[id] !== session) return@post
             if (!session.isOpen) session.open(runtime)
@@ -489,6 +540,8 @@ object GeckoEngine {
     internal fun toast(message: String) {
         if (::appContext.isInitialized) Toast.makeText(appContext, message, Toast.LENGTH_LONG).show()
     }
+
+    private const val COOKIE_WAIT_MS = 8_000L
 
     const val BLANK = "about:blank"
 }

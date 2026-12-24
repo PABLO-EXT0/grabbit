@@ -1,6 +1,5 @@
 package com.grabbit.android.core
 
-import com.grabbit.android.BuildConfig
 import android.Manifest
 import android.content.ContentValues
 import android.content.Context
@@ -47,7 +46,7 @@ object StorageHelper {
         val fileName = Categories.safeFileName(sourceFile.name)
         val category = if (categorize) Categories.categoryForFile(fileName) else null
         val relativeParts = buildList {
-            add(BuildConfig.DOWNLOAD_ROOT)
+            add("Grabbit")
             if (!subFolder.isNullOrBlank()) add(Categories.safeFileName(subFolder, "Playlist"))
             if (!category.isNullOrBlank()) add(category)
         }

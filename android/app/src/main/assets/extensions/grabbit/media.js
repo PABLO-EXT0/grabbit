@@ -30,7 +30,20 @@
     };
   }
 
-  var api = { isMaybeMedia: isMaybeMedia, mediaMessage: mediaMessage, redirectMessage: redirectMessage, cookie: cookie };
+  // One at a time, and never over a cookie that is already there: that one is newer.
+  function importCookies(cookies, list) {
+    var done = { count: 0, failed: 0 };
+    return list.reduce(function (before, c) {
+      return before.then(function () {
+        return cookies.get({ url: c.url, name: c.name }).then(function (there) {
+          if (there) return;
+          return cookies.set(c).then(function () { done.count++; });
+        }).catch(function () { done.failed++; });
+      });
+    }, Promise.resolve()).then(function () { return done; });
+  }
+
+  var api = { importCookies: importCookies, isMaybeMedia: isMaybeMedia, mediaMessage: mediaMessage, redirectMessage: redirectMessage, cookie: cookie };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.grabbit = api;
 })(this);

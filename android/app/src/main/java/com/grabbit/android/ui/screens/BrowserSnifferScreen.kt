@@ -298,6 +298,10 @@ fun BrowserSnifferScreen(
                 val plan = decision.plan
                 kvsDiag.recordTap(decision.step, decision.why)
                 diagnostics.log("videobtn", "decision ${decision.step} ${decision.why}")
+                if (BrowserCompat.isFacebookFamilyHost(BrowserCompat.hostOf(pageUrl))) {
+                    val chosen = (plan as? BrowserCompat.VideoTapPlan.Page)?.url
+                    diagnostics.videoPick(chosen, listOfNotNull(tap.permalink) + tap.candidates + pageUrl)
+                }
                 if (plan is BrowserCompat.VideoTapPlan.Unresolved) {
                     Toast.makeText(
                         context,

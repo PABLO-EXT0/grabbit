@@ -35,6 +35,9 @@ sealed class ExtensionMessage {
     /** The page's download code reporting ([com.grabbit.android.engine.InBrowserDownloader.onPageMessage]). */
     data class Download(val body: JSONObject) : ExtensionMessage()
 
+    /** How many of the old browser's cookies the engine took over. */
+    data class CookiesImported(val count: Int, val failed: Int) : ExtensionMessage()
+
     /** A content script starting: it is answered with the page switches. */
     object Hello : ExtensionMessage()
 
@@ -67,6 +70,7 @@ sealed class ExtensionMessage {
                     json.text("label").orEmpty().trim().take(200)
                 )
                 "hello" -> Hello
+                "cookiesImported" -> CookiesImported(json.optInt("count"), json.optInt("failed"))
                 "kvs" -> json.text("json")?.takeIf { it.length <= KvsPage.MAX_JSON }?.let(::Kvs)
                 "kvsState" -> json.text("json")?.let { KvsState(it.take(20_000)) }
                 "request" -> json.text("url")?.takeIf { it.length <= MAX_URL && NavigationPolicy.isWebUrl(it) }?.let(::Request)
