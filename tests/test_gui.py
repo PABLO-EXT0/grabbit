@@ -12,6 +12,7 @@ import threading
 import time
 import weakref
 from contextlib import suppress
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -37,7 +38,7 @@ from grabbit.app.ipc_server import _answer
 from grabbit.app.service import AppService, Settings
 from grabbit.app.window import MainWindow
 from grabbit.core.api import Manager
-from grabbit.core.streams import DRM_MESSAGE
+from grabbit.core.streams import DRM_MESSAGE, kvs
 from tests.helpers import sha256, until
 
 
@@ -619,3 +620,24 @@ def test_select_file_asks_explorer_on_windows(tmp_path, monkeypatch):
     monkeypatch.setattr(reveal.subprocess, "Popen", ran.append)
     reveal.select_file(path, lambda: ran.append("failed"))
     assert ran == [f'explorer /select,"{os.path.normpath(path)}"']
+
+
+@pytest.mark.parametrize("page", [True, False])
+async def test_a_pasted_page_with_a_browser_check_opens_in_the_browser(
+    window, service, file_server, monkeypatch, page
+):
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url) or True)
+    url = file_server.url("gone.mp4")  # fails: the file server has no such file
+    window.quick_url.setText(url)
+    error = kvs.CHALLENGE if page else "HTTP 404"
+    monkeypatch.setattr(
+        service, "jobs", lambda real=service.jobs: [_with_error(job, error) for job in real()]
+    )
+    window._quick_add()
+    await until(lambda: text_starts(window, "failed") and not service.pasted)
+    assert [link.toString() for link in opened] == ([url] if page else [])
+
+
+def _with_error(job, error):
+    return replace(job, error=error) if job.status == "failed" else job
