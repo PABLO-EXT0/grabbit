@@ -489,6 +489,8 @@
         if (!/^https?:$/.test(url.protocol) || url.host !== base.host) return;
         if (NOT_LISTING.test(url.pathname) && !NOT_LISTING.test(base.pathname)) return;
         if (url.searchParams.has("video")) return; // a video of the playlist, not another page of it
+        // /videos/<id>/<slug>/ is a video page that happens to follow the pager in the HTML: never a list page
+        if (/\/videos?\/\d+\/[^/]+/i.test(url.pathname)) return;
         url.hash = "";
         list.push(url.href);
       } catch {}

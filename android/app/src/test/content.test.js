@@ -78,3 +78,11 @@ test("the page's flashvars are read from the page, and its button payload is fou
   assert.strictEqual(payload.items[0].title, 'Clip');
   assert.strictEqual(payload.items[0].variants[0].height, 720);
 });
+
+test('a video link next to the pager is not taken for another page of the list', () => {
+  const w = world();
+  load(w, 'kvs.js');
+  const K = vm.runInContext('globalThis.GrabbitKVS', w.context);
+  const html = '<div class="pagination"><a href="/models/a/2/">2</a></div><a href="/videos/7/clip/">c</a>';
+  assert.strictEqual(K.pagers(html, 'https://s.test/models/a/').join(), 'https://s.test/models/a/2/');
+});
