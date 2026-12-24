@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -15,6 +16,8 @@ import com.grabbit.android.ui.Place
 import com.grabbit.android.ui.screens.DownloadsTab
 import com.grabbit.android.ui.screens.JobDialogs
 import com.grabbit.android.ui.screens.LibraryScreen
+import com.grabbit.android.ui.screens.LocalPagePick
+import com.grabbit.android.ui.screens.PagePick
 import com.grabbit.android.ui.screens.MorePage
 import com.grabbit.android.ui.screens.NowScreen
 import com.grabbit.android.ui.screens.rememberJobPrompts
@@ -61,6 +64,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.semantics
 import androidx.core.content.ContextCompat
+import com.grabbit.android.core.InBrowser
 import com.grabbit.android.core.Links
 import com.grabbit.android.core.StorageHelper
 import com.grabbit.android.ui.MainViewModel
@@ -241,6 +245,18 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                // A pasted link's qualities read from its page (AddLinksDialog). Not while downloads wait for Wi-Fi.
+                val pagePick = remember {
+                    PagePick { item, url, agent ->
+                        viewModel.downloadKvsFromPage(listOf(item), url, item.title, agent)
+                        // A file only the page itself may fetch needs that page open in the Browser tab.
+                        val engine = com.grabbit.android.browser.GeckoEngine
+                        if (InBrowser.routes(item.variants.first().url, url) && engine.tabs.tabs.none { it.url == url }) {
+                            engine.newTab(url, select = false)
+                        }
+                    }
+                }
+                CompositionLocalProvider(LocalPagePick provides pagePick.takeUnless { heldForWifi }) {
                 Scaffold(
                     containerColor = GrabbitColors.Bg,
                     contentWindowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout),
@@ -572,6 +588,7 @@ class MainActivity : ComponentActivity() {
                             playlistDialogUrl = null
                         }
                     )
+                }
                 }
             }
         }

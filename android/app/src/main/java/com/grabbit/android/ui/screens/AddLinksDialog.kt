@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.grabbit.android.core.Categories
 import com.grabbit.android.core.Links
+import com.grabbit.android.core.PageProbe
 import com.grabbit.android.core.Quality
 import com.grabbit.android.engine.LinkLook
 import com.grabbit.android.engine.SizedQuality
@@ -133,14 +134,22 @@ fun AddLinksDialog(
             Text("No link found in this text.", style = MaterialTheme.typography.titleSmall, color = ink.on, modifier = Modifier.padding(top = 6.dp))
         }
         Spacer(Modifier.height(18.dp))
+        // What only the page itself can say: read out of sight, shown here.
+        val picker = LocalPagePick.current
+        val want = if (one == null || picker == null || found?.first != one || defaultQuality == Quality.AUDIO) null
+        else PageProbe.wanted(one, known)
+        val read = if (one != null && want != null) rememberPageRead(one, want == PageProbe.Want.QUIET, quality) else null
+        val choosing = read?.found != null
+        if (read != null) PageChoices(read, ink)
         // A plain file comes as it is: there is nothing to choose.
-        if (known?.bytes == null) {
+        if (!choosing && known?.bytes == null) {
             val sized = known?.qualities.orEmpty()
             if (sized.size > 1) Drops(sized, quality, ink) { quality = it }
             else Plain(quality, ink) { quality = it }
             Spacer(Modifier.height(18.dp))
         }
-        Actions(ink, links, quality, onDownload, onFetchPlaylist)
+        val fromPage: (List<String>, Int) -> Unit = { _, _ -> picker?.let { read?.download(it, onDismiss) } }
+        Actions(ink, links, quality, if (choosing) fromPage else onDownload, onFetchPlaylist)
         Spacer(Modifier.height(6.dp))
     }
 }
