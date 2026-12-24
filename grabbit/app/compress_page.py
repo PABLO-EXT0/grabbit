@@ -23,11 +23,10 @@ from grabbit.core.categories import category
 
 from . import art, joblist, pictures, theme
 from .dialogs import COMPRESS_LABELS
+from .look import ABOUT
 from .pageui import NARROW, Page, PictureGrid, Segmented, Tile, button, label, margin_for
 from .service import AppService
 
-# What is usually left of a video after compressing it. Only ever shown as "about".
-ABOUT = {"light": 0.74, "balanced": 0.55, "small": 0.36}
 SHORT = {"light": "Light", "balanced": "Balanced", "small": "Small"}
 MEANS = {
     "light": "Best quality, a smaller saving.",

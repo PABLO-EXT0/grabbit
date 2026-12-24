@@ -29,15 +29,8 @@ def test_both_themes_style(qapp):
 
 
 def test_text_is_readable_in_both_themes():
-    def light(color):
-        parts = [int(color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
-        parts = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in parts]
-        return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
-
-    def contrast(a, b):
-        high, low = sorted((light(a), light(b)), reverse=True)
-        return (high + 0.05) / (low + 0.05)
-
+    contrast = theme.contrast
+    assert round(contrast("#000000", "#FFFFFF")) == 21
     for p in (theme.DAY, theme.NIGHT):
         for color in (p.text, p.muted, p.accent_ink, p.success, p.danger, p.warning):
             for ground in (p.bg, p.surface, p.elevated):
@@ -45,8 +38,8 @@ def test_text_is_readable_in_both_themes():
         assert contrast(p.on_accent, p.accent) >= 4.5
         assert contrast(p.on_main, p.main) >= 4.5 and contrast(p.on_main, p.main_hover) >= 4.5
         assert contrast(p.on_paper, p.paper) >= 4.5 and contrast(p.on_paper, p.pool) >= 4.5
-    for _, ink in theme.INKS:
-        assert contrast(theme.on_ink(ink), ink) >= 3  # large type only
+    for n in range(60):
+        assert contrast(*theme.pool_for(f"site{n}.test")) >= 4.5
 
 
 def test_a_site_always_has_the_same_ink():
