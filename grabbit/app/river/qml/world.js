@@ -365,12 +365,13 @@ function cut(it, u) {
 }
 
 /* nothing to do: one calm bundle of threads, still there to be played with */
-const idle = { st: null, on: false };
+const idle = { st: null, on: false, since: 0 }; // it runs on for a while after the last touch, then lies still
+const LULL = 14;
 function rest(dt) {
     const on = !S.run.length && !S.held.length && !ghosts.length && state.online; if (!idle.st) { if (!on) return; idle.st = new Stream(state.idleInk); idle.st.alpha = S.first ? 1 : 0; idle.st.calm = true; idle.st.strands.forEach(q => { q.thick = 0.62; }); }
-    const st = idle.st, { s, W, H } = G; idle.on = on; st.alpha += ((on ? 1 : 0) - st.alpha) * (S.motion ? 1 - Math.exp(-dt / (on ? 0.7 : 0.15)) : 1);
+    const st = idle.st, { s, W, H } = G; if (on && !idle.on) idle.since = 0; idle.on = on; idle.since += dt; st.alpha += ((on ? 1 : 0) - st.alpha) * (S.motion ? 1 - Math.exp(-dt / (on ? 0.7 : 0.15)) : 1);
     if (st.alpha < 0.012) { if (!on) { st.drop(); idle.st = null; } return; }
-    st.A.a = -30 * s; st.A.c = H * 0.5; st.A.out = 160 * s; st.B.a = G.neck.a; st.B.c = (bank.top + bank.bot) / 2; st.B.h = 30 * s; st.C.a = W + 60 * s; st.C.c = H * 0.44; st.C.h = 90 * s; st.C.run = 30 * s; st.up = st.down = 92 * s * (G.compact ? 0.7 : 1); st.flow = 34 * s; st.free = true; st.step(dt); show(st, false);
+    st.A.a = -30 * s; st.A.c = H * 0.5; st.A.out = 160 * s; st.B.a = G.neck.a; st.B.c = (bank.top + bank.bot) / 2; st.B.h = 30 * s; st.C.a = W + 60 * s; st.C.c = H * 0.44; st.C.h = 90 * s; st.C.run = 30 * s; st.up = st.down = 92 * s * (G.compact ? 0.7 : 1); st.flow = 34 * s; st.free = true; st.step(dt * clamp((LULL - idle.since) / 5, 0, 1)); show(st, false);
 }
 
 /* ---------- one frame ---------- */
@@ -438,7 +439,7 @@ function furniture() {
 function resting() {
     if (!S.motion) return !S.dirty;
     if (S.dirty || ghosts.length || !cam.still || !bank.gap.still || Math.abs(finger.want - finger.near) > 0.01 || Date.now() - finger.at < 700 || Math.abs(finger.stir.x) > 0.3 || bank.held || S.lifted || S.wait0 > S.now) return false;
-    if (state && state.online && (state.run.length || idle.on)) return false;
+    if (state && state.online && (state.run.length || idle.on && idle.since < LULL)) return false;
     if (S.dry > 0.01 && S.dry < 0.99) return false;
     for (const it of items.values()) { if (it.leave || !it.x.still || !it.y.still || !it.w.still || !it.lift.still || !it.split.still || (it.stream && (it.stream.pull || it.stream.flow > 2 || !it.head.still || !it.curl.still)) || it.drop.g && it.drop.t < 2) return false; }
     for (const d of springs.values()) if (!d.r.still || !d.y.still) return false;
@@ -480,7 +481,7 @@ function still() {
 function feel(a, c, want) {
     const t = Date.now(), dt = Math.max(4, t - finger.at) / 1000;
     if (t - finger.at < 120 && want) finger.vc = clamp(lerp(finger.vc, (c - finger.c) / dt, 0.35), -2600, 2600);
-    finger.a = a; finger.c = c; finger.at = t; finger.want = want;
+    idle.since = Math.min(idle.since, LULL - 5); finger.a = a; finger.c = c; finger.at = t; finger.want = want;
 }
 function away() { finger.want = 0; }
 const running = () => S.run.map(j => items.get(j.id)).filter(it => it && it.stream && !it.stream.free && it.stream.head >= 1 && !it.leave);
