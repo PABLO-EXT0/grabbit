@@ -152,6 +152,7 @@ class AppService:
 
     def __init__(self, manager: Manager, settings: Settings):
         self.manager, self.settings = manager, settings
+        self.pasted: set[int] = set()  # single links the user pasted here, not yet ended
 
     def add_download(
         self,
