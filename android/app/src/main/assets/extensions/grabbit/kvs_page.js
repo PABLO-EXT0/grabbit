@@ -114,6 +114,7 @@
     absorb(deps.html, deps.pageUrl);
     var pages = 1;
     var failed = 0;
+    var empty = 0; // pages in a row that added nothing: one can be a pager the site ignores
     while (queue.length && links.size < lim.videos && pages < lim.pages) {
       var next = queue.shift();
       pages++;
@@ -121,7 +122,8 @@
       await deps.sleep(lim.pauseMs);
       var html = await fetchRetry(next);
       if (html === null) { failed++; continue; }
-      if (!absorb(html, next)) break; // a page without news: the list is over
+      if (absorb(html, next)) empty = 0;
+      else if (++empty >= 2) break; // two pages without news: the list is over
     }
     var items = Array.from(links.values()).slice(0, lim.videos).map(function (l) {
       return { title: String(l.title || '').slice(0, 200), referer: l.url, permalink: true, variants: [] };
