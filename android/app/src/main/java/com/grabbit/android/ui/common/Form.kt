@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -252,7 +253,8 @@ fun LineField(
 
 /**
  * A setting: on wide screens the label sits right-aligned on the left half and the control on the
- * right half. On a phone they stack, except [inline] controls, which keep the label beside them.
+ * right half. On a phone they stack, except [inline] controls, which keep the label beside
+ * them unless large text leaves it no room.
  */
 @Composable
 fun FieldRow(
@@ -284,7 +286,7 @@ fun FieldRow(
                 labels(Modifier.weight(1f), TextAlign.End)
                 Column(Modifier.weight(1f), content = control)
             }
-            inline -> Row(verticalAlignment = Alignment.CenterVertically) {
+            inline && maxWidth / LocalDensity.current.fontScale >= 270.dp -> Row(verticalAlignment = Alignment.CenterVertically) {
                 labels(Modifier.weight(1f).padding(end = 16.dp), TextAlign.Start)
                 Column(content = control)
             }

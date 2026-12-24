@@ -66,6 +66,7 @@ import com.grabbit.android.ui.theme.GrabbitColors
 import com.grabbit.android.ui.theme.SmallVesselShape
 import com.grabbit.android.ui.theme.inkFor
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlaylistDialog(
     initialUrl: String,
@@ -191,20 +192,23 @@ fun PlaylistDialog(
                                     if (res.note.isNotBlank()) {
                                         Text(res.note, style = MaterialTheme.typography.bodySmall, color = GrabbitColors.Warning)
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        FlatButton("All", { onSelectAll(true, filtered.map { it.url }) }, Modifier.weight(1f), padding = 4.dp)
-                                        FlatButton("None", { onSelectAll(false, filtered.map { it.url }) }, Modifier.weight(1f), padding = 4.dp)
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        FlatButton("All", { onSelectAll(true, filtered.map { it.url }) }, Modifier.weight(1f), padding = 10.dp)
+                                        FlatButton("None", { onSelectAll(false, filtered.map { it.url }) }, Modifier.weight(1f), padding = 10.dp)
                                         FlatButton(
                                             "First N",
                                             { selectionMode = if (selectionMode == false) null else false },
                                             Modifier.weight(1.2f),
-                                            padding = 4.dp
+                                            padding = 10.dp
                                         )
                                         FlatButton(
                                             "Budget",
                                             { selectionMode = if (selectionMode == true) null else true },
                                             Modifier.weight(1.2f),
-                                            padding = 4.dp
+                                            padding = 10.dp
                                         )
                                     }
                                     if (selectionMode == false) {
