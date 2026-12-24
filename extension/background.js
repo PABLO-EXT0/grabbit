@@ -420,9 +420,22 @@ async function closeOwnTabs() {
   for (const id of Object.keys(own)) chrome.tabs.remove(Number(id)).catch(() => {});
 }
 
+// Each browser profile with the extension has a name of its own, so the app can tell them apart
+// and never asks two of them for the same video.
+let naming = null;
+function clientId() {
+  naming ??= chrome.storage.local.get("clientId").then(async ({ clientId: id }) => {
+    if (id) return id;
+    const made = crypto.randomUUID();
+    await chrome.storage.local.set({ clientId: made });
+    return made;
+  });
+  return naming;
+}
+
 const links = createLinkLoop({
   pacers: globalThis.GrabbitKVS.createPacers(),
-  ask: askApp,
+  ask: async (message) => askApp({ ...message, client: await clientId() }),
   resolve: resolveJob,
   deliver: (id, item) => askApp(linkMessage(id, item)),
   sleep,
@@ -444,19 +457,35 @@ async function startLinks() {
   links.run().catch((error) => console.warn("[grabbit]", error));
 }
 
+/**
+ * Videos can start waiting for a link without the extension having queued anything just now: after
+ * "Resume all" or "Try again" in the app, or when a single download's link stops working. So look
+ * now and then, without opening a closed app, and start the loop if any wait.
+ */
+async function watchLinks() {
+  if (links.running) return;
+  const reply = await askApp({ type: "links_wanted", peek: true, start: false });
+  if (reply.ok && reply.waiting > 0 && !links.running) await startLinks();
+}
+
 // the service worker may have been stopped while jobs waited: pick the loop up again
-chrome.storage.local.get("linksActive").then((v) => v.linksActive && startLinks());
+chrome.storage.local.get("linksActive").then((v) => (v.linksActive ? startLinks() : watchLinks()));
+chrome.alarms.get("links-watch").then((alarm) => {
+  if (!alarm) chrome.alarms.create("links-watch", { periodInMinutes: 1 });
+});
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === "links-poll" && !links.running) startLinks();
+  if (alarm.name === "links-watch") watchLinks();
 });
 
 /** Queue the listed videos in the app at once; the loop then fetches each link when needed. */
 async function queueMany(sender, entries) {
   const origin = originOf(sender.tab.url);
+  const client = await clientId();
   const items = entries
     .slice(0, 100)
     .filter((e) => originOf(e?.url) === origin)
-    .map(pageJob);
+    .map((e) => ({ ...pageJob(e), client }));
   const reply = await sendMany(items);
   if (reply.ok) startLinks();
   return reply;
