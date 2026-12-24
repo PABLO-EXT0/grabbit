@@ -33,7 +33,7 @@ from grabbit.core.api import MAX_SEGMENTS, link_kind
 from grabbit.core.streams.ytdlp import BROWSERS
 
 from .joblist import extract_links
-from .pageui import Switch, no_wheel
+from .pageui import Segmented, Switch, no_wheel
 from .service import AppService
 
 log = logging.getLogger(__name__)
@@ -44,6 +44,8 @@ COMPRESS_LABELS = {
     "balanced": "Balanced",
     "small": "Small (smallest file)",
 }
+
+THEME_LABELS = (("System", "auto"), ("Light", "light"), ("Dark", "dark"))
 
 # Best is -1 in the combo box: Qt cannot look an item up by None.
 QUALITIES = (
@@ -219,6 +221,7 @@ class AddDialog(_Form):
         self.segments = _spin(service.settings.segments, MAX_SEGMENTS)
         self.quality = quality_box(service.settings.quality)
         self.error = QLabel()
+        self.error.setObjectName("error")
         self.error.setTextFormat(Qt.TextFormat.PlainText)
         self.error.setWordWrap(True)
         self.preview = QPushButton("Check formats")
@@ -550,6 +553,11 @@ class GeneralForm(_Folders, _Fields):
         cookie_row.addWidget(pick)
         self.addRow("Sign-in cookies.txt", cookie_row)
 
+        self.group("Look")
+        self.theme = Segmented(THEME_LABELS, "Theme")
+        self.theme.setCurrentIndex(max(0, self.theme.findData(service.manager.settings.theme)))
+        self.addRow("Theme", self.theme, "System follows your computer, day and night.")
+
         self.group("Updates")
         self.auto_update = Switch("Check for updates every day")
         self.auto_update.setChecked(service.settings.auto_update)
@@ -593,8 +601,10 @@ class GeneralForm(_Folders, _Fields):
             self.compress_after.isChecked(),
         )
         current = (core.compress, core.compress_tab, core.compress_after_download)
-        if current != wanted:
+        theme = self.theme.currentData()
+        if current != wanted or core.theme != theme:
             core.compress, core.compress_tab, core.compress_after_download = wanted
+            core.theme = theme
             manager.save_settings(core)
 
 
@@ -612,7 +622,7 @@ class SettingsDialog(_Form):
         self.form.addRow(scroll)
         for name in (
             "folder segments max_jobs categorize quality compress clipboard pause_metered"
-            " sign_in auto_update version"
+            " sign_in theme auto_update version"
         ).split():
             setattr(self, name, getattr(self.general, name))
         self.form.addRow(self.buttons)
