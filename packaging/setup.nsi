@@ -94,7 +94,7 @@ Section
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
 SectionEnd
 
-; A virus scanner may hold a program that has just run: try for up to ten seconds.
+; A program that was just stopped, or a virus scanner, may hold a file for a moment.
 !macro RemoveFolder PATH
   ${For} $1 1 20
     RMDir /r "${PATH}"
@@ -113,6 +113,7 @@ Section Uninstall
   !insertmacro RemoveFolder "$INSTDIR\extension"
   !insertmacro RemoveFolder "$INSTDIR\native"
   !insertmacro RemoveFolder "$INSTDIR\tools"
+  !insertmacro RemoveFolder "$INSTDIR\cache" ; Qt makes it
   Delete "$SMPROGRAMS\Grabbit.lnk"
   DeleteRegKey HKCU "Software\Mozilla\NativeMessagingHosts\com.grabbit.host"
   DeleteRegKey HKCU "Software\Google\Chrome\NativeMessagingHosts\com.grabbit.host"
