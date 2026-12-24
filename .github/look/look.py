@@ -24,6 +24,7 @@ def start(): sh(f"am start -W -n {APP}/.MainActivity"); time.sleep(3)
 
 apk = "android/app/build/outputs/apk/debug/app-debug.apk"
 print(adb("install", "-g", apk).decode())
+print(sh(f"cmd package compile -m speed -f {APP}"))
 sh("settings put system screen_off_timeout 1800000")
 sh("settings put secure show_ime_with_hard_keyboard 0")
 sh("cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural")
