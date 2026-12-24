@@ -676,7 +676,9 @@ class Shore(QWidget):
             button = 38
             x = width - round(28 * s) - button
             self.tune.setGeometry(x, round(45 * s) - button // 2, button, button)
-            wide = max(94, self.all_btn.sizeHint().width())
+            words = self.all_btn.fontMetrics().horizontalAdvance
+            spare = words("Resume all") - words(self.all_btn.text())  # room for either
+            wide = max(94, self.all_btn.sizeHint().width() + max(0, spare))
             self.all_btn.setGeometry(x - wide - 8, round(45 * s) - button // 2, wide, button)
             wide = round(430 * s)
             self.line.setGeometry((width - wide) // 2, round(12 * s), wide, round(62 * s))
