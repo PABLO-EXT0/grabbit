@@ -129,18 +129,8 @@ class Stream {
     }
     /* the upper and lower edge of the water at u, near enough to take hold of it */
     edges(u) {
-        const p = this.way(u), un = G.s, L = this.L, s = u * L; let lo = 1e9, hi = -1e9;
-        const q0 = Math.max(0, Math.abs(p[0] - this.B.a) - G.neckW * 0.24) / (G.neckW * 0.72), nk = Math.exp(-q0 * q0 * 2);
-        const ok = 0.1 + 0.9 * ease(0, Math.min(230 * un, L * 0.22), s), endL = Math.min(190 * un, L * 0.2), ek = this.free ? 0 : ease(L - endL, L - 4 * un, s);
-        const wide = lerp(this.up, this.down, ease(-G.neckW * 0.5, G.neckW * 0.7, p[0] - this.B.a));
-        for (const st of this.strands) {
-            if (st.thick < 0.08) continue;
-            const th = st.a + s * 0.0041 / un - this.turn * 1.5, wave = 0.8 * Math.sin(th) + 0.27 * Math.sin(st.b + s * 0.0085 / un * st.k - this.turn * 2.4);
-            const grow = 1 + 0.34 * Math.sin(s / un * 0.0062 - this.turn * 1.5 + this.seed * 3) * ease(80 * un, 260 * un, s) * (1 - nk) * (1 - ek);
-            let off = wave * wide * 0.5 * ok * grow; off += (st.slot * this.B.h - off) * nk; off += (wave * this.C.h * 0.5 - off) * ek;
-            let t = wide * 0.115 * st.m * st.thick * (0.42 + 0.8 * (0.5 + 0.5 * Math.sin(th * 0.5 + st.c))) * (0.5 + 0.5 * ok); t += (this.B.h * 0.155 * st.m * st.thick - t) * nk;
-            lo = Math.min(lo, p[1] + off - t); hi = Math.max(hi, p[1] + off + t);
-        }
+        const p = this.way(u); let lo = 1e9, hi = -1e9;
+        bands_(this, u, p, u * this.L, G.s).forEach((b, i) => { if (this.strands[i].thick >= 0.08) { lo = Math.min(lo, p[1] + b[0] - b[1]); hi = Math.max(hi, p[1] + b[0] + b[1]); } });
         return lo > hi ? [p[1], p[1]] : [lo, hi];
     }
     step(dt) {
@@ -167,12 +157,12 @@ const pick = (st, f, g) => mat([...ORDER.map(i => f(st.strands[i])), ...ORDER.ma
 
 /* hands a stream's numbers to its drawing */
 function show(st, dotted) {
+    if (!root.gpu) return;
     if (!st.view) { const sheet = sheetNext++ % SHEETS; st.sheet = sheet; st.view = streamView.createObject(root.sheet(sheet)); }
     const v = st.view, un = G.s, ink = state.tones[st.ink], live = st.strands;
     if (st.dressed !== st.ink + ":" + S.night) {
         st.dressed = st.ink + ":" + S.night;
         v.turns = pick(st, q => q.a, q => q.b); v.phases = pick(st, q => q.c, q => q.k); v.bodies = pick(st, q => q.m, q => q.slot); v.ends = pick(st, q => q.glint, q => q.long);
-        const own = q => q.ink === undefined ? q.tone : q.tone;
         v.tone0 = ink[0]; v.tone1 = ink[1]; v.tone2 = ink[2]; v.tone3 = ink[3]; v.pencil = root.look.text; st.key = "";
     }
     const key = live.map(q => q.thick.toFixed(3) + q.snap.toFixed(3)).join();
@@ -191,7 +181,7 @@ function show(st, dotted) {
         b.banks = v.banks; b.fine = vec(G.stone.t, root.pixel, 0, 1); b.pencil = root.look.text; b.tone2 = root.look.text; b.opacity = 0.45;
     } else if (st.bed) st.bed.visible = false;
 }
-const ringVec = r => r.g ? vec(r.a, r.c, r.t, r.g) : vec(0, 0, 0, 0);
+function ringVec(r) { return r.g ? vec(r.a, r.c, r.t, r.g) : vec(0, 0, 0, 0); }
 function ring(a, c, g) { if (!S.motion) return; const r = rings[ringNext++ % 3]; r.a = a; r.c = c; r.g = g; r.t = 0; }
 
 /* ---------- who is on stage ---------- */
@@ -255,7 +245,7 @@ function reconcile() {
     place(); S.first = false; S.resized = false; root.arranged();
 }
 
-const closeW = () => G.compact ? Math.min(G.W * 0.5, 420) : Math.min(490 * G.s, G.W - G.neck.a - 230 * G.s - 28 * G.s);
+function closeW() { return G.compact ? Math.min(G.W * 0.5, 420) : Math.min(490 * G.s, G.W - G.neck.a - 230 * G.s - 28 * G.s); }
 
 function seat(it, x, y, w, h) {
     if (S.lifted === it) { it.home = [x, y, w, h]; return; }
@@ -394,7 +384,8 @@ function frame(dt) {
         if (q.it && items.has(q.it.job.id)) { st.C.a = q.it.x.x + 3; st.C.c = q.it.y.x + q.it.h.x / 2; }
         if (st.tail >= 0.985 || !S.motion) { ghosts.splice(i, 1); st.drop(); } else { st.step(dt); show(st, false); }
     }
-    rest(dt); furniture(); root.told(dt);
+    for (const it of items.values()) { const st = it.stream, p = st && st.pull; if (!p) continue; p.f += ((p.on ? 1 : 0) - p.f) * soft(p.on ? 0.05 : 0.13); if (!p.on && p.f < 0.02) st.pull = null; }
+    rest(dt); furniture(); root.told(dt); S.opened = true;
 }
 
 function stepItem(it, dt) {
@@ -447,3 +438,181 @@ function resting() {
     for (const r of rings) if (r.g) return false;
     return true;
 }
+
+/* ---------- what River.qml asks for ---------- */
+function setMotion(on) { S.motion = on; }
+/* the graphics card gave up: the streams go on without their drawings */
+function undress() { if (root.gpu) return; for (const st of [...ghosts.map(q => q.st), idle.st, ...[...items.values()].map(it => it.stream)]) if (st) { st.drop(); st.dressed = st.key = ""; } }
+function relook(night) { S.night = night; }
+function now() { return S.now; }
+function focusOn(id) { if (S.focus !== id) { S.focus = id; S.dirty = true; } }
+function spring(site) { const d = springs.get(site); return d ? [d.x.to - cam.x, d.y.to] : [G.spring, G.H * 0.4]; }
+
+const item = id => items.get(id);
+function again() { S.dirty = true; }
+/* where the springs stand, for the drops in line at them */
+function springsAt(shift) { const o = {}; for (const [id, d] of springs) if (d.r.to > 0) o[id] = [d.x.to + shift, d.y.to, d.r.to]; return o; }
+
+/* the numbers the furniture is laid out by */
+function size() {
+    return {
+        s: G.s, compact: G.compact, stoneL: G.stone.l, stoneR: G.stone.r, stoneT: G.stone.t, numeral: G.numeral || 100, bankX: G.bank.x || 0, bankY: G.bank.y || 0,
+        colX: G.col.x || 0, colTop: G.col.top || 0, below: S.belowColumn || 0, moreHeld: S.moreHeld || 0, spanLeft: G.span ? G.span[0] : G.W,
+        closeX: G.close ? G.close.x : 0, closeY: G.close ? G.close.y : 0, closeW: closeW(), foot: G.compact ? 38 : 46 * G.s,
+    };
+}
+function shown() { return [...S.column, ...S.shelf].map(j => j.id); }
+
+/* the last step before the frames stop: everything is where it belongs */
+function still() {
+    const on = S.motion; S.motion = false;
+    frame(0.016); frame(0.016); S.motion = on;
+}
+
+/* --- the finger in the water */
+function feel(a, c, want) {
+    const t = Date.now(), dt = Math.max(4, t - finger.at) / 1000;
+    if (t - finger.at < 120 && want) finger.vc = clamp(lerp(finger.vc, (c - finger.c) / dt, 0.35), -2600, 2600);
+    finger.a = a; finger.c = c; finger.at = t; finger.want = want;
+}
+function away() { finger.want = 0; }
+const running = () => S.run.map(j => items.get(j.id)).filter(it => it && it.stream && !it.stream.free && it.stream.head >= 1 && !it.leave);
+function onWater(a, c) {
+    for (const it of running()) for (let k = 1; k < 40; k++) {
+        const u = k / 40, p = it.stream.way(u); if (Math.abs(p[0] - a) > 26 * G.s) continue;
+        const e = it.stream.edges(u); if (c > e[0] - 4 && c < e[1] + 4) return true;
+    }
+    return false;
+}
+/* where the way of the knife crosses the middle of a stream */
+function crossing(x0, y0, x1, y1) {
+    const dx = x1 - x0, dy = y1 - y0, N = 64;
+    for (const it of running()) {
+        let a = it.stream.way(0);
+        for (let k = 0; k < N; k++) {
+            const b = it.stream.way((k + 1) / N), bx = b[0] - a[0], by = b[1] - a[1], d = dx * by - dy * bx;
+            if (Math.abs(d) > 1e-6) {
+                const t = ((a[0] - x0) * by - (a[1] - y0) * bx) / d, u = ((a[0] - x0) * dy - (a[1] - y0) * dx) / d;
+                if (t >= 0 && t <= 1 && u >= 0 && u <= 1 && k / N > 0.04 && k / N < 0.97 && !it.cutAt) return { id: it.job.id, title: it.job.title, u: (k + u) / N, x: x1, y: y1, it: it };
+            }
+            a = b;
+        }
+    }
+    return null;
+}
+function cutAt(hit) { hit.it.cutAt = hit.u; ring(hit.x, hit.y, 20); }
+function ringAt(a, c, g) { ring(a, c, g); }
+
+/* --- the banks */
+function holdBanks(on) {
+    bank.held = on; bank.gap.k = on ? 900 : 190; bank.gap.c = on ? 46 : 19;
+    return bank.gap.x;
+}
+function setGap(gap) {
+    gap = clamp(gap, TIGHT(), G.neck.full * 1.03); let to = null;
+    for (const [name, limit] of [["full", 0], ["half", state.half], ["quiet", state.quiet]]) if (Math.abs(gap - gapFor(limit)) < 5 * G.s) { to = { limit: limit, pace: name }; gap = gapFor(limit); break; }
+    if (!to) to = { limit: Math.round(limitFor(gap)), pace: "" };
+    bank.gap.to = gap; state.limit = to.limit; return to;
+}
+function knock() { if (S.motion) bank.nudge.v += 300 * G.s; }
+
+/* --- a pebble: how wide a stream may run */
+function grab(it) { const half = it.stream ? it.stream.C.c - it.view.pebbleY : 40; it.held = { half: Math.max(14 * G.s, half), from: it.job.cap || it.job.speed || state.best * 0.2, capped: !!it.job.cap }; }
+function pullTo(it, y) {
+    if (!it.stream || !it.held) return it.job.cap; const half = clamp(it.stream.C.c - y, 9 * G.s, it.h.x * 0.95); it.pull = half;
+    const v = it.held.from * Math.pow(half / it.held.half, 2.2);
+    if (v >= it.held.from && !it.held.capped || v > state.best) return 0;
+    return Math.max(65536, Math.round(v));
+}
+function ungrab(it) { it.pull = null; it.held = null; plunk(it); }
+function plunk(it) { if (it.stream) { const p = it.stream.way(0.86); ring(p[0], p[1], 16); } }
+
+/* --- a loose end */
+function takeEnd(it) { const st = it.stream; if (!st) return; const p = st.end(); st.pull = { a: p[0], c: p[1], f: 0, on: true }; }
+function moveEnd(it, a, c) { const st = it.stream; if (st && st.pull) { st.pull.a = Math.max(G.neck.a * 0.2, a); st.pull.c = c; } }
+function letEnd(it) {
+    const st = it.stream; if (!st || !st.pull) return false; const p = st.pull; p.on = false;
+    const far = (p.a - st.A.a) / (st.C.a - st.A.a), near = Math.hypot(p.a - it.x.x, p.c - it.y.x) < 150 * G.s;
+    if (far > 0.52 || near) { st.head = clamp(far, 0.2, 0.93); it.head.x = st.head; return true; }
+    return false;
+}
+
+/* --- a file in the hand */
+const stiff = (it, on) => { for (const q of [it.x, it.y]) { q.k = on ? 620 : 150; q.c = on ? 40 : 21; } };
+function lift(it, a, c) { S.lifted = it; it.hand = [a - it.x.x, c - it.y.x]; it.home = [it.x.to, it.y.to, it.w.to, it.h.to]; it.lift.to = 1; stiff(it, true); it.aim = null; }
+function carry(it, a, c) {
+    if (S.lifted !== it) return; it.x.to = a - it.hand[0]; it.y.to = c - it.hand[1]; if (!S.motion) { it.x.jump(it.x.to); it.y.jump(it.y.to); }
+    const cx = it.x.to + it.w.x / 2, cy = it.y.to + it.h.x / 2, middle = o => [o.x.to + o.w.to / 2, o.y.to + o.h.to / 2], shelf = cy > G.bank.y - 46 * G.s && cx < G.bank.x + G.bank.w + 60 * G.s;
+    it.aim = null;
+    if (it.job.status === "running") {
+        const order = S.run.filter(j => j.id !== it.job.id), at = order.filter(j => { const o = items.get(j.id); return o && !o.leave && middle(o)[1] < cy; }).length; order.splice(at, 0, it.job);
+        if (order.some((j, i) => j.id !== S.run[i].id)) { S.order = [...order, ...S.held].map(j => j.id); S.dirty = true; }
+    } else if (it.job.status === "queued") {
+        if (shelf) it.aim = { kind: "place", place: S.shelf.filter(j => { const o = items.get(j.id); return o && o !== it && middle(o)[0] < cx; }).length };
+        else if (cx > G.W * 0.2) it.aim = { kind: "first" };
+    }
+}
+function drop(it) {
+    if (S.lifted !== it) return {}; S.lifted = null; it.lift.to = 0; stiff(it, false); S.dirty = true;
+    const [x, y, w, h] = it.home; it.go(x, y, w, h); const t = it.aim || {}, was = S.shelf.findIndex(j => j.id === it.job.id); it.aim = null;
+    if (t.kind === "place" && t.place === was) return {};
+    return t;
+}
+function stepRun(it, d) {
+    const o = S.run.slice(), i = o.findIndex(j => j.id === it.job.id), k = clamp(i + d, 0, o.length - 1); if (i < 0 || i === k) return;
+    const [j] = o.splice(i, 1); o.splice(k, 0, j); S.order = [...o, ...S.held].map(q => q.id); S.dirty = true;
+}
+const shelfPlace = it => S.shelf.findIndex(j => j.id === it.job.id);
+function dropAll() { if (S.lifted) drop(S.lifted); if (bank.held) holdBanks(false); for (const it of items.values()) { it.pull = null; it.held = null; if (it.stream && it.stream.pull) it.stream.pull.on = false; } }
+
+/* --- a new one comes from where it was picked: {x, y, w, h} */
+function pour(id, from) { spawn.set(id, { x: from.x + cam.x, y: from.y, w: from.w, h: from.h }); S.wait0 = S.now + 0.5; }
+function splash(site, g) {
+    const d = springs.get(site); if (!d || !S.motion) return; d.r.v += 190 * g * G.s; ring(d.x.x, d.y.x, 22 * g);
+    for (const it of items.values()) if (it.job.site === site && it.stream && !it.stream.free) { it.stream.surge = 0; it.stream.surgeG = 0.5 * g; }
+}
+
+/* --- travelling */
+const spot = p => p === 0 ? -G.span[0] : p === 2 ? G.span[1] : 0;
+const along = () => cam.x < 0 ? 1 + cam.x / G.span[0] : 1 + cam.x / G.span[1];
+function travel(p) { cam.to = spot(p); if (!S.motion) cam.jump(cam.to); }
+function drift(x) { const lo = spot(0), hi = spot(2) * 0.4; cam.jump(x < lo ? lo + (x - lo) * 0.25 : x > hi ? hi + (x - hi) * 0.25 : x); }
+function settle(x0, v, was) {
+    cam.v = clamp(-v, -3200, 3200); const at = cam.x - v * 0.22; let best = 1, bd = 1e9;
+    for (const p of [0, 1, 2]) { const d = Math.abs(spot(p) - at); if (d < bd) { bd = d; best = p; } }
+    if (best === was && Math.abs(cam.x - x0) > 70 * G.s) best = clamp(was + Math.sign(cam.x - x0), 0, 2);
+    return best;
+}
+
+/* ---------- the water for a computer that cannot draw it alive ---------- */
+/* each stream as bands: [{tones, alpha, bands: [[tone, x, y, half, x, y, half, ...], ...]}] */
+function drawing() {
+    if (!state) return "[]"; const out = [], N = 40;
+    const list = [...ghosts.map(q => q.st), ...(idle.st ? [idle.st] : []), ...[...items.values()].filter(it => it.stream && it.role !== "hide").map(it => it.stream)];
+    for (const st of list) {
+        if (st.alpha < 0.02) continue; const bands = ORDER.map(i => [st.strands[i].tone]);
+        for (let k = 0; k <= N; k++) {
+            const u = lerp(st.tail, st.head, k / N), p = st.way(u), un = G.s, s = u * st.L, end = st.free && !st.calm ? ease(0, 0.12, 1 - k / N) : 1;
+            const e = bands_(st, u, p, s, un); ORDER.forEach((i, n) => { bands[n].push(+(p[0] - cam.x).toFixed(1), +(p[1] + e[i][0]).toFixed(1), +(Math.max(0.4, e[i][1]) * end).toFixed(2)); });
+        }
+        out.push({ tones: state.tones[st.ink], alpha: st.alpha, bands: bands, bed: st.free && !st.calm && st.C.a > st.A.a + 80 ? bedOf(st) : [] });
+    }
+    return JSON.stringify(out);
+}
+function bedOf(st) { const o = []; for (let i = 0; i <= 40; i++) { const p = st.way(lerp(Math.min(0.96, st.head + 0.03), 0.985, i / 40)); o.push(+(p[0] - cam.x).toFixed(1), +p[1].toFixed(1)); } return o; }
+/* every strand's offset and half width at u */
+function bands_(st, u, p, s, un) {
+    const L = st.L, q0 = Math.max(0, Math.abs(p[0] - st.B.a) - G.neckW * 0.24) / (G.neckW * 0.72), nk = Math.exp(-q0 * q0 * 2);
+    const ok = 0.1 + 0.9 * ease(0, Math.min(230 * un, L * 0.22), s), endL = Math.min(190 * un, L * 0.2), ek = st.free ? 0 : ease(L - endL, L - 4 * un, s);
+    const wide = lerp(st.up, st.down, ease(-G.neckW * 0.5, G.neckW * 0.7, p[0] - st.B.a));
+    return st.strands.map(q => {
+        const th = q.a + s * 0.0041 / un - st.turn * 1.5, wave = 0.8 * Math.sin(th) + 0.27 * Math.sin(q.b + s * 0.0085 / un * q.k - st.turn * 2.4);
+        const grow = 1 + 0.34 * Math.sin(s / un * 0.0062 - st.turn * 1.5 + st.seed * 3) * ease(80 * un, 260 * un, s) * (1 - nk) * (1 - ek);
+        let off = wave * wide * 0.5 * ok * grow; off += (q.slot * st.B.h - off) * nk; off += (wave * st.C.h * 0.5 - off) * ek;
+        let t = wide * 0.115 * q.m * q.thick * (0.42 + 0.8 * (0.5 + 0.5 * Math.sin(th * 0.5 + q.c))) * (0.5 + 0.5 * ok); t += (st.B.h * 0.155 * q.m * q.thick - t) * nk;
+        return [off, t];
+    });
+}
+
+/* what the other QML files may call: an import is not inherited, and a second one would be a second river */
+const reach = { now: now, spring: spring, pour: pour, splash: splash, holdBanks: holdBanks, setGap: setGap, knock: knock };

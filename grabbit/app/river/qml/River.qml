@@ -1,6 +1,7 @@
 // The Now page as a living river, with Waiting upstream. Python (river/bridge.py) hands over what
 // is true; world.js moves the water; the hands are here.
 import QtQuick
+import Grabbit 1.0
 import "world.js" as World
 
 Rectangle {
@@ -15,11 +16,13 @@ Rectangle {
     property real sharpness: 1 // of the water, lower on a slow graphics card
     property var world: ({ run: [], held: [], shelf: [], sites: [], breaks: {}, left: {}, online: true })
     property real unit: 1
+    property var at: World.size() // where things stand; new whenever they are laid out again
     property bool compact: false
+    readonly property var flow: World.reach // world.js, for the other files
     property real camera: 0
     property int place: 1 // 0 Waiting, 1 Now
     property bool keys: false // the keyboard was used last: show where it is
-    property bool sheetOpen: addSheet.open || fileSheet.open
+    property bool sheetOpen: addSheet.open
     readonly property color ring: look.text
     readonly property real shelfShow: Math.max(0, Math.min(1, 1 + camera / (0.45 * (width || 1))))
     property real closerHeight: closerPanel.height
@@ -46,7 +49,6 @@ Rectangle {
         function onCloserAsked(id) { root.openCloser(id); }
         function onNoteAsked(text, act, key) { notes.say(text, act, key); }
         function onFoundChanged() { const f = JSON.parse(river.found); if (f.links) { addSheet.found = f; if (!addSheet.open) addSheet.show(); } else addSheet.hide(); }
-        function onFileAsked(json) { fileSheet.file = JSON.parse(json); fileSheet.show(); }
         function onPourAsked(site, id) { addSheet.pour(site, id); }
         function onHidden() { root.letGoOfAll(); }
     }
@@ -58,19 +60,20 @@ Rectangle {
     }
     // when no frames run (hidden, still water), one step shows what is new
     function nudge() { if (!frames.running) settle.restart(); idleFor = 0; }
-    Timer { id: settle; interval: 0; onTriggered: { World.still(); World.frame(0.016); if (!root.gpu) still.paint(World.drawing()); } }
+    Timer { id: settle; interval: 0; onTriggered: { if (frames.running) return; if (root.width >= 10) World.still(); if (!root.gpu) still.draw(World.drawing()); } }
 
     function measure() {
         if (width < 10 || height < 10) return;
         World.measure(width, height, river.top);
-        unit = World.size().s; compact = World.size().compact;
+        unit = World.size().s; compact = World.size().compact; at = World.size();
         nudge();
     }
     onWidthChanged: measure()
     onHeightChanged: measure()
     Connections { target: river; function onTopChanged() { root.measure(); } }
-    onMotionChanged: { World.setMotion(motion); nudge(); }
-    Component.onCompleted: { World.setMotion(motion); World.relook(look.night); measure(); read(); }
+    onMotionChanged: { World.setMotion(motion && gpu); nudge(); }
+    onGpuChanged: { World.setMotion(motion && gpu); World.undress(); nudge(); }
+    Component.onCompleted: { World.setMotion(motion && gpu); World.relook(look.night); measure(); read(); }
 
     // --- one frame, only while somebody looks and something moves
 
@@ -86,10 +89,15 @@ Rectangle {
             root.pace_(frameTime);
         }
     }
-    Timer { // without a graphics card: a drawing now and then
-        interval: 280; repeat: true
-        running: root.awake && !root.gpu && root.idleFor < 0.6
-        onTriggered: { World.frame(0.28); root.idleFor = World.resting() ? root.idleFor + 0.28 : 0; still.paint(World.drawing()); }
+    Timer { // without a graphics card: a new drawing now and then, sooner while a hand is at work
+        property int beat: 0
+        readonly property bool busy: root.idleFor < 0.6
+        interval: busy ? 40 : 600; repeat: true
+        running: root.awake && !root.gpu && (busy || root.world.run.length > 0 && root.world.online)
+        onTriggered: {
+            World.frame(interval / 1000); if (busy) root.idleFor += interval / 1000;
+            if (!busy || ++beat % 4 === 0) still.draw(World.drawing());
+        }
     }
     // a graphics card that cannot keep up gets fewer pixels to fill, then fewer frames
     function pace_(t) {
@@ -113,10 +121,10 @@ Rectangle {
             Item {
                 required property int index
                 readonly property alias paper: paper
-                readonly property alias print: print
+                readonly property alias pressed: pressed
                 Item { id: paper; width: root.width; height: root.height }
                 ShaderEffectSource {
-                    id: print
+                    id: pressed
                     readonly property bool used: paper.children.length > 0
                     sourceItem: paper; hideSource: true; live: used; visible: false
                     width: root.width; height: root.height; smooth: true
@@ -128,7 +136,7 @@ Rectangle {
             anchors.fill: parent
             active: root.gpu && sheets.count === 8
             sourceComponent: ShaderEffect {
-                function of(i) { return sheets.itemAt(i).print; }
+                function of(i) { return sheets.itemAt(i).pressed; }
                 property var sheet0: of(0)
                 property var sheet1: of(1)
                 property var sheet2: of(2)
@@ -210,12 +218,12 @@ Rectangle {
 
             Item { id: files; anchors.fill: parent }
 
-            Stone { id: stoneTop; top: true }
-            Stone { id: stoneLow; top: false }
+            Stone { id: stoneTop; upper: true }
+            Stone { id: stoneLow; upper: false }
 
             Item { // the speed, the one big piece of type
                 id: speedText
-                height: World.size().numeral * 0.74; width: number.width
+                height: at.numeral * 0.74; width: number.width
                 Accessible.role: Accessible.StaticText
                 Accessible.name: "Speed " + root.world.number + " " + root.world.numberUnit
                 Row {
@@ -240,7 +248,7 @@ Rectangle {
 
             Column { // full, half, quiet
                 id: pace
-                width: World.size().stoneL + World.size().stoneR
+                width: at.stoneL + at.stoneR
                 spacing: 4
                 Row {
                     anchors.horizontalCenter: parent.horizontalCenter
@@ -271,7 +279,7 @@ Rectangle {
 
             Row { // the waiting ones
                 id: shelfHead
-                x: World.size().bankX; y: World.size().bankY - (root.compact ? 26 : 34 * root.unit)
+                x: at.bankX; y: at.bankY - (root.compact ? 26 : 34 * root.unit)
                 spacing: 12
                 visible: root.world.waiting > 0 && !(root.compact && root.world.closer && root.height < 480)
                 opacity: root.shelfShow
@@ -279,15 +287,15 @@ Rectangle {
                 TextLink { text: "See all"; says: "See everything that waits"; anchors.baseline: undefined; y: -2; onClicked: root.go(0) }
             }
             TextLink { // paused or failed ones there is no room for
-                visible: World.size().moreHeld > 0 && !root.world.closer
-                text: World.size().moreHeld + " more stopped"
-                x: World.size().colX; y: Math.min(World.size().below, root.height - 30)
+                visible: at.moreHeld > 0 && !root.world.closer
+                text: at.moreHeld + " more stopped"
+                x: at.colX; y: Math.min(at.below, root.height - 30)
                 onClicked: root.go(0)
             }
             Label {
                 id: blank
                 visible: !!root.world.nothing
-                x: root.compact ? root.width * 0.5 : World.size().colX; y: root.compact ? root.height * 0.24 : root.height * 0.2
+                x: root.compact ? root.width * 0.5 : at.colX; y: root.compact ? root.height * 0.24 : root.height * 0.2
                 width: root.compact ? root.width * 0.46 : 330 * root.unit; wrapMode: Text.Wrap
                 text: root.world.nothing || ""
                 font { weight: Font.Bold; pixelSize: root.compact ? 19 : 30 * root.unit; letterSpacing: -0.6 * root.unit }
@@ -318,20 +326,20 @@ Rectangle {
 
     WaitingPlace {
         id: waiting
-        x: -root.camera - World.size().spanLeft
+        x: -root.camera - at.spanLeft
         width: root.width; height: root.height
         visible: root.camera < -2
     }
 
     AddSheet { id: addSheet }
-    FileSheet { id: fileSheet }
     Notes { id: notes }
 
     // --- what world.js calls back
 
-    function arranged() { sizes++; river.shown(World.shown()); }
+    function arranged() { sizes++; at = World.size(); river.shown(World.shown()); }
     property int sizes: 0
-    function told(dt) { if (waiting.visible) waiting.step(dt); river.travelled(World.along()); }
+    function told(dt) { if (waiting.visible) waiting.step(dt); const a = World.along(); if (a !== alongWas) { alongWas = a; river.travelled(a); } }
+    property real alongWas: -1
     function landed() { river.landed(); }
 
     // --- moving about
@@ -344,7 +352,7 @@ Rectangle {
         if (to === 0) waiting.arrive();
     }
     function settleAt(from, v) { go(World.settle(from, v, place)); }
-    function letGoOfAll() { World.away(); World.letGo(); }
+    function letGoOfAll() { World.away(); World.dropAll(); }
 
     function closer(id) { if (world.closer && world.closer.id === id) leaveCloser(); else openCloser(id); }
     function openCloser(id) { if (place !== 1) go(1); if (addSheet.open) river.forget(); World.focusOn(id); river.closer(id); closerPanel.arrive(); wake(); }
@@ -364,6 +372,10 @@ Rectangle {
     function letPebble(it) { river.cap(it.job.id, it.wanted || 0); it.wanted = undefined; World.ungrab(it); sizes++; }
     function capText(it) { sizes; if (!it) return ""; const v = it.wanted !== undefined ? it.wanted : it.job.cap; return v ? "max " + river.speedText(v) : it.wanted !== undefined ? "no limit" : ""; }
     function share(it, d) { const now = it.job.cap || it.job.speed; if (d > 0 && !it.job.cap) return; const v = Math.max(65536, now * (d > 0 ? 1.4 : 1 / 1.4)); river.cap(it.job.id, d > 0 && v > world.best ? 0 : v); World.plunk(it); wake(); }
+
+    function shareOf(id, d) { const it = World.item(id); if (it) share(it, d); }
+    function springsAt(shift) { return World.springsAt(shift); }
+    function closerGrew() { if (world.closer) World.again(); wake(); nudge(); }
 
     function takeEnd(it) { World.takeEnd(it); wake(); }
     function moveEnd(it, p) { World.moveEnd(it, p.x + camera, p.y); wake(); }
