@@ -12,6 +12,7 @@ import threading
 import time
 import weakref
 from contextlib import suppress
+from pathlib import Path
 
 import pytest
 
@@ -599,13 +600,22 @@ async def test_folder_opens_when_no_file_manager_can_select(
     await until(lambda: status_is(window, "done"))
     window.table.selectRow(0)
     window.folder_action.trigger()
-    assert [url.toLocalFile() for url in opened] == [str(tmp_path / "downloads")]
+    assert [Path(url.toLocalFile()) for url in opened] == [tmp_path / "downloads"]
 
 
 def test_select_file_without_a_session_bus(qapp, tmp_path, monkeypatch):
     from PySide6.QtDBus import QDBusConnection
 
+    monkeypatch.setattr(reveal, "WINDOWS", False)  # the D-Bus way, wherever this runs
     monkeypatch.setattr(QDBusConnection, "isConnected", lambda self: False)
     failed = []
     reveal.select_file(tmp_path / "a", lambda: failed.append(True))
     assert failed == [True]
+
+
+def test_select_file_asks_explorer_on_windows(tmp_path, monkeypatch):
+    ran, path = [], tmp_path / "a file, 1.mp4"
+    monkeypatch.setattr(reveal, "WINDOWS", True)
+    monkeypatch.setattr(reveal.subprocess, "Popen", ran.append)
+    reveal.select_file(path, lambda: ran.append("failed"))
+    assert ran == [f'explorer /select,"{os.path.normpath(path)}"']
