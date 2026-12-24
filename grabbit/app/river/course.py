@@ -51,7 +51,8 @@ def left_text(seconds: float | None) -> str:
         return f"{minutes} min left"
     if minutes < 48 * 60:
         return f"{minutes // 60} h {minutes % 60} min left"
-    return f"{minutes // 1440} days left"
+    days = minutes // 1440
+    return f"{days} days left" if days < 100 else ""  # a crawl is not an estimate
 
 
 def headline(job: Job) -> str:
@@ -98,7 +99,7 @@ class Course:
         share = percent(downloaded, job.size, job.status)
         share = None if share is None else max(0.0, min(share, 1.0))
         wait = manager.rate_limit_wait(job)
-        speed = live.speed if live else 0.0
+        speed = live.speed if live and self.online else 0.0
         cap = manager.job_limit(job.id)
         host = joblist.site_of(job)
         return {
@@ -110,8 +111,8 @@ class Course:
             "share": share,
             "percent": "" if share is None else str(int(share * 100)),
             "speed": speed,
-            "speedText": speed_text(speed) if speed > 0 else "Starting",
-            "leftText": left_text(live.eta) if live else "",
+            "speedText": self._rate(speed),
+            "leftText": left_text(live.eta) if speed > 0 else "",
             "why": self._why(job, downloaded, share, wait, speed, live),
             "rests": wait > 0,
             "cap": cap,
@@ -121,6 +122,11 @@ class Course:
             "picture": f"{job.id}/{self.pictures.small(job).cacheKey()}",
             "columns": [],
         }
+
+    def _rate(self, speed: float) -> str:
+        if not self.online:
+            return "Not connected"
+        return speed_text(speed) if speed > 0 else "Starting"
 
     def _amount(self, job: Job, downloaded: int) -> str:
         if job.kind == "stream" and job.size:
@@ -133,8 +139,7 @@ class Course:
         """The line under a title that is not running, or runs in a small row."""
         so_far = "" if share is None else f"{int(share * 100)}%"
         if job.status == "running":
-            words = [so_far, speed_text(speed) if speed > 0 else "Starting"]
-            words.append(left_text(live.eta) if live else "")
+            words = [so_far, self._rate(speed), left_text(live.eta) if speed > 0 else ""]
             return ", ".join(word for word in words if word)
         if job.status == "paused":
             if share and job.size and job.kind != "stream":
@@ -271,7 +276,7 @@ class Course:
         speed = sum(
             event.speed
             for job in running
-            if (event := events.get(job.id)) and event.status == "running"
+            if self.online and (event := events.get(job.id)) and event.status == "running"
         )
         # a single burst must not make every later stream look thin
         self.best = max(self.best * 0.9998, self.best + (min(speed, 4 * self.best) - self.best) / 4)
