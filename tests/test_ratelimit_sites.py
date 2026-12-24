@@ -146,7 +146,8 @@ async def test_starts_are_spaced_after_a_cooldown(manager, tmp_path):
     assert q._site_ready("x.test", after)
     q._site_last["x.test"] = after
     assert not q._site_ready("x.test", after + 1)
-    assert q._site_ready("x.test", after + queue.GENTLE_GAP)
+    # not exactly the gap: (now + 5.0) - now can round to just under 5.0
+    assert q._site_ready("x.test", after + queue.GENTLE_GAP + 0.01)
 
 
 # --- pacing: jitter, adaptive gap, per-host state
