@@ -145,7 +145,6 @@ fun NowScreen(
     onFocus: (Long?) -> Unit,
     actions: JobActions,
     prompts: JobPrompts,
-    siteOrder: List<String>,
     heldForWifi: Boolean,
     engineError: String?,
     defaultQuality: Int?,
@@ -196,7 +195,7 @@ fun NowScreen(
             )
         }
         RiverPage(
-            jobs, focusId, onFocus, actions, prompts, siteOrder, heldForWifi, loadSegments, onSelectJob,
+            jobs, focusId, onFocus, actions, prompts, heldForWifi, loadSegments, onSelectJob,
             speedPreset, onSpeedPreset, onOpenBrowser, onOpenWaiting, Modifier.weight(1f).fillMaxWidth(),
         )
     }
@@ -229,7 +228,6 @@ private fun RiverPage(
     onFocus: (Long?) -> Unit,
     actions: JobActions,
     prompts: JobPrompts,
-    siteOrder: List<String>,
     heldForWifi: Boolean,
     loadSegments: suspend (Long) -> List<SegmentEntity>,
     onSelectJob: (DownloadJob) -> Unit,
@@ -265,7 +263,7 @@ private fun RiverPage(
         )
     }
 
-    val cast = Cast.of(jobs, siteOrder, settling.keys.toSet(), focusId)
+    val cast = Cast.of(jobs, settling.keys.toSet(), focusId)
     val close = cast.all.firstOrNull { it.id == focusId }
     val shown = if (close != null) listOf(close) + cast.all.filter { it.id != close.id } else cast.all
 
@@ -459,26 +457,17 @@ private fun Speed(layout: NowLayout, bytes: Long) {
     val density = LocalDensity.current
     val (number, unit) = speedWords(bytes)
     val room = layout.speedRight - 10 * density.density
-    // 0.55 of its size is about one digit; three of them and a unit above always fit.
+    // 0.55 of its size is about one digit; three of them and the unit below always fit.
     val size = minOf(93f * layout.k, room / (0.56f * number.sumOf { if (it == '.') 5.0 else 10.0 }.toFloat() / 10f))
     val text = with(density) { size.toSp() }
     Column(
         Modifier
             .layout { measurable, limits ->
                 val placed = measurable.measure(limits.copy(minWidth = 0))
-                layout(0, 0) { placed.place((layout.speedRight - placed.width).roundToInt(), (layout.narrowsY + 26 * layout.k - placed.height).roundToInt()) }
+                layout(0, 0) { placed.place((layout.speedRight - placed.width).roundToInt(), (layout.narrowsY + 38 * layout.k - placed.height).roundToInt()) }
             }
             .clearAndSetSemantics { contentDescription = "Speed $number $unit" },
     ) {
-        Text(
-            unit,
-            style = MaterialTheme.typography.titleMedium,
-            color = GrabbitColors.Text,
-            // Words never lie on moving water without a patch of paper.
-            modifier = Modifier
-                .absoluteOffset { IntOffset(0, (18 * layout.k).roundToInt()) }
-                .clip(RoundedCornerShape(6.dp)).background(GrabbitColors.Bg).padding(horizontal = 4.dp),
-        )
         Text(
             number,
             style = TextStyle(
@@ -488,6 +477,13 @@ private fun Speed(layout: NowLayout, bytes: Long) {
             color = GrabbitColors.Text,
             maxLines = 1,
             softWrap = false,
+        )
+        Text(
+            unit,
+            style = MaterialTheme.typography.titleMedium,
+            color = GrabbitColors.Text,
+            maxLines = 1,
+            modifier = Modifier.align(Alignment.End).padding(end = 4.dp),
         )
     }
 }
@@ -503,7 +499,7 @@ private fun Pace(layout: NowLayout, preset: String, onChange: (String) -> Unit) 
     val side = ((room - 98.dp * density.fontScale) / 6).coerceIn(3.dp, 11.dp)
     Column(
         Modifier
-            .absoluteOffset { IntOffset(4.dp.roundToPx(), (layout.narrowsY + 18 * layout.k).roundToInt()) }
+            .absoluteOffset { IntOffset(4.dp.roundToPx(), (layout.narrowsY + 40 * layout.k).roundToInt()) }
             .width(room),
     ) {
         Row {

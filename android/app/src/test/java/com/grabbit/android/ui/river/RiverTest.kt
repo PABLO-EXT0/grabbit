@@ -148,12 +148,12 @@ class RiverTest {
     @Test fun `now shows running ones, then those held up, and counts the rest`() {
         val jobs = listOf(job(9, JobStatus.RUNNING), job(3, JobStatus.DONE), job(4, JobStatus.CANCELLED), job(5, JobStatus.QUEUED), job(6, JobStatus.DONE)) +
             (20L..29L).map { job(it, if (it % 2 == 0L) JobStatus.PAUSED else JobStatus.FAILED) } + job(1, JobStatus.RUNNING)
-        val cast = Cast.of(jobs, emptyList(), emptySet(), null)
+        val cast = Cast.of(jobs, emptySet(), null)
         assertEquals(listOf(1L, 9L), cast.run.map { it.id })
         assertEquals(4, cast.held.size)
         assertEquals(6, cast.more)
         assertEquals(1, cast.waiting)
-        val settling = Cast.of(jobs, emptyList(), setOf(5L, 6L), 29L)
+        val settling = Cast.of(jobs, setOf(5L, 6L), 29L)
         assertEquals(listOf(1L, 5L, 6L, 9L), settling.run.map { it.id })
         assertTrue(settling.held.any { it.id == 29L })
         assertEquals(0, settling.waiting)
