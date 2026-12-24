@@ -143,6 +143,7 @@ class NowPage(QWidget):
     remove = Signal(int)
     clear = Signal()  # everything that waits
     library = Signal()
+    listing = Signal()  # the plain list is wanted
     to_link = Signal(str)  # the link field is wanted; with this text if there is any
     dropped = Signal()  # never mind the typed links
     submitted = Signal()
@@ -369,6 +370,9 @@ class NowPage(QWidget):
 
     def _on_library(self) -> None:
         self.library.emit()
+
+    def _on_list(self) -> None:
+        self.listing.emit()
 
     def _on_link(self) -> None:
         self.to_link.emit("")

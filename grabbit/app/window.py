@@ -470,6 +470,7 @@ class MainWindow(QMainWindow):
         now.remove.connect(self._stage_remove)
         now.clear.connect(self._clear_waiting)
         now.library.connect(self._to_library)
+        now.listing.connect(partial(self.show_list, True))
         now.to_link.connect(self._to_link)
         now.submitted.connect(self._quick_add)
         now.picked.connect(self._quality_picked)
