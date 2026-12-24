@@ -209,6 +209,10 @@ class River(QObject):
         self.asked.emit("options", ())
 
     @Slot()
+    def shuffle(self) -> None:
+        self.asked.emit("shuffle", ())
+
+    @Slot()
     def clearWaiting(self) -> None:  # noqa: N802
         self.asked.emit("clear", ())
 
