@@ -1,0 +1,23 @@
+{
+  "manifest_version": 2,
+  "name": "Grabbit video finder",
+  "version": "1.0",
+  "browser_specific_settings": { "gecko": { "id": "videos@grabbit.android" } },
+  "permissions": [
+    "<all_urls>",
+    "webRequest",
+    "cookies",
+    "tabs",
+    "nativeMessaging",
+    "nativeMessagingFromContent",
+    "geckoViewAddons"
+  ],
+  "background": { "scripts": ["media.js", "background.js"] },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["bridge.js", "video_button.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

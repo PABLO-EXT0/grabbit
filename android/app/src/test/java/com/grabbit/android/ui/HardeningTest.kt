@@ -16,10 +16,10 @@ import javax.xml.parsers.DocumentBuilderFactory
 class HardeningTest {
     private val main = File("src/main")
 
-    @Test fun webViewDebuggingIsForDebugBuildsOnly() {
-        val calls = main.walk().filter { it.extension == "kt" }
-            .flatMap { f -> f.readLines().filter { "setWebContentsDebuggingEnabled" in it } }.map { it.trim() }.toList()
-        assertEquals(listOf("WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)"), calls)
+    @Test fun remoteDebuggingOfPagesIsForDebugBuildsOnly() {
+        val calls = main.walk().filter { it.extension == "kt" }.flatMap { it.readLines() }.map { it.trim() }
+            .filter { "remoteDebuggingEnabled" in it || "setWebContentsDebuggingEnabled" in it }.toList()
+        assertEquals(listOf(".remoteDebuggingEnabled(BuildConfig.DEBUG)"), calls)
     }
 
     @Test fun nothingIsBackedUpOrTransferred() {

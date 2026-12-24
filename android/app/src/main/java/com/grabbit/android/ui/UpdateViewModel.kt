@@ -39,7 +39,9 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         viewModelScope.launch {
-            if ((getApplication<Application>() as GrabbitApp).settingsRepository.settings.first().checkUpdates) {
+            if (BuildConfig.UPDATES_ENABLED &&
+                (getApplication<Application>() as GrabbitApp).settingsRepository.settings.first().checkUpdates
+            ) {
                 check(manual = false)
             }
         }
@@ -47,7 +49,7 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
 
     /** At startup only a newer version is worth a word; a manual check always answers. */
     fun check(manual: Boolean = true) {
-        if (_state.value.busy) return
+        if (!BuildConfig.UPDATES_ENABLED || _state.value.busy) return
         _state.value = UpdateState(busy = true, status = if (manual) "Checking…" else null)
         viewModelScope.launch {
             _state.value = try {
@@ -66,6 +68,7 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
 
     fun install() {
         val release = _state.value.release ?: return
+        if (!BuildConfig.UPDATES_ENABLED) return
         if (_state.value.busy) return
         _state.update { it.copy(busy = true, prompt = false, status = "Downloading…") }
         viewModelScope.launch {
