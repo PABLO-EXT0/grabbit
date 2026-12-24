@@ -25,6 +25,8 @@ import com.grabbit.android.core.Categories
 import com.grabbit.android.core.KvsPage
 import com.grabbit.android.data.model.JobKind
 import com.grabbit.android.data.prefs.GrabbitSettings
+import com.grabbit.android.engine.LinkLook
+import com.grabbit.android.engine.LinkLooker
 import com.grabbit.android.engine.PlaylistExtractor
 import com.grabbit.android.engine.PlaylistResult
 import com.grabbit.android.service.BatchItem
@@ -638,6 +640,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun pauseJob(id: Long) = downloadManager.pause(id)
     fun resumeJob(id: Long) = downloadManager.resume(id)
+    fun goFirst(id: Long) = downloadManager.goFirst(id)
+    val goFirst: StateFlow<List<Long>> = downloadManager.memory.goFirst
+
+    /** What a link leads to, for the sheet that adds it; null when that cannot be told. */
+    suspend fun look(url: String): LinkLook? {
+        if (heldForWifi.value) return null
+        app.awaitEngine()
+        return LinkLooker.look(app, app.httpClient, url)
+    }
+
     fun pauseAll() = downloadManager.pauseAll()
     fun resumeAll() = downloadManager.resumeAll()
     fun pauseSelected(ids: Set<Long>) = downloadManager.pauseJobs(ids)

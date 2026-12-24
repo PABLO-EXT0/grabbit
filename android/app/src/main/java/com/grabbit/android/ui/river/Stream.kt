@@ -107,6 +107,12 @@ internal class Strand(val i: Int, random: Random) {
     var thick = 1f
     var snap = 0f
     var snapped = false
+
+    /** It breaks, and its lower half jumps aside. */
+    fun snapBack(force: Float) {
+        for (k in POINTS / 2 until POINTS - 1) v[k] += (if (stray > 0) 1 else -1) * force
+        awake = 1.6f
+    }
 }
 
 /**

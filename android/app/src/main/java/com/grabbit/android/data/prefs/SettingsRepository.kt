@@ -12,6 +12,7 @@ import com.grabbit.android.core.ListPrefs
 import com.grabbit.android.core.Quality
 import com.grabbit.android.core.SortKey
 import com.grabbit.android.core.StatusFilter
+import com.grabbit.android.engine.SpeedLimit
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -101,7 +102,7 @@ class SettingsRepository(private val context: Context) {
                 ?.filter { it.isNotEmpty() }
                 ?.distinct()
                 ?: emptyList(),
-            speedPreset = prefs[Keys.SPEED_PRESET]?.takeIf { it in SPEED_PRESETS } ?: "full",
+            speedPreset = SpeedLimit.known(prefs[Keys.SPEED_PRESET]),
             defaultSiteConcurrent = (prefs[Keys.DEFAULT_SITE_CONCURRENT] ?: 0).coerceIn(0, 10),
             siteConcurrency = parseSiteConcurrency(prefs[Keys.SITE_CONCURRENCY])
         )
@@ -145,8 +146,7 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setSpeedPreset(preset: String) {
-        val normalized = preset.trim().lowercase().takeIf { it in SPEED_PRESETS } ?: "full"
-        context.dataStore.edit { it[Keys.SPEED_PRESET] = normalized }
+        context.dataStore.edit { it[Keys.SPEED_PRESET] = SpeedLimit.known(preset) }
     }
 
     suspend fun setDefaultSiteConcurrent(limit: Int) {
@@ -231,6 +231,5 @@ class SettingsRepository(private val context: Context) {
     private companion object {
         // 0 was already taken: it is how "best available" is stored.
         const val AUDIO_STORED = -2
-        val SPEED_PRESETS = setOf("full", "half", "quiet")
     }
 }

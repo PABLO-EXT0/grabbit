@@ -246,6 +246,14 @@ class DownloadManager(
         }
     }
 
+    /** Puts a waiting download at the head of the queue: it is the next to start. */
+    fun goFirst(jobId: Long) {
+        scope.launch {
+            memory.addGoFirst(jobId, dao.getPendingJobs().mapTo(HashSet()) { it.id })
+            pumpQueue()
+        }
+    }
+
     fun pauseAll() {
         scope.launch {
             tasks.mutex.withLock {
@@ -604,7 +612,7 @@ class DownloadManager(
                 }
                 val offline = !online
                 val pending = dao.getPendingJobs()
-                val orderedPending = SiteQueueOps.sortBySitePriority(pending, siteOrder)
+                val orderedPending = SiteQueueOps.queueOrder(pending, siteOrder, memory.goFirst.value)
                 _heldForWifi.value = held && pending.isNotEmpty()
                 val availableSlots = if (held || offline) 0 else (settings.maxConcurrent - tasks.size).coerceAtLeast(0)
 
@@ -965,6 +973,14 @@ object SiteQueueOps {
 
     fun sortBySitePriority(jobs: List<DownloadJob>, siteOrder: List<String>): List<DownloadJob> =
         jobs.sortedWith(compareBy({ siteRank(hostOf(it), siteOrder) }, { it.id }))
+
+    /** The order the queue starts in: those told to go first, then by the sites' order. */
+    fun queueOrder(jobs: List<DownloadJob>, siteOrder: List<String>, first: List<Long>): List<DownloadJob> {
+        val sites = siteOrder.withIndex().associate { (i, site) -> normalizeSiteHost(site) to i }
+        val place = first.withIndex().associate { (i, id) -> id to i }
+        return jobs.map { Triple(it, place[it.id] ?: Int.MAX_VALUE, if (sites.isEmpty()) 0 else sites[hostOf(it)] ?: Int.MAX_VALUE) }
+            .sortedWith(compareBy({ it.second }, { it.third }, { it.first.id })).map { it.first }
+    }
 }
 
 data class BatchItem(

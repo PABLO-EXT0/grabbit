@@ -56,7 +56,19 @@ object SpeedLimit {
     fun rateFor(preset: String): Long = when (preset) {
         "half" -> 5 * MIB
         "quiet" -> 1536L * 1024
-        else -> 0L
+        else -> preset.removePrefix(OWN).toLongOrNull()?.takeIf { preset.startsWith(OWN) && it >= LEAST } ?: 0L
+    }
+
+    private const val OWN = "own-"
+    private const val LEAST = 64L * 1024
+
+    /** The setting for a limit of its own, set with the banks on Now. */
+    fun preset(limit: Long): String = OWN + limit.coerceAtLeast(LEAST)
+
+    /** What is stored: one of the named settings, a limit of its own, or full speed for anything else. */
+    fun known(preset: String?): String {
+        val name = preset.orEmpty().trim().lowercase()
+        return if (rateFor(name) > 0) name else "full"
     }
 
     val shared = TokenBucket()

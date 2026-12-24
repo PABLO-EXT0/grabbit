@@ -69,9 +69,9 @@ internal class StreamMesh {
 
     /**
      * [unit] as in [Bed]; [pixel] is how many units of the drawing surface one screen pixel is, and sets
-     * how soft the edges are.
+     * how soft the edges are. [each] gives every strand an ink of its own.
      */
-    fun fill(stream: Stream, tones: Tones, unit: Float, density: Float, pixel: Float = 1f) {
+    fun fill(stream: Stream, tones: Tones, unit: Float, density: Float, pixel: Float = 1f, each: Array<Tones>? = null) {
         n = 0
         val e = 0.6f * pixel
         val s0 = stream.tail * stream.length / unit
@@ -93,9 +93,10 @@ internal class StreamMesh {
                 skip(PER_STRAND, x[0], y[0])
                 continue
             }
-            val rgb = tones.rgb[st.tone]
-            val lit = if (big > 1.1f) tones.lit[st.tone] else rgb
-            val shade = if (big > 1.1f) tones.shade[st.tone] else rgb
+            val own = if (each != null) each[i % each.size] else tones
+            val rgb = own.rgb[st.tone]
+            val lit = if (big > 1.1f) own.lit[st.tone] else rgb
+            val shade = if (big > 1.1f) own.shade[st.tone] else rgb
             for (r in 0 until ROWS) {
                 row(st, r)
                 val s = s0 + step * r
