@@ -1378,6 +1378,12 @@ class MainWindow(QMainWindow):
         """The session is ending: let the window close."""
         self._quitting = True
 
+    def keyPressEvent(self, event) -> None:
+        if event.text() == "/":  # nobody was typing: to the link field
+            self._to_link("")
+        else:
+            super().keyPressEvent(event)
+
     def closeEvent(self, event) -> None:
         store = self.service.settings.store
         store.setValue("window/geometry", self.saveGeometry())
