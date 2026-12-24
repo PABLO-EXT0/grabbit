@@ -146,7 +146,7 @@ object SegmentedDownloader {
     ): File {
         // Finished earlier but not saved to Downloads: only the saving is left.
         finishedFile(workDir)?.let { return it }
-        val net = Net(httpClient, job.url, cookieFor)
+        val net = Net(httpClient, job.url, cookieFor, fromBrowser = BrowserSession.HEADER in parseHeaders(job.headersJson))
         // identity: transparent gzip would make Content-Length and byte offsets meaningless.
         val headers = parseHeaders(job.headersJson)
             .filterKeys { !it.equals("Range", true) && !it.equals("If-Range", true) && it != BrowserSession.HEADER } +
@@ -486,6 +486,7 @@ object SegmentedDownloader {
         private val origin: String,
         private val cookieFor: (String) -> String?,
         private val savedFor: (String) -> String? = { Cookies.saved(it) },
+        private val fromBrowser: Boolean = false,
     ) {
         private val plain = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
 
@@ -509,8 +510,9 @@ object SegmentedDownloader {
                     }
                 }
                 if (!cookie) {
-                    // Saved sign-in cookies go to their own host on any hop; the browser's only after a redirect.
-                    val extra = if (hop > 0 && referer) cookieFor(current) else savedFor(current)
+                    // Saved sign-in cookies go to their own host on any hop; the browser's too for a download started
+                    // there, else only after a redirect. Each hop gets only what belongs to its own address.
+                    val extra = if (fromBrowser || (hop > 0 && referer)) cookieFor(current) else savedFor(current)
                     extra?.takeIf { it.isNotBlank() }?.let { b.header("Cookie", it); cookie = true }
                 }
                 if (headers.keys.none { it.equals("Accept", true) }) b.header("Accept", "*/*")
