@@ -40,11 +40,6 @@ android {
             "\"${findProperty("updateUrl") ?: "https://api.github.com/repos/PABLO-EXT0/grabbit/releases/latest"}\""
         )
 
-        // Off only in the geckotest build, which must never offer or install the real Grabbit.
-        buildConfigField("boolean", "UPDATES_ENABLED", "true")
-        // The folder under Downloads that finished files are saved in.
-        buildConfigField("String", "DOWNLOAD_ROOT", "\"Grabbit\"")
-
         ndk {
             abiFilters += testAbi // each further ABI adds ~100 MB with GeckoView
         }
@@ -76,17 +71,6 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-        }
-        // The GeckoView test copy: installs beside the real Grabbit, minified like a release, debug-key signed.
-        create("geckotest") {
-            initWith(getByName("release"))
-            matchingFallbacks += "release"
-            applicationIdSuffix = ".geckotest"
-            versionNameSuffix = "-geckotest"
-            signingConfig = signingConfigs.getByName("debug")
-            buildConfigField("boolean", "UPDATES_ENABLED", "false")
-            buildConfigField("String", "UPDATE_URL", "\"\"")
-            buildConfigField("String", "DOWNLOAD_ROOT", "\"Grabbit Test\"")
         }
     }
 

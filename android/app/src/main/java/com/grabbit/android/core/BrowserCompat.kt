@@ -255,8 +255,8 @@ object BrowserOptions {
     var userAgentMode: UserAgentMode = UserAgentMode.DESKTOP_CHROME
     var videoButtons: Boolean = true
 
-    /** GeckoView browser: true asks sites for their desktop layout. */
-    var desktopSite: Boolean = false
+    /** True asks sites for their desktop layout, the default. */
+    var desktopSite: Boolean = true
     var darkPageTheme: Boolean = false
 
     /** false = the WebView is forced onto the software layer (LAYER_TYPE_SOFTWARE). */
