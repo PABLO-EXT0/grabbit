@@ -146,6 +146,7 @@ class NowPage(QWidget):
     move = Signal(int, int)  # a waiting download, and its new place in line from 0
     remove = Signal(int)
     clear = Signal()  # everything that waits
+    shuffle = Signal()  # ...to be put in a random order
     library = Signal()
     listing = Signal()  # the plain list is wanted
     to_link = Signal(str)  # the link field is wanted; with this text if there is any
@@ -362,6 +363,9 @@ class NowPage(QWidget):
 
     def _on_remove(self, job_id: int) -> None:
         self.remove.emit(job_id)
+
+    def _on_shuffle(self) -> None:
+        self.shuffle.emit()
 
     def _on_clear(self) -> None:
         self.clear.emit()

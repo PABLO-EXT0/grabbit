@@ -154,7 +154,8 @@ def _handle(body: bytes) -> dict:
     if kind == "version":
         return {"ok": True, "extension": extension_version()}
     if kind in ("add", "add_many", "playlist", "prioritize_site") or (
-        kind == "links_wanted" and message.get("peek")
+        # the extension's once-a-minute look says start=false: it must not open a closed app
+        kind == "links_wanted" and message.get("peek") and message.get("start") is not False
     ):
         return forward(message)
     if kind in (
