@@ -115,8 +115,9 @@ internal class River {
     /** True while anything has yet to come to rest. */
     val moving: Boolean
         get() {
+            if (still) return false
             if (awake > 0f || ghosts.isNotEmpty() || bed.rings.isNotEmpty() || touching || trail > 0f || !gap.still) return true
-            if (idle.alpha > 0.01f && (idle.restless || !idleOn)) return true
+            if (if (idleOn) idle.alpha < 1f || idle.restless else idle.alpha > 0.012f) return true
             for (i in items.indices) {
                 val it = items[i]
                 if (it.gone || !it.vessel.still) return true
@@ -201,6 +202,7 @@ internal class River {
         val first = fresh
         fresh = false
         if (still || first) settle(first)
+        if (first && !still) idle.alpha = 0f // the list may only not have been read yet
     }
 
     /** A picture can be ready before its file has a place. */
@@ -210,6 +212,7 @@ internal class River {
         pictures[id] = picture
         items.firstOrNull { it.id == id && !it.gone }?.vessel?.picture(picture)
         awake = max(awake, 0.1f)
+        if (still) frame++
     }
 
     /** Runs ahead, unseen, until everything lies where it belongs. */
@@ -270,6 +273,7 @@ internal class River {
         held -= dx / (if (left) 0.62f else -0.38f)
         gap.to = held.coerceIn(20 * l.unit, l.gapFull * 1.03f)
         awake = max(awake, 1f)
+        if (still) settle(false)
         return ((gap.to - 20 * l.unit) / (l.gapFull - 20 * l.unit)).coerceIn(0f, 1f)
     }
 
@@ -279,6 +283,7 @@ internal class River {
         gap.c = 19f
         gap.to = gapFor(opening)
         awake = max(awake, 1f)
+        if (still) settle(false)
     }
 
     private val knife = FloatArray(48)
@@ -351,12 +356,14 @@ internal class River {
         val s = item.stream ?: return false
         item.pulled = ((y - s.fromY) / (s.toY - s.fromY)).coerceIn(0.08f, 1f)
         awake = max(awake, 1f)
+        if (still) settle(false)
         return item.pulled > 0.45f
     }
 
     fun drop(id: Long) {
         items.firstOrNull { it.id == id }?.pulled = -1f
         awake = max(awake, 1f)
+        if (still) settle(false)
     }
 
     /** Where a held download's loose end is; x is NaN when it has none. */
@@ -611,7 +618,7 @@ internal class River {
         val on = idleOn && ghosts.isEmpty()
         s.alpha += ((if (on) 1f else 0f) - s.alpha) * ease(dt, if (on) 0.5f else 0.15f)
         if (on && s.alpha > 0.995f) s.alpha = 1f
-        if (s.alpha < 0.012f) return
+        if (!on && s.alpha < 0.012f) return
         s.fromY = -30 * l.unit
         s.fromX = l.width * 0.5f
         s.swing = 160 * l.unit
