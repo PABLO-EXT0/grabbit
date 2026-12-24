@@ -1,5 +1,6 @@
 """What the window (and, from Phase 4, IPC) asks the application to do."""
 
+import json
 import os
 from collections.abc import Mapping
 from contextlib import suppress
@@ -32,6 +33,19 @@ class Settings:
     @folder.setter
     def folder(self, value: Path | str) -> None:
         self.store.setValue("folder", str(Path(value).expanduser().absolute()))
+
+    @property
+    def takeovers(self) -> dict[int, str]:
+        """Unfinished downloads taken over from a browser: job id to address."""
+        try:
+            stored = json.loads(str(self.store.value("takeovers", "{}")))
+            return {int(job_id): str(url) for job_id, url in stored.items()}
+        except (ValueError, AttributeError):
+            return {}
+
+    @takeovers.setter
+    def takeovers(self, value: dict[int, str]) -> None:
+        self.store.setValue("takeovers", json.dumps(value))
 
     @property
     def auto_update(self) -> bool:
@@ -219,6 +233,23 @@ class AppService:
     def has_entry(self, entry: Entry, listed: set[str]) -> bool:
         """Whether this video, in any quality, is among `listed()`."""
         return any(_bare(url) in listed for url in (entry.url, *(v[1] for v in entry.variants)))
+
+    def note_takeover(self, job_id: int) -> None:
+        """Remember a download the browser handed over, until the user was told where it went."""
+        self.settings.takeovers = self.settings.takeovers | {job_id: self.manager.get(job_id).url}
+
+    def saved_takeovers(self, jobs: list[Job]) -> list[Job]:
+        """Handed-over downloads among `jobs` that have finished, each returned once."""
+        waiting = self.settings.takeovers
+        if not waiting:
+            return []
+        # a removed job's number can be given to another: the address has to match too
+        mine = {job.id: job for job in jobs if waiting.get(job.id) == job.url}
+        done = [job for job in mine.values() if job.status == "done"]
+        left = {job_id: waiting[job_id] for job_id, job in mine.items() if job.status != "done"}
+        if left != waiting:
+            self.settings.takeovers = left
+        return done
 
     def jobs(self) -> list[Job]:
         return self.manager.list()

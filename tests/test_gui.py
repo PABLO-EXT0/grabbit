@@ -2,6 +2,7 @@
 
 import asyncio
 import gc
+import json
 import os
 import shutil
 import signal
@@ -11,6 +12,7 @@ import threading
 import time
 import weakref
 from contextlib import suppress
+from pathlib import Path
 
 import pytest
 
@@ -27,9 +29,11 @@ from PySide6.QtWidgets import (
     QPushButton,
 )
 
+from grabbit.app import reveal
 from grabbit.app import window as columns
 from grabbit.app.__main__ import run
 from grabbit.app.dialogs import AddDialog, QualityDialog, SettingsDialog
+from grabbit.app.ipc_server import _answer
 from grabbit.app.service import AppService, Settings
 from grabbit.app.window import MainWindow
 from grabbit.core.api import Manager
@@ -287,6 +291,8 @@ async def test_removing_a_finished_job_asks_and_keeps_the_file(
 
 async def test_open_folder(window, service, file_server, tmp_path, monkeypatch):
     opened = []
+    # as on a desktop whose file manager cannot select a file: the folder opens
+    monkeypatch.setattr("grabbit.app.window.select_file", lambda path, failed: failed())
     monkeypatch.setattr(
         QDesktopServices,
         "openUrl",
@@ -534,3 +540,82 @@ async def test_duplicate_url_open_existing_selects_the_row(window, service, file
     dialog.duplicate_box.button(QMessageBox.StandardButton.Open).click()
     assert len(service.jobs()) == 1
     assert window._selected() == [service.jobs()[0].id]
+
+
+# --- a download taken over from the browser says where it went
+
+
+@pytest.fixture
+def selected(monkeypatch):
+    shown = []
+    monkeypatch.setattr(columns, "select_file", lambda path, failed: shown.append(path))
+    return shown
+
+
+def add(service, url, **extra):
+    message = {"type": "add", "url": url, "kind": "file", "filename": "big.bin", **extra}
+    reply = _answer(service, lambda: None, lambda url: None, json.dumps(message).encode())
+    assert reply["ok"], reply
+    return reply["id"]
+
+
+async def test_card_says_where_a_taken_over_file_went(window, service, file_server, selected):
+    told = []
+    window.notify.connect(lambda title, text: told.append(text))
+    job_id = add(service, file_server.url("1mb.bin"), takeover=True)
+    await until(lambda: window.saved_card is not None and window.saved_card.isVisible())
+    path = service.manager.get(job_id).path
+    assert "big.bin" in window.saved_card.title.text()
+    assert path.parent.name in window.saved_card.where.text()
+    assert len(told) == 1 and "saved in" in told[0]
+    assert service.settings.takeovers == {}
+    window.saved_card.folder_button.click()
+    assert selected == [path]
+    assert not window.saved_card.isVisible()
+
+
+async def test_other_downloads_show_no_card(window, service, file_server):
+    add(service, file_server.url("1mb.bin"))
+    await until(lambda: status_is(window, "done"))
+    window.refresh()
+    assert window.saved_card is None
+
+
+async def test_a_reused_number_is_not_the_takeover(window, service, file_server):
+    service.settings.takeovers = {1: "https://example.invalid/removed.bin"}
+    add(service, file_server.url("1mb.bin"))
+    await until(lambda: status_is(window, "done"))
+    window.refresh()
+    assert window.saved_card is None
+    assert service.settings.takeovers == {}
+
+
+async def test_folder_opens_when_no_file_manager_can_select(
+    window, service, file_server, tmp_path, monkeypatch
+):
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url) or True)
+    monkeypatch.setattr(columns, "select_file", lambda path, failed: failed())
+    add(service, file_server.url("1mb.bin"))
+    await until(lambda: status_is(window, "done"))
+    window.table.selectRow(0)
+    window.folder_action.trigger()
+    assert [Path(url.toLocalFile()) for url in opened] == [tmp_path / "downloads"]
+
+
+def test_select_file_without_a_session_bus(qapp, tmp_path, monkeypatch):
+    from PySide6.QtDBus import QDBusConnection
+
+    monkeypatch.setattr(reveal, "WINDOWS", False)  # the D-Bus way, wherever this runs
+    monkeypatch.setattr(QDBusConnection, "isConnected", lambda self: False)
+    failed = []
+    reveal.select_file(tmp_path / "a", lambda: failed.append(True))
+    assert failed == [True]
+
+
+def test_select_file_asks_explorer_on_windows(tmp_path, monkeypatch):
+    ran, path = [], tmp_path / "a file, 1.mp4"
+    monkeypatch.setattr(reveal, "WINDOWS", True)
+    monkeypatch.setattr(reveal.subprocess, "Popen", ran.append)
+    reveal.select_file(path, lambda: ran.append("failed"))
+    assert ran == [f'explorer /select,"{os.path.normpath(path)}"']

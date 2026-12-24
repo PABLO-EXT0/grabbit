@@ -109,6 +109,7 @@ export async function takeOver(download, posted, clock = { sleep: sleeping, now:
     reply = await sendToApp({
       url,
       kind: "file",
+      takeover: true, // the app says where it saved the file
       filename,
       pageUrl: download.referrer,
       userAgent: navigator.userAgent,
