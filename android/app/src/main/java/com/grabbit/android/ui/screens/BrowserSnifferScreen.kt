@@ -487,6 +487,9 @@ fun BrowserSnifferScreen(
         ) { Text("Removes history, cookies and site data, and closes the tabs, so you are signed out of sites. Bookmarks, add-ons and downloads stay.") }
     }
 
+    // A page's alert or list, and the question before an add-on is installed.
+    GeckoEngine.prompt?.takeIf { visible }?.let { PromptDialog(it) { GeckoEngine.prompt = null } }
+
     val popup = GeckoEngine.addOns.popup
     if (visible && popup != null) {
         Dialog(
