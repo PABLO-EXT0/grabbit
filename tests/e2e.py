@@ -39,6 +39,7 @@ def isolate(home: Path) -> None:
         "XDG_RUNTIME_DIR": str(home / "run"),
         "QT_QPA_PLATFORM": "offscreen",
         "GRABBIT_NO_UPDATE_CHECK": "1",  # never ask the real GitHub
+        "GRABBIT_NO_TOOL_DOWNLOAD": "1",
     }
 
 
