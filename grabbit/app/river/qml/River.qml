@@ -54,13 +54,16 @@ Rectangle {
     }
     function read() {
         const next = JSON.parse(river.state);
+        if (!next.run) return; // nothing has been told yet
         world = next;
         World.take(next);
         nudge();
     }
     // when no frames run (hidden, still water), one step shows what is new
-    function nudge() { if (!frames.running) settle.restart(); idleFor = 0; }
-    Timer { id: settle; interval: 0; onTriggered: { if (frames.running) return; if (root.width >= 10) World.still(); if (!root.gpu) still.draw(World.drawing()); } }
+    function nudge() { if (!opened && width >= 10 && world.waiting !== undefined) { opened = true; rest(); } if (!frames.running) settle.restart(); idleFor = 0; }
+    property bool opened: false // the first picture is whole from the start
+    function rest() { if (width >= 10) World.still(); if (!gpu) still.draw(World.drawing()); }
+    Timer { id: settle; interval: 0; onTriggered: if (!frames.running) root.rest() }
 
     function measure() {
         if (width < 10 || height < 10) return;

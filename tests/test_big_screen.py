@@ -8,7 +8,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QBuffer, QByteArray, QEvent, QSize, Qt
+from PySide6.QtCore import QBuffer, QByteArray, QEvent, Qt
 from PySide6.QtGui import QImage, QKeyEvent
 from PySide6.QtWidgets import QApplication, QMenu
 
@@ -241,60 +241,50 @@ async def test_oversized_pages_are_cut_and_oversized_pictures_refused(
 
 def test_now_page_with_nothing_one_and_many(idle, manager):
     idle.refresh()
-    assert idle.now.title.text == "Nothing on yet"
-    assert idle.now.deck.isHidden() and idle.now.scroll.isHidden()
+    assert idle.now.state["nothing"] == "Paste a link, and it becomes a stream."
+    assert idle.now.state["run"] == idle.now.state["held"] == idle.now.state["shelf"] == []
 
     one = add(manager, "first_video.mp4", status="paused", size=100, downloaded=40)
     idle.refresh()
-    assert idle.now.title.text == "first video"
-    assert idle.now.main.text() == "Resume" and len(idle.now.film.shows) == 1
+    [held] = idle.now.state["held"]
+    assert (held["title"], held["percent"], held["status"]) == ("first video", "40", "paused")
+    assert not idle.now.state["nothing"]
+    idle.focus_job(one)
 
     two = add(manager, "second.mp4", status="running")
-    add(manager, "third.mp4", status="failed", error="No luck")
+    three = add(manager, "third.mp4", status="failed", error="No luck")
+    four = add(manager, "fourth.mp4")
     idle.refresh()
-    assert [show.id for show in idle.now.film.shows][:2] == [two, one]  # running first
-    assert idle.focus_id == one  # what was on stays on
-
-
-def test_arrows_move_along_the_strip_and_focus_survives_a_refresh(idle, manager):
-    jobs = [add(manager, f"{n}.mp4") for n in range(3)]
-    idle.refresh()
-    idle.focus_job(jobs[0])
-    film = idle.now.film
-    film.setFocus()
-    press(film, Qt.Key.Key_Right)
-    assert idle.focus_id == jobs[1] == film.current
-    press(film, Qt.Key.Key_Right)
-    press(film, Qt.Key.Key_Right)  # the end: it stays
-    assert idle.focus_id == jobs[2]
-    press(film, Qt.Key.Key_Left)
-    add(manager, "new.mp4")
-    idle.refresh()
-    assert idle.focus_id == jobs[1] and idle.focusWidget() is film
+    state = idle.now.state
+    assert [job["id"] for job in state["run"]] == [two]
+    assert [(job["id"], job["why"]) for job in state["held"]][0] == (three, "No luck")
+    assert [job["id"] for job in state["shelf"]] == [four]
+    assert idle.focus_id == one == state["closer"]["id"]  # what was looked at stays
 
 
 @pytest.mark.parametrize("name", ["movie.mp4", "live.m3u8"])
 def test_a_typed_link_offers_qualities_and_is_queued_as_its_kind(idle, manager, name):
     idle.quick_url.setText(DEAD + name)
-    assert not idle.now.finder.isHidden() and idle.now.deck.isHidden()
-    [choice] = [b for b in idle.now.quality.buttons() if b.property("quality") == 720]
-    choice.click()
-    idle.now.grab.click()
+    found = idle.now.found
+    assert found["links"] == 1 and 720 in [each["value"] for each in found["qualities"]]
+    idle.now.river.pick(720)
+    assert idle.now.found["chosen"] == 720
+    idle.now.river.take()
     [job] = manager.list()
     expected = link_kind(DEAD + name)
     assert job.max_height == 720 and (expected is None or job.kind == expected)
-    assert idle.quick_url.text() == "" and idle.focus_id == job.id
+    assert idle.quick_url.text() == "" and idle.now.found == {}
 
 
-def test_the_big_picture_and_the_list_swap(idle, manager):
+def test_the_river_and_the_list_swap(idle, manager):
     add(manager, "a.mp4")
     idle.refresh()
-    idle.list_btn.click()
+    idle.list_action.trigger()
     assert idle.downloads.currentWidget() is idle.list_view and idle.focusWidget() is idle.table
     assert idle.focusWidget() not in idle.chip.values()
-    assert not idle.backdrop.lit
+    assert not idle.now.river.awake
     idle.toggle_list()
-    assert idle.downloads.currentWidget() is idle.now and idle.backdrop.lit
+    assert idle.downloads.currentWidget() is idle.now
 
 
 def menu_of(window, where):
@@ -433,17 +423,3 @@ def test_compress_drops_a_video_that_left_the_list(idle, manager, tmp_path):
     manager._db.delete(job)
     idle.refresh()
     assert idle.compress_page.grid.tiles == []
-
-
-def test_the_percent_fits_in_the_lowest_window(idle, manager, qapp):
-    job_id = add(manager, "a.mp4")
-    manager._db.update(job_id, status="paused", size=1000, downloaded=610)
-    idle.show()
-    idle.refresh()
-    idle.focus_job(job_id)
-    for size in (idle.minimumSize(), QSize(820, 420), QSize(1280, 800)):
-        idle.resize(size)
-        qapp.processEvents()
-        number = idle.now.percent
-        assert number.isVisible() and number.height() >= number.sizeHint().height(), size
-        assert idle.now.title.geometry().bottom() <= idle.now.state.geometry().top(), size

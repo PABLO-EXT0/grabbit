@@ -5,7 +5,7 @@
 import asyncio
 from dataclasses import replace
 
-from PySide6.QtCore import QMimeData, QUrl
+from PySide6.QtCore import QEvent, QMimeData, QUrl
 from PySide6.QtWidgets import QApplication
 
 from grabbit.app import theme
@@ -66,22 +66,30 @@ def test_theme_setting_is_applied_live(qapp, service):
     w.close()
 
 
-def test_seven_pages_along_the_top_and_compact_when_narrow(qapp, service):
+def test_seven_pages_in_reach_and_compact_when_narrow(qapp, service):
     expected = ("downloads", "history", "playlists", "compress", "sites", "scheduler", "settings")
     w = MainWindow(service)
-    assert tuple(w.nav_button) == expected
     assert set(expected) <= set(w.PAGES)
+    menu = w.shore_menu()
+    names = [action.text() for action in menu.actions()]
+    menu.deleteLater()
+    QApplication.sendPostedEvents(menu, QEvent.Type.DeferredDelete)  # before its window goes
+    assert {"Playlists", "Compress", "Sites", "Schedule", "Settings"} <= set(names)
+    assert list(w.shore.line.stops) == ["waiting", "downloads", "history"]
+    w.shore.line.stops["history"].click()
+    assert w.pages.currentIndex() == w.PAGES["history"]
+    w.shore.line.stops["downloads"].click()
+    assert w.pages.currentIndex() == w.PAGES["downloads"]
 
     w.show()
     w.resize(560, 600)
     qapp.processEvents()
-    assert w.brand.isHidden() and w.stat.isHidden() and w.now.side.isHidden()
-    assert all(button.property("tight") for button in w.nav_button.values())
+    assert w.shore.brand.isHidden()
     assert w.table.isColumnHidden(win.SIZE)
     assert w.table.isColumnHidden(win.ETA)
     w.resize(1280, 800)
     qapp.processEvents()
-    assert not w.brand.isHidden() and not w.table.isColumnHidden(win.SIZE)
+    assert not w.shore.brand.isHidden() and not w.table.isColumnHidden(win.SIZE)
     w.close()
 
 
