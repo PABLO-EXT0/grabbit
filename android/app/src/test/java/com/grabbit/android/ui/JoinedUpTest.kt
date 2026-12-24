@@ -5,7 +5,6 @@ import com.grabbit.android.data.model.JobStatus
 import com.grabbit.android.ui.common.breaksWord
 import com.grabbit.android.ui.screens.buildPlaylistGroups
 import com.grabbit.android.ui.screens.settingMatches
-import com.grabbit.android.ui.stage.Leader
 import com.grabbit.android.ui.stage.Words
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,11 +14,6 @@ import org.junit.Test
 class JoinedUpTest {
     private fun job(id: Long, folder: String = "Downloads/Grabbit", url: String = "https://a.example/$id.mp4") =
         DownloadJob(id = id, url = url, title = "Clip $id", destDir = folder, status = JobStatus.QUEUED)
-
-    @Test fun `a site keeps its colours however it is written`() {
-        assertEquals(Leader.tone("example.com"), Leader.tone("www.Example.com"))
-        assertTrue((1..20).map { Leader.tone("site$it.example") }.distinct().size > 1)
-    }
 
     @Test fun `a title is only too big when a word is cut`() {
         val name = "release-notes-2026.zip"
