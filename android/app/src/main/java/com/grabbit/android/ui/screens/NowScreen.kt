@@ -1,5 +1,6 @@
 package com.grabbit.android.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -271,6 +272,11 @@ private fun RiverPage(
     // When the download being looked at finishes, the page goes back to all of them after a moment.
     LaunchedEffect(close?.id, close?.status) { if (focusId != null && close == null) onFocus(null) }
 
+    BackHandler(enabled = close != null) { onFocus(null) }
+    // The list may only not have been read yet.
+    var ready by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { delay(500); ready = true }
+
     val host = rememberRiver()
     val parts = rememberParts(cast.run, loadSegments)
     RiverPictures(host, cast.all) { inkFor(JobList.siteOf(it)) }
@@ -344,7 +350,8 @@ private fun RiverPage(
                 )
                 val speed = jobs.sumOf { if (it.status == JobStatus.RUNNING) it.speedBytesPerSec else 0L }
                 SpringNames(sources.map { it.site }, remember(layout, sources) { layout.springs(sources) })
-                if (shown.isEmpty()) Blank(layout, cast.waiting, heldForWifi, onOpenBrowser, onOpenWaiting)
+                if (shown.isEmpty() && !ready) Unit
+                else if (shown.isEmpty()) Blank(layout, cast.waiting, heldForWifi, onOpenBrowser, onOpenWaiting)
                 else Speed(layout, speed)
                 Pace(layout, speedPreset, onSpeedPreset)
                 Stones(host, layout, speedPreset, opening, onSpeedPreset)

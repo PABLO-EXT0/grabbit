@@ -64,6 +64,8 @@ fun BottomBar(route: String, counts: Map<Place, Int> = emptyMap(), onGo: (String
     val short = LocalConfiguration.current.screenHeightDp < 500
     val high = (if (short) 50 else 66).dp * LocalDensity.current.fontScale.coerceIn(1f, 1.3f)
     val stops = Place.entries.size
+    // Five words share the width: beyond a point they cannot grow with the phone's letters.
+    val scale = LocalDensity.current.fontScale.let { minOf(it, 1.2f) / it }
     Box(Modifier.fillMaxWidth().background(paper).navigationBarsPadding()) {
         Row(
             Modifier
@@ -113,7 +115,7 @@ fun BottomBar(route: String, counts: Map<Place, Int> = emptyMap(), onGo: (String
                 ) {
                     if (count.isNotEmpty()) Text(
                         count,
-                        style = MaterialTheme.typography.labelSmall.copy(lineHeight = 13.sp, fontSize = 12.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(lineHeight = 13.sp * scale, fontSize = 12.sp * scale),
                         color = GrabbitColors.Muted,
                         maxLines = 1,
                         softWrap = false,
@@ -121,7 +123,7 @@ fun BottomBar(route: String, counts: Map<Place, Int> = emptyMap(), onGo: (String
                     )
                     Text(
                         place.label,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = if (chosen) FontWeight.Bold else FontWeight.SemiBold),
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp * scale, fontWeight = if (chosen) FontWeight.Bold else FontWeight.SemiBold),
                         color = ink,
                         maxLines = 1,
                         softWrap = false,
