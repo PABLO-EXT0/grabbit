@@ -61,7 +61,7 @@ interface BrowserEvents {
 object GeckoEngine {
     private const val BUILT_IN = "resource://android/assets/extensions/grabbit/"
     private const val BUILT_IN_ID = "videos@grabbit.android"
-    private const val APP = "grabbit"
+    internal const val APP = "grabbit"
 
     val diagnostics = BrowserDiagnostics()
 
@@ -94,7 +94,8 @@ object GeckoEngine {
 
     private lateinit var appContext: Context
     private var runtime: GeckoRuntime? = null
-    private var finder: WebExtension? = null
+    internal var finder: WebExtension? = null
+        private set
     private var finderSettled = false
     /** Cookies of the old WebView browser on their way in; no page loads until they arrive. */
     private var oldCookies = emptyList<org.json.JSONObject>()
@@ -240,7 +241,7 @@ object GeckoEngine {
         sessions[id]?.loadUri(url)
     }
 
-    private fun sessionSettings(): GeckoSessionSettings {
+    internal fun sessionSettings(): GeckoSessionSettings {
         val desktop = BrowserOptions.desktopSite
         return GeckoSessionSettings.Builder()
             .userAgentMode(if (desktop) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP else GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
@@ -296,7 +297,9 @@ object GeckoEngine {
         addOns.refresh()
     }
 
-    private fun whenReady(action: () -> Unit) {
+    internal fun started(): GeckoRuntime = checkNotNull(runtime)
+
+    internal fun whenReady(action: () -> Unit) {
         if (finderSettled && cookiesSettled) action() else waiting += action
     }
 
@@ -320,7 +323,7 @@ object GeckoEngine {
                     InBrowserDownloader.onRequestSeen(parsed.url)
                     // The User-Agent the browser really sent with this request.
                     parsed.header("User-Agent")?.let { BrowserUa.seen = it }
-                    events?.onMedia(parsed, parsed.header("User-Agent"))
+                    if (!HiddenPage.owns(parsed.pageUrl)) events?.onMedia(parsed, parsed.header("User-Agent"))
                 }
                 is ExtensionMessage.Request -> InBrowserDownloader.onRequestSeen(parsed.url)
                 is ExtensionMessage.AllCookies -> BrowserCookies.replace(parsed.cookies)
