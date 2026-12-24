@@ -409,6 +409,24 @@ async def test_a_challenge_falls_back_to_ytdlp_and_is_remembered(site):
     assert seen == {"challenge": True}
 
 
+@pytest.mark.parametrize(
+    "status, said, checked",
+    [(403, "HTTP Error 403", True), (403, "no video", False), (404, "HTTP Error 403", False)],
+)
+async def test_a_check_is_seen_on_a_page_named_without_a_number(site, status, said, checked):
+    from grabbit.core.streams.ytdlp import _checked
+
+    site.pages["/videos/a-clip/"] = lambda q, h: (
+        status,
+        "text/html",
+        CHALLENGE if status == 403 else "gone",
+    )
+    job = _Job()
+    job.url = job.page_url = site.base + "/videos/a-clip/"
+    async with httpx.AsyncClient() as client:
+        assert await _checked(job, client, said) is checked
+
+
 async def test_ytdlps_own_error_is_kept_unless_it_looks_blocked(site, monkeypatch):
     site.pages["/de/creators/blocked2/"] = lambda q, h: (403, "text/html", CHALLENGE)
     url = site.base + "/de/creators/blocked2/"

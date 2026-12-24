@@ -553,6 +553,12 @@ async function handle(message, sender) {
     lockOwners.delete(message.token);
     return (releaseLock(message.token), { ok: true });
   }
+  if (message.type === "askQualities" && !ours && sender.tab) {
+    return askApp({ type: "qualities", token: message.token, url: sender.tab.url, heights: message.heights, title: message.title });
+  }
+  if (message.type === "askPicked" && !ours && sender.tab) {
+    return askApp({ type: "picked", token: message.token, done: message.done === true });
+  }
   if (message.type === "kvsStatus" && !ours && sender.tab) return jobStatus(message.id);
   if (message.type === "kvsVideo" && !ours && sender.tab) return sendKvs(tabId, message.item ?? {});
   const items = await getItems(tabId);

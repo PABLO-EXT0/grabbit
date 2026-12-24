@@ -60,7 +60,8 @@ finds there.
 
 Some sites check your browser before they show a page. When you paste or share one video link from
 such a site, Grabbit opens it: on Android in the **Browser** tab, where it then asks for the
-quality, and on desktop in your browser, where the extension's button downloads it.
+quality, and on desktop in your browser, where the extension reads the qualities and Grabbit asks
+which one you want. If nothing is asked, use the extension's button on the video.
 
 On desktop, use **First N videos** or **Fit to storage budget** in the playlist dialog, then check
 the size estimate before confirming. The download's **More** menu lets you change quality on an
