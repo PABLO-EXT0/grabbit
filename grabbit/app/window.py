@@ -1408,6 +1408,8 @@ class MainWindow(QMainWindow):
             self._lookup.cancel()
         self.pictures.stop()
         self.now.shut()
+        if self.saved_card:
+            self.saved_card.close()
         super().closeEvent(event)
         self.closed.emit()
 
@@ -1649,7 +1651,7 @@ class MainWindow(QMainWindow):
     def _tell_saved(self, job: Job) -> None:
         """The browser no longer knows this file: say where it is."""
         if self.saved_card is None:
-            self.saved_card = SavedCard(self)
+            self.saved_card = SavedCard()  # its own window: stays up when this one is minimized
             self.saved_card.show_folder.connect(self._reveal_job)
             self.saved_card.open_file.connect(self._open_job)
         name = joblist.name(job)
@@ -2307,8 +2309,12 @@ class MainWindow(QMainWindow):
             self._open_job(self._id(row))
 
     def _open_job(self, job_id: int) -> None:
-        path = self.service.manager.get(job_id).path
-        self._open_path(path, path.is_file())
+        try:
+            path = self.service.manager.get(job_id).path
+        except KeyError:  # removed while its card or notice was up
+            return
+        if path:  # none while it is being downloaded again
+            self._open_path(path, path.is_file())
 
     def _open_path(self, path, exists: bool) -> None:
         """Hand a file or folder to the desktop's default program."""
