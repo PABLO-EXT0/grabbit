@@ -768,6 +768,7 @@ class MainWindow(QMainWindow):
         self.downloads.setCurrentWidget(self.list_view if on else self.now)
         self._light()
         if on:
+            self.refresh()
             self.table.setFocus()
         self._refresh_now()
 
@@ -1459,14 +1460,16 @@ class MainWindow(QMainWindow):
         self.ytdlp_ids = {job.id for job in jobs if self.service.manager.can_use_ytdlp(job)}
         # With thousands of rows, repainting each new one as it is filled takes a minute.
         bulk = self.statuses.keys() != self._drawn.keys()  # rows come or go
-        if bulk:
-            self.table.setUpdatesEnabled(False)
-        try:
-            self._sync(jobs)
-            self._arrange(jobs)
-        finally:
+        if bulk or len(jobs) < 500 or self.table.isVisibleTo(self):
             if bulk:
-                self.table.setUpdatesEnabled(True)
+                self.table.setUpdatesEnabled(False)
+            try:
+                self._sync(jobs)
+                self._arrange(jobs)
+            finally:
+                if bulk:
+                    self.table.setUpdatesEnabled(True)
+        # else a long list that nobody sees: show_list() brings it up to date
         self._jobs = jobs
         self._update_actions()
         self._summarize(jobs)
@@ -1757,6 +1760,7 @@ class MainWindow(QMainWindow):
             self._filtered()
             if key == "queue":  # someone asked for the queue as such
                 self.downloads.setCurrentWidget(self.list_view)
+                self.refresh()
         self._light()
         self._refresh_now()
         page = self.pages.widget(index)
