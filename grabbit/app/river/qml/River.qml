@@ -287,11 +287,11 @@ Rectangle {
                 Label { text: root.world.waitingText || ""; font { weight: Font.Bold; pixelSize: root.compact ? 15 : 18 * root.unit } }
                 TextLink { text: "See all"; says: "See everything that waits"; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: root.compact ? 14 : Math.max(14, 15 * root.unit); onClicked: root.go(0) }
             }
-            TextLink { // paused or failed ones there is no room for
-                visible: at.moreHeld > 0 && !root.world.closer
-                text: at.moreHeld + " more stopped"
+            TextLink { // the ones there is no room for
+                visible: at.moreHeld + at.moreRun > 0 && !root.world.closer
+                text: [at.moreRun ? at.moreRun + " more running" : "", at.moreHeld ? at.moreHeld + " more stopped" : ""].filter(t => t).join(", ")
                 x: at.colX; y: Math.min(at.below, root.height - 30)
-                onClicked: root.go(0)
+                onClicked: at.moreRun ? river.openList() : root.go(0)
             }
             Label {
                 id: blank

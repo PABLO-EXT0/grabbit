@@ -262,11 +262,18 @@ function place() {
     const { run, held, shelf } = S, avail = col.bottom - col.top; let y = col.top;
     const hu = G.compact ? 56 : run.length ? 82 * s : clamp(avail / Math.max(1, held.length), 82 * s, 128 * s);
     const ru = Math.min(G.compact ? 84 : 160 * s, (avail - held.length * hu) / Math.max(1, run.length)), tight = G.compact || ru < 132 * s;
-    for (const j of run) {
+    const least = G.compact ? 38 : 44 * s, mini = ru < (G.compact ? 66 : 74 * s), fit = ru < least ? Math.max(1, Math.floor((avail - held.length * hu) / least)) : run.length;
+    S.moreRun = run.length - fit;
+    run.forEach((j, i) => {
+        if (mini) { // too many for full rows: one line each, and the rest are counted
+            const it = items.get(j.id), step = Math.max(least, ru), h = Math.min(54 * s, step - 8 * s), w = h * 16 / 9, off = i >= fit; if (it.leave && it.leave.off) return;
+            if (!it.leave) it.setRole(off ? "hide" : "mini"); seat(it, col.x, off ? y - step : y, w, h);
+            it.view.textX = w + 14 * s; it.view.room = col.w - it.view.textX; it.view.rowH = step; if (!off) y += step; return;
+        }
         const it = items.get(j.id), ph = Math.max(20, Math.min(G.compact ? 54 : 117 * s, ru - (tight ? 16 : 26) * s)), w = ph * 16 / 9;
         if (!it.leave) it.setRole(tight ? "tight" : "run"); if (!(it.leave && it.leave.off)) seat(it, col.x, y, w, ph);
         it.view.textX = (tight ? w : 208 * s) + 14 * s; it.view.room = col.w - it.view.textX; it.view.rowH = ru; y += ru;
-    }
+    });
     y += run.length ? 6 * s : 0;
     for (const j of held) { const h = G.compact ? 40 : Math.min(94 * s, hu - 26 * s), w = h * 16 / 9, it = items.get(j.id); if (!it.leave) it.setRole("held"); seat(it, col.x, y, w, h); it.view.textX = w + 14 * s; it.view.room = col.w - it.view.textX; it.view.rowH = hu; y += hu; }
     S.belowColumn = y;
@@ -297,7 +304,7 @@ function placeSprings() {
         if (!d) { d = { id: id, x: new Spring(G.spring, 120, 17), y: new Spring(y, 120, 17), r: new Spring(0, 190, 13) }; d.view = springView.createObject(root.springsLayer, { site: id, ink: v.ink }); springs.set(id, d); }
         const main = v.run || v.held || rests(id), small = G.compact ? 0.72 : 1;
         d.x.to = main ? G.spring : G.compact ? 22 : 58 * s; d.y.to = y; d.v = v;
-        d.r.to = Math.min(h * 0.42, (v.run ? 30 + 6 * Math.min(4, v.run) : v.held || rests(id) ? 17 : 10) * s * small); if (S.first || S.resized || !S.motion) { d.x.jump(d.x.to); d.y.jump(y); d.r.jump(d.r.to); }
+        d.r.to = Math.min(h * 0.42, main ? Math.max(9 * s, h / 2 - (G.compact ? 15 : 14 * s)) : 1e3, (v.run ? 30 + 6 * Math.min(4, v.run) : v.held || rests(id) ? 17 : 10) * s * small); if (S.first || S.resized || !S.motion) { d.x.jump(d.x.to); d.y.jump(y); d.r.jump(d.r.to); }
         d.view.aside = !main; d.view.rest = state.breaks[id] || 0; d.view.beat = v.run > 0;
     }
     for (const [id, d] of springs) if (!sites.has(id)) { d.r.to = 0; d.v = null; }
@@ -457,7 +464,7 @@ function springsAt(shift) { const o = {}; for (const [id, d] of springs) if (d.r
 function size() {
     return {
         s: G.s, compact: G.compact, stoneL: G.stone.l, stoneR: G.stone.r, stoneT: G.stone.t, numeral: G.numeral || 100, bankX: G.bank.x || 0, bankY: G.bank.y || 0,
-        colX: G.col.x || 0, colTop: G.col.top || 0, below: S.belowColumn || 0, moreHeld: S.moreHeld || 0, spanLeft: G.span ? G.span[0] : G.W,
+        colX: G.col.x || 0, colTop: G.col.top || 0, below: S.belowColumn || 0, moreHeld: S.moreHeld || 0, moreRun: S.focus ? 0 : S.moreRun || 0, spanLeft: G.span ? G.span[0] : G.W,
         closeX: G.close ? G.close.x : 0, closeY: G.close ? G.close.y : 0, closeW: closeW(), foot: G.compact ? 38 : 46 * G.s,
     };
 }

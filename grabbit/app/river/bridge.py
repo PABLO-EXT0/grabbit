@@ -181,6 +181,10 @@ class River(QObject):
         self.asked.emit("library", ())
 
     @Slot()
+    def openList(self) -> None:  # noqa: N802
+        self.asked.emit("list", ())
+
+    @Slot()
     def toLink(self) -> None:  # noqa: N802
         self.asked.emit("link", ())
 
