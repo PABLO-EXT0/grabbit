@@ -363,9 +363,9 @@ class Drops(QQuickPaintedItem):
         self._line: WaitingLine | None = None
         self.drops: list[tuple[float, float, float, object]] = []
 
-    @Slot(QObject, str, float)
-    def lay(self, line: WaitingLine, springs: str, unit: float) -> None:
-        """Place them. `springs`: {site: [x, y, radius]} in this item's own pixels."""
+    @Slot(QObject, str, float, float)
+    def lay(self, line: WaitingLine, springs: str, unit: float, edge: float = 0.0) -> None:
+        """Place them right of `edge`. `springs`: {site: [x, y, radius]} in our own pixels."""
         self._line, self.drops = line, []
         by_site: dict[str, list] = {}
         for job in line.queue[:SHOWN_DROPS]:
@@ -383,6 +383,8 @@ class Drops(QQuickPaintedItem):
             step = min(128 * unit, max(6.4 * unit, math.sqrt(420 * unit * room / len(jobs))))
             across = max(1, min(int(room / step), math.ceil(math.sqrt(len(jobs) * 1.5))))
             middle = min(max(y0, 150 * unit + room / 2), self.height() - 40 * unit - room / 2)
+            start = x0 - r0 - 18 * unit
+            stride = min(step, max(2.0, (start - edge) / ((len(jobs) - 1) // across + 1.8)))
             for n, job in enumerate(jobs):
                 column, row = divmod(n, across)
                 far = column * step
@@ -392,7 +394,7 @@ class Drops(QQuickPaintedItem):
                 share = min(1.0, max(0.4, math.sqrt((job.size or largest * 0.3) / largest)))
                 radius = step * (0.5 if len(jobs) > 60 else 0.44) * share
                 shift = 0.5 if row % 2 and across > 2 else 0.0
-                x = x0 - r0 - 18 * unit - (column + 0.5 + shift) * step
+                x = start - (column + 0.5 + shift) * stride
                 y = y0 + (middle - y0) * bend + (row - (across - 1) / 2) * step * fan
                 self.drops.append((x, y, radius, job))
         self.update()

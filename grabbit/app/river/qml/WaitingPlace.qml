@@ -17,7 +17,7 @@ Item {
 
     function arrive() { settle.restart(); }
     function step(dt) { }
-    function lay() { if (!root.compact && width > 10) drops.lay(line, JSON.stringify(root.springsAt(root.at.spanLeft)), root.unit); }
+    function lay() { if (!root.compact && width > 10) drops.lay(line, JSON.stringify(root.springsAt(root.at.spanLeft)), root.unit, side + listW + 24); }
     Timer { id: settle; interval: 30; onTriggered: place.lay() }
     onVisibleChanged: if (visible) settle.restart()
     Connections { target: place.line; function onCounted() { if (place.visible) settle.restart(); } }

@@ -285,7 +285,7 @@ Rectangle {
                 visible: root.world.waiting > 0 && !(root.compact && root.world.closer && root.height < 480)
                 opacity: root.shelfShow
                 Label { text: root.world.waitingText || ""; font { weight: Font.Bold; pixelSize: root.compact ? 15 : 18 * root.unit } }
-                TextLink { text: "See all"; says: "See everything that waits"; anchors.baseline: undefined; y: -2; onClicked: root.go(0) }
+                TextLink { text: "See all"; says: "See everything that waits"; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: root.compact ? 14 : Math.max(14, 15 * root.unit); onClicked: root.go(0) }
             }
             TextLink { // paused or failed ones there is no room for
                 visible: at.moreHeld > 0 && !root.world.closer
