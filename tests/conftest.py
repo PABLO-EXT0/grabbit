@@ -219,6 +219,7 @@ def runtime_dir(monkeypatch):
         monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
         # nor ask GitHub whether there is a newer version
         monkeypatch.setenv("GRABBIT_NO_UPDATE_CHECK", "1")
+        monkeypatch.setenv("GRABBIT_NO_TOOL_DOWNLOAD", "1")
         # nor ask a site for the picture of a download
         monkeypatch.setenv("GRABBIT_NO_PICTURE_LOOKUPS", "1")
         yield Path(path)

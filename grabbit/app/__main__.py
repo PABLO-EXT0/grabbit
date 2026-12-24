@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 import signal
 import sys
 from contextlib import suppress
@@ -15,7 +16,8 @@ from grabbit import __version__
 from grabbit.core import update
 from grabbit.core.api import Manager
 from grabbit.core.logs import setup_logging
-from grabbit.core.osutil import data_dir, notify
+from grabbit.core.osutil import WINDOWS, data_dir, notify
+from grabbit.core.toolbox import toolbox
 from grabbit.host.host import request
 
 from . import ipc_server, theme
@@ -79,6 +81,8 @@ async def run(
     updater = Updater(window, service, update.installed())
     if tray:
         tray.menu.insertAction(tray.menu.actions()[1], updater.action)
+    if WINDOWS and update.installed() and not os.environ.get("GRABBIT_NO_TOOL_DOWNLOAD"):
+        toolbox.enable(lambda text: window.statusBar().showMessage(text, 8000))
     # Logging out must not be blocked by a window that only wants to hide.
     app = QApplication.instance()
     app.commitDataRequest.connect(window.allow_close)
@@ -91,12 +95,15 @@ async def run(
                 window.showMinimized()
             watcher = asyncio.create_task(window.watch())
             checking = asyncio.create_task(updater.watch())
+            fetching = asyncio.create_task(toolbox.ensure_all())
             try:
                 await stop.wait()
             finally:
                 watcher.cancel()
                 checking.cancel()
-                await asyncio.wait([watcher, checking, *updater.cancel()])
+                fetching.cancel()
+                ending = [watcher, checking, fetching, *updater.cancel(), *toolbox.cancel()]
+                await asyncio.wait(ending)
                 app.commitDataRequest.disconnect(window.allow_close)
                 window.quit()
                 await window.close_playlists()
