@@ -75,7 +75,7 @@ Rectangle {
     onHeightChanged: measure()
     Connections { target: river; function onTopChanged() { root.measure(); } }
     onMotionChanged: { World.setMotion(motion && gpu); nudge(); }
-    onGpuChanged: { World.setMotion(motion && gpu); World.undress(); nudge(); }
+    onGpuChanged: { World.setMotion(motion && gpu); World.undress(); slow = 0.016; quick = 0; tuned = World.now(); nudge(); }
     Component.onCompleted: { World.setMotion(motion && gpu); World.relook(look.night); measure(); read(); }
 
     // --- one frame, only while somebody looks and something moves
@@ -102,15 +102,26 @@ Rectangle {
             if (!busy || ++beat % 4 === 0) still.draw(World.drawing());
         }
     }
-    // a graphics card that cannot keep up gets fewer pixels to fill, then fewer frames
+    // A graphics card that cannot keep up gets fewer pixels to fill, then fewer frames. Once it
+    // keeps up again it gets the pixels back. A single long stop counts for no more than a slow
+    // frame: it is a busy moment or a sleeping screen, and says nothing about the card.
     function pace_(t) {
-        slow = slow * 0.96 + t * 0.04;
-        if (slow > 0.03 && World.now() - tuned > 2 && World.now() > 1.5) {
-            tuned = World.now(); slow = 0.016;
+        const step = Math.min(t, 0.05);
+        slow = slow * 0.96 + step * 0.04;
+        quick = slow < 0.035 ? quick + step : 0;
+        if (slow > 0.04 && World.now() - tuned > 2 && World.now() > 1.5) {
+            // too soon after the last step up: wait longer before trying that again
+            patience = World.now() - raised < 30 ? Math.min(300, patience * 2) : 10;
+            tuned = World.now(); slow = 0.016; quick = 0;
             if (sharpness > 0.5) sharpness -= 0.25; else river.tooSlow();
+        } else if (sharpness < 1 && quick > patience) {
+            sharpness += 0.25; tuned = raised = World.now(); quick = 0;
         }
     }
     property real tuned: 0
+    property real quick: 0 // seconds of smooth running in a row
+    property real patience: 10 // how many of them a step up takes
+    property real raised: -1000
 
     // --- the water
 
