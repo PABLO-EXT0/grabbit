@@ -13,6 +13,14 @@ browser.webRequest.onSendHeaders.addListener(
   ['requestHeaders']
 );
 
+browser.webRequest.onBeforeRedirect.addListener(
+  function (details) {
+    var message = grabbit.redirectMessage(details);
+    if (message) port.postMessage(message);
+  },
+  { urls: ['<all_urls>'] }
+);
+
 function sendAllCookies() {
   browser.cookies.getAll({}).then(function (all) {
     port.postMessage({ type: 'cookies', cookies: all.map(grabbit.cookie) });

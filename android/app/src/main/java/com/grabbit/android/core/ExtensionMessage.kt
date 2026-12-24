@@ -20,6 +20,21 @@ sealed class ExtensionMessage {
 
     data class Report(val text: String) : ExtensionMessage()
 
+    /** Videos kvs_page.js found on the page (JSON, checked by [KvsPage.parse]). */
+    data class Kvs(val json: String) : ExtensionMessage()
+
+    /** What kvs_page.js saw on the page, for the diagnostics. */
+    data class KvsState(val json: String) : ExtensionMessage()
+
+    /** A request's address alone: where a media request was redirected to. */
+    data class Request(val url: String) : ExtensionMessage()
+
+    /** The page's answer to a call ([PageCalls]). */
+    data class Answer(val id: Int, val value: Any?) : ExtensionMessage()
+
+    /** The page's download code reporting ([com.grabbit.android.engine.InBrowserDownloader.onPageMessage]). */
+    data class Download(val body: JSONObject) : ExtensionMessage()
+
     /** A content script starting: it is answered with the page switches. */
     object Hello : ExtensionMessage()
 
@@ -52,6 +67,11 @@ sealed class ExtensionMessage {
                     json.text("label").orEmpty().trim().take(200)
                 )
                 "hello" -> Hello
+                "kvs" -> json.text("json")?.takeIf { it.length <= KvsPage.MAX_JSON }?.let(::Kvs)
+                "kvsState" -> json.text("json")?.let { KvsState(it.take(20_000)) }
+                "request" -> json.text("url")?.takeIf { it.length <= MAX_URL && NavigationPolicy.isWebUrl(it) }?.let(::Request)
+                "answer" -> Answer(json.optInt("id"), json.opt("value"))
+                "dl" -> Download(json)
                 "report" -> Report(json.text("text").orEmpty().take(120))
                 else -> null
             }

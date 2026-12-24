@@ -5,7 +5,8 @@ playing on a page and sends it to the app in one click.
 
 - Fast downloads over several connections; pause and resume survive a restart.
 - HLS and DASH streams saved as a single mp4. `yt-dlp` fallback for pages it cannot read.
-- A Download button on every video, and optional takeover of large browser downloads.
+- A Download button on every video, and optional takeover of large browser downloads. When a
+  taken-over file finishes, Grabbit says which folder it is in, with a button that opens it.
 - Playlists, channels and profiles: pick the videos a page lists (up to 5000) and save them,
   numbered, in one folder (needs `yt-dlp`).
 - Sites that ask you to sign in or prove you are not a robot (YouTube does, now and then): off by
@@ -17,31 +18,24 @@ playing on a page and sends it to the app in one click.
 
 | | File |
 |---|---|
-| Windows app (`Grabbit.exe` + installer) | [Grabbit-windows-x64.zip](https://github.com/PABLO-EXT0/grabbit/releases/latest/download/Grabbit-windows-x64.zip) |
+| Windows app (10 or newer, 64-bit) | [Grabbit-Setup.exe](https://github.com/PABLO-EXT0/grabbit/releases/latest/download/Grabbit-Setup.exe) |
 | Linux app (x86-64, glibc 2.35 or newer) | [grabbit-linux-x64.tar.gz](https://github.com/PABLO-EXT0/grabbit/releases/latest/download/grabbit-linux-x64.tar.gz) |
 | Firefox extension (140+, signed) | [grabbit-firefox.xpi](https://github.com/PABLO-EXT0/grabbit/releases/latest/download/grabbit-firefox.xpi) |
 | Chrome, Chromium, Brave, Edge extension | [grabbit-chrome-extension.zip](https://github.com/PABLO-EXT0/grabbit/releases/latest/download/grabbit-chrome-extension.zip) |
 | Android app (8.0 or newer, 64-bit ARM) | [Grabbit-android-arm64.apk](https://github.com/PABLO-EXT0/grabbit/releases/latest/download/Grabbit-android-arm64.apk) |
 
-On a computer you need both the app and the extension. Streams also need `ffmpeg` and `ffprobe`; `yt-dlp` is
-optional. Neither is bundled.
+On a computer you need both the app and the [extension](#extension). Windows needs nothing
+more. On Linux, streams also need `ffmpeg`, and playlists and video pages `yt-dlp` with
+[Deno](https://deno.com).
 
 ## Windows
 
-Unzip, then run in that folder (no administrator needed):
+Open `Grabbit-Setup.exe`. It needs no administrator and nothing else to install: when Grabbit first
+starts it downloads [ffmpeg](https://www.gyan.dev/ffmpeg/builds/) and Deno (about 160 MB, once), checks
+them against fixed checksums and keeps them in `%LOCALAPPDATA%\Grabbit\tools`. Copies you already have
+on `PATH` are used instead.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File install_windows.ps1
-```
-
-The build is not code-signed, so Windows may warn about it. To get ffmpeg and yt-dlp:
-
-```powershell
-winget install Gyan.FFmpeg
-```
-```powershell
-winget install yt-dlp.yt-dlp
-```
+The setup is not code-signed, so Windows may warn about it.
 
 ## Linux
 
@@ -52,8 +46,8 @@ tar -xzf grabbit-linux-x64.tar.gz
 grabbit-linux-x64/scripts/install.sh
 ```
 
-Installs into your home folder. Start Grabbit from the application menu. Install `ffmpeg` and
-`yt-dlp` with your package manager.
+Installs into your home folder. Start Grabbit from the application menu. Install `ffmpeg`,
+`yt-dlp` and Deno with your package manager.
 
 ## Android
 
@@ -63,6 +57,10 @@ the downloaded `.apk` and allow your browser or file manager to install apps whe
 
 Share a link to Grabbit, paste it, or play a video in the **Browser** tab and download what it
 finds there.
+
+Some sites check your browser before they show a page. When you paste or share one video link from
+such a site, Grabbit opens it: on Android in the **Browser** tab, where it then asks for the
+quality, and on desktop in your browser, where the extension's button downloads it.
 
 On desktop, use **First N videos** or **Fit to storage budget** in the playlist dialog, then check
 the size estimate before confirming. The download's **More** menu lets you change quality on an
@@ -79,8 +77,11 @@ while keeping the original progress. **More → Download again** on a finished v
 
 - **Firefox:** download the `.xpi`, open `about:addons`, click the gear → **Install Add-on From
   File…** and pick it.
-- **Chrome and others:** unzip, open `chrome://extensions`, turn on **Developer mode**, click
-  **Load unpacked** and choose the unzipped folder. Keep that folder where it is.
+- **Chrome, Edge, Brave on Windows:** nothing to download, the app brings it. Open
+  `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, paste
+  `%LOCALAPPDATA%\Grabbit\chrome-extension` as the folder and choose it.
+- **Chrome and others elsewhere:** unzip, open `chrome://extensions`, turn on **Developer mode**,
+  click **Load unpacked** and choose the unzipped folder. Keep that folder where it is.
 
 ## Updates
 
@@ -143,14 +144,14 @@ play everywhere.
 - **No DRM.** Protected content is detected and refused. Live streams are not supported.
 - To download what you see, the app receives the cookies for that address and keeps them with the
   job until you **Remove** it.
-- If the extension cannot reach Grabbit, run the install script again. If Chrome shows an
-  extension ID the script did not print, pass it: `install.sh <ID>`, or on Windows
-  `install_windows.ps1 -ExtensionId <ID>`.
+- If the extension cannot reach Grabbit, run the setup (on Linux `install.sh`) again. If Chrome shows
+  another extension ID than `pfjkjiofebbihjobolidpbeombgkfgpn`, pass it: `install.sh <ID>`, or on
+  Windows `install_windows.ps1 -ExtensionId <ID>` from `Grabbit-windows-x64.zip`.
 - Log: `~/.local/share/grabbit/logs/grabbit.log`, on Windows
   `%LOCALAPPDATA%\Grabbit\data\logs\grabbit.log`.
 - Uninstall on Linux: delete `~/.local/share/grabbit`, `~/.local/bin/grabbit`,
   `~/.local/share/applications/grabbit.desktop` and the `com.grabbit.host.json` files the installer
-  listed. On Windows: delete `%LOCALAPPDATA%\Grabbit` and the Start menu shortcut.
+  listed. On Windows: **Settings → Apps → Installed apps**.
 
 ## Development
 
@@ -171,7 +172,7 @@ Chrome folder.
 
 **Release:** raise the version in `grabbit/__init__.py` and `extension/manifest.json`, then push
 the matching `v*` tag. GitHub Actions builds and publishes the Windows, Linux, Android and Chrome
-files with `SHA256SUMS` straight away. A second job, `firefox`, needs the repository secrets
+files (`Grabbit-windows-x64.zip` among them: installed copies update from it) with `SHA256SUMS` straight away. A second job, `firefox`, needs the repository secrets
 `AMO_JWT_ISSUER` and `AMO_JWT_SECRET` (API keys from addons.mozilla.org): it submits the
 extension to Mozilla unless that version was submitted already, waits about 15 minutes for the
 approval, then adds `grabbit-firefox.xpi`, `updates.json` and their `SHA256SUMS` lines to the
@@ -203,3 +204,19 @@ to uninstall and start over.
 [GPL-3.0](LICENSE). The Android app includes
 [youtubedl-android](https://github.com/yausername/youtubedl-android) (GPL-3.0), `yt-dlp`, FFmpeg
 and QuickJS under their own licenses.
+
+## Code signing policy
+
+Windows releases are not signed yet. This project is applying to SignPath Foundation. Once accepted: free code
+signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+Author, reviewer and approver: [PABLO-EXT0](https://github.com/PABLO-EXT0)
+
+## Privacy
+
+Grabbit has no telemetry and no analytics. It connects to the sites you download from, and to GitHub to check for
+updates (at startup and daily; you can turn this off in Settings). On Windows, the installed app also downloads ffmpeg
+(from GitHub) and Deno (from files.pythonhosted.org) when it first starts, and again when a new version of Grabbit
+asks for newer ones. The browser extension talks to the app on your own
+computer. Browser cookies are used only for the downloads that need them, and are sent only to the site they belong
+to. How to uninstall is under "Good to know".

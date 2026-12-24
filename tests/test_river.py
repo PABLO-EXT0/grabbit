@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QCoreApplication
+from PySide6.QtQml import QQmlExpression, qmlContext
 from PySide6.QtQuick import QSGRendererInterface
 from PySide6.QtTest import QTest
 
@@ -118,6 +119,14 @@ def test_moving_in_line_keeps_the_others_in_order(idle, manager):
     manager.go_first(jobs[4])
     idle.refresh()
     assert line(idle)[0] == jobs[4]
+
+
+def test_shuffle_from_the_waiting_list(idle, manager, monkeypatch):
+    jobs = [add(manager, f"{n}.mp4") for n in range(4)]
+    idle.refresh()
+    monkeypatch.setattr("random.shuffle", list.reverse)
+    idle.now.river.shuffle()
+    assert line(idle) == jobs[::-1]
 
 
 def test_line_up_leaves_a_started_one_alone(manager):
@@ -241,6 +250,59 @@ def test_a_start_that_a_driver_did_not_survive_goes_without(qapp, settings, monk
     stage.choose_graphics.alive = None
     settings.store.setValue(stage.STARTING, "0.0.1")  # an older version's trouble
     assert stage.choose_graphics(settings.store)
+
+
+def water(idle, code: str):
+    root = idle.now.glass.rootObject()
+    value, _undefined = QQmlExpression(qmlContext(root), root, code).evaluate()
+    return value
+
+
+def frames(idle, seconds: float, count: int) -> None:
+    """Hand the drawing's own judge `count` frames that each took `seconds`."""
+    water(idle, f"for (let i = 0; i < {count}; i++) {{ World.frame(0.05); pace_({seconds}); }}")
+
+
+@pytest.fixture
+def flowing(idle, monkeypatch):
+    monkeypatch.delenv(stage.SWITCH, raising=False)
+    idle.refresh()  # the drawing needs a state before its clock runs
+    idle.now.river.gpu = True
+    water(idle, "for (let i = 0; i < 60; i++) World.frame(0.05)")
+    return idle
+
+
+def test_a_hitch_does_not_blur_the_water(flowing):
+    for _ in range(10):
+        frames(flowing, 2.0, 1)  # the window was busy or asleep
+        frames(flowing, 0.016, 60)
+    assert water(flowing, "sharpness") == 1
+
+
+def test_a_slow_card_gets_less_to_draw_and_gets_it_back(flowing):
+    frames(flowing, 0.06, 60)
+    assert water(flowing, "sharpness") < 1 and flowing.now.river.gpu
+    frames(flowing, 0.016, 1000)
+    assert water(flowing, "sharpness") == 1
+
+
+def test_running_water_is_tried_again_after_the_still_picture(flowing):
+    now = flowing.now
+    now.river.awake = True
+    frames(flowing, 0.06, 400)
+    assert not now.river.gpu and now._retry.isActive()
+    assert now._retry.interval() == stage.RETRY_MS
+    now._revive()
+    assert now.river.gpu
+    frames(flowing, 0.06, 400)  # still too slow: the next pause is longer
+    assert not now.river.gpu and now._retry.interval() == 2 * stage.RETRY_MS
+
+
+def test_a_failed_shader_is_not_tried_again(flowing):
+    flowing.now.river.awake = True
+    flowing.now._on_broken("no")
+    flowing.now._revive()
+    assert not flowing.now.river.gpu
 
 
 def test_a_slash_leads_to_the_link_field(qapp, idle):

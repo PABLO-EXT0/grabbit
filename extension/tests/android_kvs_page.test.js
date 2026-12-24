@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 await import("../kvs.js");
-const page = require("../../android/app/src/main/assets/kvs_page.js");
+const page = require("../../android/app/src/main/assets/extensions/grabbit/kvs_page.js");
 
 const player = (name, extra = "") =>
   `<html><script>var ${name} = { video_title: 'Ruth', license_code: '$518744617311584', video_url: 'https://cdn.x.com/get_file/1/a_480p.mp4/', video_url_text: '480p', video_alt_url: 'https://cdn.x.com/get_file/1/a_720p.mp4/', video_alt_url_text: '720p' };

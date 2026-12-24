@@ -34,6 +34,7 @@ from ..probe import (
 )
 from ..ratelimit import TokenBucket, acquire_all
 from ..segmenter import SPEED_WINDOW, part_path, parts_dir, reserve, retrying
+from ..toolbox import toolbox
 from . import dash, hls
 from .base import DRM_MESSAGE, MAX_PARTS, Part, StreamError, Track, output_name
 from .mux import _SAFE, _adts, _run, mux, tools
@@ -63,6 +64,7 @@ async def download_stream(
     limiters: tuple[TokenBucket, ...] = (),
 ) -> None:
     """Every bucket in `limiters` caps the speed of all transfers that share it."""
+    await toolbox.ensure("ffmpeg")
     tools()  # say that ffmpeg is missing before downloading anything
     stream = _Stream(db, job, client, retries, backoff, limiters)
     tracks = await stream.plan()  # every DRM signal in the manifests is checked here

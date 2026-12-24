@@ -117,7 +117,10 @@ def _answer(service: AppService, show, playlist, line: bytes) -> dict:
                 _text(message, "page_url")
             ):
                 return {"ok": True, "skipped": "already downloaded"}
-            return {"ok": True, "id": _add(service, message)}
+            job_id = _add(service, message)
+            if message.get("takeover") is True:
+                service.note_takeover(job_id)
+            return {"ok": True, "id": job_id}
         if kind == "add_many":  # a whole playlist at once: one answer per video, in order
             items = message.get("items")
             if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
@@ -129,7 +132,8 @@ def _answer(service: AppService, show, playlist, line: bytes) -> dict:
             return {"ok": True, "results": results}
         if kind == "links_wanted":  # jobs waiting for the browser to find their file's link
             manager = service.manager
-            jobs = [] if message.get("peek") is True else manager.links_wanted()
+            browser = _text(message, "client")
+            jobs = [] if message.get("peek") is True else manager.links_wanted(browser)
             return {
                 "ok": True,
                 "waiting": manager.links_waiting(),
@@ -148,6 +152,7 @@ def _answer(service: AppService, show, playlist, line: bytes) -> dict:
                 _text(message, "error"),
                 rate_limited=message.get("reason") == "rate_limited",
                 retry_after=float(retry) if isinstance(retry, (int, float)) else None,
+                browser=_text(message, "client"),
             )
             return {"ok": True}
         if kind == "status":  # how a job is doing, so the extension can add the next video after it
@@ -256,7 +261,7 @@ def _add(service: AppService, message: dict) -> int:
             max_height=service.settings.quality,
         )
     if message.get("needs_link") is True:  # a video page: the browser sends the file's link later
-        return service.add_download(
+        job_id = service.add_download(
             url,
             None,
             _file_name(_text(message, "title"), "x.mp4", False),
@@ -265,6 +270,8 @@ def _add(service: AppService, message: dict) -> int:
             dedupe=message.get("dedupe") is True,
             needs_link=True,
         )
+        service.manager.queued_by(job_id, _text(message, "client"))
+        return job_id
     stream = _text(message, "kind") in ("hls", "dash")
     quality = service.settings.quality if stream else None
     headers = message.get("headers") or {}

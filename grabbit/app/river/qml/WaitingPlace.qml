@@ -54,6 +54,7 @@ Item {
         Label { anchors.verticalCenter: parent.verticalCenter; text: place.line.summary; font { weight: Font.Bold; pixelSize: root.compact ? 17 : 20 } }
         Label { anchors.verticalCenter: parent.verticalCenter; visible: text && !root.compact; text: place.line.total; color: root.look.soft; font.pixelSize: 17 }
         TextLink { anchors.verticalCenter: parent.verticalCenter; visible: place.line.waiting > 1 && place.width > 430; text: "Remove all"; onClicked: river.clearWaiting() }
+        TextLink { anchors.verticalCenter: parent.verticalCenter; visible: place.line.waiting > 1 && place.width > 520; text: "Shuffle"; onClicked: river.shuffle() }
     }
     Item {
         id: finder

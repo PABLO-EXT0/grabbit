@@ -22,6 +22,7 @@ from .compress import (
 from .db import Database, Job
 from .osutil import find_tool, replace
 from .segmenter import unique_path
+from .toolbox import toolbox
 
 log = logging.getLogger(__name__)
 AUTO_FAILED = "Auto-compress failed, kept the original: "  # shown on a done job
@@ -249,6 +250,7 @@ class CompressQueue:
                 self._emit(job_id, "skipped", reason="file is gone")
                 return
             preset = job.compress_preset or "balanced"  # read now, not when it was queued
+            await toolbox.ensure("ffmpeg")
             ffmpeg = find_tool(os.environ.get("GRABBIT_FFMPEG", "ffmpeg"))
             if not ffmpeg:
                 self._failed(job, "ffmpeg is not installed")

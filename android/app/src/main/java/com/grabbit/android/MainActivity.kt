@@ -170,6 +170,15 @@ class MainActivity : ComponentActivity() {
                 val browser by viewModel.browser.collectAsState()
                 val tabs = rememberSaveableStateHolder()
 
+                val pastedPage by viewModel.pastedPage.collectAsState()
+                LaunchedEffect(pastedPage) {
+                    val page = pastedPage ?: return@LaunchedEffect
+                    viewModel.updateBrowserPage(page.url)
+                    browserNavToken++
+                    listOpen = false
+                    currentTab = "browser"
+                }
+
                 val activeCount = jobs.count { it.status == JobStatus.RUNNING }
                 val keepOn = com.grabbit.android.core.shouldKeepScreenOn(settings.keepAwake, activeCount)
                 androidx.compose.runtime.DisposableEffect(keepOn) {
@@ -295,6 +304,9 @@ class MainActivity : ComponentActivity() {
                                     onDownloadVideo = { plan, pageUrl, title, ua, onResult ->
                                         viewModel.downloadVideoFromPage(plan, pageUrl, title, ua, onResult)
                                     },
+                                    onDownloadKvs = { items, pageUrl, title, ua ->
+                                        viewModel.downloadKvsFromPage(items, pageUrl, title, ua)
+                                    },
                                     onGetPlaylistFromPage = { url ->
                                         playlistFromBrowser = true
                                         playlistDialogUrl = url
@@ -307,7 +319,9 @@ class MainActivity : ComponentActivity() {
                                     onClearSniffed = viewModel::clearSniffedMedia,
                                     onNukeSession = viewModel::resetBrowserUrl,
                                     visible = currentTab == "browser",
-                                    navToken = browserNavToken
+                                    navToken = browserNavToken,
+                                    pastedLink = pastedPage?.url,
+                                    onPastedDone = viewModel::pastedPageDone
                                 )
                         }
                         // Now runs under any side cutout and pads its own words; every other page starts below the bars.

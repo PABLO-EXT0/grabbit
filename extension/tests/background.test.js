@@ -128,3 +128,19 @@ test("the extension asks only for permissions it uses", async () => {
   const { permissions } = JSON.parse(readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
   assert.ok(!permissions.includes("scripting") && !permissions.includes("activeTab"));
 });
+
+test("videos that start waiting later are picked up, without opening a closed app", async () => {
+  app = async () => ({ ok: false, error: "Grabbit is not running." });
+  native.length = 0;
+  delete local.linksActive;
+  emit("alarm", { name: "links-watch" });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(native, [{ type: "links_wanted", peek: true, start: false }]);
+  assert.equal(local.linksActive, undefined);
+
+  app = async (m) => (m.peek ? { ok: true, waiting: 2 } : { ok: true, jobs: [], waiting: 0 });
+  native.length = 0;
+  emit("alarm", { name: "links-watch" });
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  assert.ok(native.some((m) => m.type === "links_wanted" && !m.peek), "the loop asked for jobs");
+});

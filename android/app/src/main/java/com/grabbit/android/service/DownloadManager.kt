@@ -23,6 +23,7 @@ import com.grabbit.android.data.prefs.CompressMode
 import com.grabbit.android.data.prefs.DownloadMemory
 import com.grabbit.android.data.prefs.SettingsRepository
 import com.grabbit.android.engine.VideoCompressor
+import com.grabbit.android.engine.InBrowserDownloader
 import com.grabbit.android.engine.SegmentedDownloader
 import com.grabbit.android.engine.SpeedLimit
 import com.grabbit.android.engine.YtDlpEngine
@@ -658,12 +659,22 @@ class DownloadManager(
             if (dao.getById(job.id)?.status == JobStatus.DONE) return
             var streamSize: Long? = null
             val exportedPath = when (job.kind) {
-                // The GeckoView browser cannot run a download inside its page, so a player-signed
-                // link is fetched like any file, with the headers the browser sent for it.
-                JobKind.FILE, JobKind.WEBVIEW -> {
+                JobKind.FILE -> {
                     // No extra spacing normally; waits out a host that is being backed off (429/403, Retry-After).
                     Pacing.pass(Pacing.hostFor(job.url, job.pageUrl), 0L)
                     SegmentedDownloader.download(
+                        context = context,
+                        httpClient = httpClient,
+                        dao = dao,
+                        job = job,
+                        onProgress = { downloaded, total, percent, speed ->
+                            dao.updateProgress(job.id, downloaded, total, percent, speed)
+                            maybeNotify(job.title, percent.toInt())
+                        }
+                    )
+                }
+                JobKind.WEBVIEW -> {
+                    InBrowserDownloader.download(
                         context = context,
                         httpClient = httpClient,
                         dao = dao,

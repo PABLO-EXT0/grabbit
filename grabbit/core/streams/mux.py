@@ -10,6 +10,7 @@ import shutil
 from pathlib import Path
 
 from ..osutil import find_tool, quiet
+from ..toolbox import toolbox
 from .base import StreamError
 
 MISSING = "ffmpeg is not installed. Install it to download streams."
@@ -25,6 +26,8 @@ def tools() -> tuple[str, str]:
     ffmpeg = find_tool(os.environ.get("GRABBIT_FFMPEG", "ffmpeg"))
     ffprobe = find_tool("ffprobe")
     if not (ffmpeg and ffprobe):
+        if problem := toolbox.problems.get("ffmpeg"):
+            raise StreamError(f"Streams need ffmpeg, which could not be downloaded: {problem}")
         raise StreamError(MISSING)
     return ffmpeg, ffprobe
 
