@@ -16,6 +16,10 @@ import com.grabbit.android.core.Page
 import com.grabbit.android.data.prefs.BrowserRepository
 import com.grabbit.android.data.prefs.BrowserState
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.withTimeoutOrNull
+import com.grabbit.android.core.KvsResolver
+import com.grabbit.android.core.Quality
 import com.grabbit.android.core.ListPrefs
 import com.grabbit.android.data.model.JobStatus
 import com.grabbit.android.data.model.DownloadJob
@@ -249,8 +253,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Quality is a height, Quality.BEST or Quality.AUDIO; null uses the default setting. */
     fun addLinks(urls: List<String>, quality: Int?) {
         viewModelScope.launch {
-            for (url in urls) downloadManager.enqueue(url = url, maxHeight = quality)
+            val ids = urls.map { downloadManager.enqueue(url = it, maxHeight = quality) }
+            if (urls.size == 1 && quality != Quality.AUDIO) openInBrowserIfChecked(ids[0], urls[0].trim())
         }
+    }
+
+    /** A pasted link waiting in the Browser tab, and the failed download it replaces. */
+    data class PastedPage(val url: String, val jobId: Long)
+
+    private val _pastedPage = MutableStateFlow<PastedPage?>(null)
+    val pastedPage: StateFlow<PastedPage?> = _pastedPage.asStateFlow()
+
+    /** When the site wants a browser first, the Browser tab takes the link over. */
+    private suspend fun openInBrowserIfChecked(id: Long, url: String) {
+        val ended = withTimeoutOrNull(CHECK_WAIT_MS) {
+            jobs.mapNotNull { list -> list.firstOrNull { it.id == id } }
+                .first { it.status != JobStatus.QUEUED && it.status != JobStatus.RUNNING }
+        }
+        if (ended?.status == JobStatus.FAILED && ended.error == KvsResolver.CHALLENGE) {
+            _pastedPage.value = PastedPage(url, id)
+        }
+    }
+
+    fun pastedPageDone(downloaded: Boolean) {
+        val page = _pastedPage.value ?: return
+        _pastedPage.value = null
+        if (downloaded) viewModelScope.launch { downloadManager.removeAll(listOf(page.jobId)) }
     }
 
     fun changeQueuedQuality(jobs: List<DownloadJob>, quality: Int, copyPausedPartials: Boolean) {
@@ -741,5 +769,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         const val DEFAULT_BROWSER_URL = "https://www.youtube.com"
+        private const val CHECK_WAIT_MS = 120_000L
     }
 }

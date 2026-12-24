@@ -484,7 +484,10 @@ fun BrowserSnifferScreen(
     /** False while another tab is on top: the page stays alive underneath, its sheets and dialogs stay away. */
     visible: Boolean = true,
     /** Bumped when another tab asks this one to open [currentUrl] (the WebView is not rebuilt on tab switches). */
-    navToken: Int = 0
+    navToken: Int = 0,
+    /** A pasted link opened here: ask for its quality once the page shows its video. */
+    pastedLink: String? = null,
+    onPastedDone: (downloaded: Boolean) -> Unit = {}
 ) {
     var addressInput by remember(currentUrl) { mutableStateOf(currentUrl) }
     var loadProgress by remember { mutableIntStateOf(0) }
@@ -1062,6 +1065,11 @@ fun BrowserSnifferScreen(
             onRemove = null,
             onDismiss = { showHistory = false }
         )
+    }
+
+    PastedQualities(pastedLink, webViewRef, visible) { chosen, url ->
+        if (chosen != null) downloadKvsItems(listOf(chosen), url, webViewRef?.title.orEmpty(), currentUa)
+        onPastedDone(chosen != null)
     }
 
     pending?.takeIf { visible }?.let { asked ->

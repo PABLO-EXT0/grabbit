@@ -61,6 +61,7 @@ from grabbit.core.categories import category
 from grabbit.core.clipboard import downloadable_urls, extract_urls
 from grabbit.core.probe import filename_from
 from grabbit.core.queue import site_rank
+from grabbit.core.streams import kvs
 
 from . import art, joblist, pictures, power, theme
 from .batch import BatchDialog
@@ -1266,6 +1267,8 @@ class MainWindow(QMainWindow):
                 left.append(url)
                 self.statusBar().showMessage(printable(f"Could not add: {error}"), 8000)
         if added:
+            if len(links) == 1 and quality != 0:  # 0 is sound only
+                self.service.pasted.add(added[0])
             host = joblist.site_of(self.service.manager.get(added[0]))
             self.now.river.pourAsked.emit(host or "this computer", added[0])
             self._added = added
@@ -1650,11 +1653,27 @@ class MainWindow(QMainWindow):
         for job in jobs:
             if before.get(job.id) == job.status or job in handed_over:
                 continue
+            pasted = job.id in self.service.pasted
+            if job.status in ("done", "failed", "cancelled"):
+                self.service.pasted.discard(job.id)
             if job.status == "done":
                 self.notify.emit("Download finished", printable(joblist.name(job)))
                 self.finished_notice = job.id
-            elif job.status == "failed":
+            elif job.status == "failed" and not (pasted and self._open_checked(job)):
                 self.notify.emit("Download failed", printable(f"{joblist.name(job)}: {job.error}"))
+
+    def _open_checked(self, job: Job) -> bool:
+        """A pasted page whose site wants a browser first: open it there. False if not so."""
+        if kvs.CHALLENGE not in (job.error or ""):
+            return False
+        if urlsplit(job.url).scheme not in ("http", "https"):
+            return False
+        if not QDesktopServices.openUrl(QUrl(job.url)):
+            return False
+        told = "Opened in your browser. Click Grabbit's Download button on the video."
+        self.statusBar().showMessage(told, 15000)
+        self.notify.emit("Opened in your browser", told)
+        return True
 
     def _tell_saved(self, job: Job) -> None:
         """The browser no longer knows this file: say where it is."""

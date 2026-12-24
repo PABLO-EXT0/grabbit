@@ -339,15 +339,18 @@ class AddDialog(_Form):
         failed = {}
         for url in links:
             try:
-                self.service.add_download(
+                height = chosen_height(self.quality)
+                job_id = self.service.add_download(
                     url,
                     headers,
                     filename,
                     folder=self.folder.text().strip(),
                     segments=self.segments.value(),
                     kind=link_kind(url),
-                    max_height=chosen_height(self.quality),
+                    max_height=height,
                 )
+                if len(links) == 1 and height != 0:  # 0 is sound only
+                    self.service.pasted.add(job_id)
             except (ValueError, OSError, RuntimeError, sqlite3.Error) as error:
                 failed[url] = error
         if failed:
