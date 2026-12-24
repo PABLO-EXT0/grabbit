@@ -71,7 +71,9 @@ def uninstall() -> None:
     while (ROOT / "uninstall.exe").exists():
         assert time.monotonic() < deadline, "the uninstaller did not finish"
         time.sleep(0.5)
-    assert [p.name for p in ROOT.iterdir()] == ["data"] and kept.exists()
+    left = [str(p) for p in ROOT.rglob("*") if p.relative_to(ROOT).parts[0] != "data"]
+    assert not left, left[:20]
+    assert kept.exists()
     assert not exists(LISTED) and not exists(HOST)
     shortcut = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Grabbit.lnk"
     assert not shortcut.exists()

@@ -94,14 +94,25 @@ Section
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
 SectionEnd
 
+; A virus scanner may hold a program that has just run: try for up to ten seconds.
+!macro RemoveFolder PATH
+  ${For} $1 1 20
+    RMDir /r "${PATH}"
+    ${IfNot} ${FileExists} "${PATH}\*.*"
+      ${ExitFor}
+    ${EndIf}
+    Sleep 500
+  ${Next}
+!macroend
+
 Section Uninstall
   Call un.WaitUntilClosed
   SetOutPath "$TEMP"
-  RMDir /r "$INSTDIR\app"
-  RMDir /r "$INSTDIR\chrome-extension"
-  RMDir /r "$INSTDIR\extension"
-  RMDir /r "$INSTDIR\native"
-  RMDir /r "$INSTDIR\tools"
+  !insertmacro RemoveFolder "$INSTDIR\app"
+  !insertmacro RemoveFolder "$INSTDIR\chrome-extension"
+  !insertmacro RemoveFolder "$INSTDIR\extension"
+  !insertmacro RemoveFolder "$INSTDIR\native"
+  !insertmacro RemoveFolder "$INSTDIR\tools"
   Delete "$SMPROGRAMS\Grabbit.lnk"
   DeleteRegKey HKCU "Software\Mozilla\NativeMessagingHosts\com.grabbit.host"
   DeleteRegKey HKCU "Software\Google\Chrome\NativeMessagingHosts\com.grabbit.host"
