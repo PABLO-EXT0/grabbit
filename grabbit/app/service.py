@@ -2,10 +2,12 @@
 
 import json
 import os
-from collections.abc import Mapping
+import secrets
+from collections.abc import Callable, Mapping
 from contextlib import suppress
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from PySide6.QtCore import QSettings, QStandardPaths
 
@@ -147,12 +149,67 @@ class Settings:
         self.store.setValue("segments", value)
 
 
+def _host(url: str) -> str:
+    return (urlsplit(url).hostname or "").removeprefix("www.")
+
+
+@dataclass
+class Ask:
+    job_id: int
+    url: str
+    shown: bool = False
+    height: int | None = None
+    closed: bool = False
+
+
 class AppService:
     """Use only from the thread that runs the event loop, like `Manager`."""
 
     def __init__(self, manager: Manager, settings: Settings):
         self.manager, self.settings = manager, settings
         self.pasted: set[int] = set()  # single links the user pasted here, not yet ended
+        self.asks: dict[str, Ask] = {}  # pages opened in the browser to learn their qualities
+        # set by the window, weakly: called with (token, title, heights) to let the user choose
+        self.show_qualities: Callable[[], Callable | None] = lambda: None
+
+    def ask_qualities(self, job_id: int, url: str) -> str:
+        """The address to open so that the extension sends this page's qualities back."""
+        token = secrets.token_urlsafe(12)
+        self.asks[token] = Ask(job_id, url)
+        return f"{url.split('#')[0]}#grabbit-ask={token}"
+
+    def offer_qualities(self, token: str, url: str, heights: object, title: str) -> None:
+        ask, show = self.asks.get(token), self.show_qualities()
+        if ask is None or show is None or _host(url) != _host(ask.url):
+            raise ValueError("Grabbit did not ask about this page.")
+        if not isinstance(heights, list):
+            raise ValueError("heights must be a list")
+        found = {h for h in heights[:50] if type(h) is int and 0 <= h < 10_000}
+        if not found:
+            raise ValueError("No qualities were found.")
+        if not ask.shown:  # a reloaded page asks again: one dialog is enough
+            ask.shown = True
+            show(token, title[:200], sorted(found, reverse=True))
+
+    def choose_quality(self, token: str, height: int | None) -> None:
+        """The user's choice; None if they closed the dialog."""
+        if ask := self.asks.get(token):
+            ask.height, ask.closed = height, height is None
+
+    def picked(self, token: str) -> dict:
+        ask = self.asks.get(token)
+        if ask is None or ask.closed:
+            return {"state": "cancelled"}
+        if ask.height is None:
+            return {"state": "waiting"}
+        return {"state": "chosen", "height": ask.height}
+
+    def answered(self, token: str) -> int | None:
+        """The chosen video was sent: the failed job it replaces, once."""
+        ask = self.asks.get(token)
+        if ask is None or ask.height is None:
+            return None
+        return self.asks.pop(token).job_id
 
     def add_download(
         self,

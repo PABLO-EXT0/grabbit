@@ -276,7 +276,7 @@
     await pause();
     const page = await get(link.url);
     const info = K.resolve(page, link.url);
-    const best = info.variants[0];
+    const best = info.variants.find((v) => v.height === link.height) ?? info.variants[0];
     if (!best && info.onlyPreview) throw new Error(K.PREVIEW_MESSAGE);
     if (!best) return null;
     const title = (info.via === "flashvars" && info.title) || link.title || info.title;
@@ -284,6 +284,46 @@
     if (item.direct) direct++;
     return item;
   }
+
+  // The app opened this page for a pasted link: send it the qualities by itself, wait for the choice
+  // made there, then send that video.
+  const ASKED = /#grabbit-ask=([\w-]{8,64})$/;
+  async function answerApp(token) {
+    const K = globalThis.GrabbitKVS;
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const tell = (message) => chrome.runtime.sendMessage({ ...message, token }).catch(() => null);
+    let info = null;
+    // the video may come late: after the site's own check, or once the player has loaded
+    for (let i = 0; i < 120 && !info; i++) {
+      const found = K.resolve(document.documentElement.outerHTML, location.href);
+      if (found.variants.length) info = found;
+      else await wait(1000);
+    }
+    if (!info) return;
+    const title = info.title || document.title;
+    const shown = await tell({ type: "askQualities", heights: info.variants.map((v) => v.height || 0), title });
+    if (!shown?.ok) return showToast(false, shown?.error || "Grabbit did not answer.");
+    for (let i = 0; i < 600; i++) {
+      const reply = await tell({ type: "askPicked" });
+      if (!reply?.ok || reply.state === "cancelled") return;
+      if (reply.state === "chosen") {
+        const url = location.href.replace(ASKED, "");
+        history.replaceState(history.state, "", url);
+        let sent;
+        try {
+          const item = await resolveFresh({ url, title, height: reply.height });
+          sent = item ? await chrome.runtime.sendMessage({ type: "kvsAdd", item }) : { error: "No video found on the page." };
+        } catch (error) {
+          sent = { error: error?.message };
+        }
+        if (sent?.ok) await tell({ type: "askPicked", done: true });
+        return showToast(!!sent?.ok, sent?.ok ? "Sent to Grabbit" : sent?.error || "Could not send the video.");
+      }
+      await wait(1000);
+    }
+  }
+  const asked = window === top && ASKED.exec(location.href);
+  if (asked) answerApp(asked[1]);
 
   // the background asks for a waiting video's file link (see links.js): resolved here, with this site's session
   chrome.runtime.onMessage.addListener((message, _sender, reply) => {

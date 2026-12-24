@@ -155,6 +155,23 @@ def _answer(service: AppService, show, playlist, line: bytes) -> dict:
                 browser=_text(message, "client"),
             )
             return {"ok": True}
+        if kind == "qualities":  # what a page the app opened for a pasted link offers
+            service.offer_qualities(
+                _text(message, "token"),
+                _text(message, "url"),
+                message.get("heights"),
+                _text(message, "title"),
+            )
+            return {"ok": True}
+        if kind == "picked":  # the quality chosen for it, or that its video was sent
+            token = _text(message, "token")
+            if message.get("done") is not True:
+                return {"ok": True, **service.picked(token)}
+            if (job_id := service.answered(token)) is not None:
+                task = asyncio.get_running_loop().create_task(service.manager.remove(job_id))
+                _removing.add(task)
+                task.add_done_callback(_removing.discard)
+            return {"ok": True}
         if kind == "status":  # how a job is doing, so the extension can add the next video after it
             return _status(service, message)
         if kind == "queue_status":
