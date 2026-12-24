@@ -433,6 +433,11 @@ QPushButton#nav:checked {{
 QPushButton:focus, QToolButton:focus, QCheckBox:focus {{
     border: 2px solid {p.accent};
 }}
+QPushButton#accentBtn:focus, QPushButton#dangerBtn:focus, QPushButton#ghostBtn:focus,
+QPushButton#square:focus, QToolButton#square:focus, QPushButton#chip:focus,
+QPushButton#chip:checked:focus {{
+    border-color: {p.accent};
+}}
 QCheckBox:focus {{
     border-radius: 8px;
 }}
@@ -682,7 +687,7 @@ QFrame#tray QPushButton:disabled, QFrame#tray QPushButton#accentBtn:disabled {{
     border-color: {p.pool};
     color: {p.faint};
 }}
-QFrame#tray QPushButton:focus {{
+QFrame#tray QPushButton:focus, QFrame#tray QPushButton#accentBtn:focus {{
     border-color: #A3B4FF;
 }}
 QFrame#tray QComboBox {{
@@ -743,7 +748,7 @@ QMenu::separator {{
 QLabel#toast {{
     background: {p.paper};
     color: {p.on_paper};
-    border-radius: 22px;
+    border-radius: 20px;
     padding: 12px 22px;
     font-weight: 600;
 }}

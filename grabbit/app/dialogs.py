@@ -555,7 +555,7 @@ class GeneralForm(_Folders, _Fields):
 
         self.group("Look")
         self.theme = Segmented(THEME_LABELS, "Theme")
-        self.theme.setCurrentIndex(max(0, self.theme.findData(service.manager.settings.theme)))
+        self.load_theme()
         self.addRow("Theme", self.theme, "System follows your computer, day and night.")
 
         self.group("Updates")
@@ -566,6 +566,11 @@ class GeneralForm(_Folders, _Fields):
         self.version.setMinimumHeight(40)
         self.addRow("Version", self.version)
         no_wheel(self)
+
+    def load_theme(self) -> None:
+        """Show the saved theme; it can also be chosen in the other settings form."""
+        self._theme = self.service.manager.settings.theme
+        self.theme.setCurrentIndex(max(0, self.theme.findData(self._theme)))
 
     def _browse_cookies(self) -> None:
         chooser = QFileDialog(self, "Choose a cookies.txt", self.cookies_file.text())
@@ -602,10 +607,13 @@ class GeneralForm(_Folders, _Fields):
         )
         current = (core.compress, core.compress_tab, core.compress_after_download)
         theme = self.theme.currentData()
+        if theme == self._theme:  # not touched here: keep what is saved
+            theme = core.theme
         if current != wanted or core.theme != theme:
             core.compress, core.compress_tab, core.compress_after_download = wanted
             core.theme = theme
             manager.save_settings(core)
+        self.load_theme()
 
 
 class SettingsDialog(_Form):
