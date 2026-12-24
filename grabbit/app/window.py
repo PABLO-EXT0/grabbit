@@ -472,6 +472,7 @@ class MainWindow(QMainWindow):
         now.move.connect(self._river_move)
         now.remove.connect(self._stage_remove)
         now.clear.connect(self._clear_waiting)
+        now.shuffle.connect(self._shuffle_waiting)
         now.library.connect(self._to_library)
         now.listing.connect(self._river_list)
         now.to_link.connect(self._to_link)
@@ -880,6 +881,13 @@ class MainWindow(QMainWindow):
             self.service.manager.line_up(line[:upto])
         except sqlite3.Error as error:
             self.statusBar().showMessage(printable(f"Could not move it: {error}"), 8000)
+        self.refresh()
+
+    def _shuffle_waiting(self) -> None:
+        try:
+            self.service.manager.shuffle()
+        except sqlite3.Error as error:
+            self.statusBar().showMessage(printable(f"Could not shuffle: {error}"), 8000)
         self.refresh()
 
     def _clear_waiting(self) -> None:

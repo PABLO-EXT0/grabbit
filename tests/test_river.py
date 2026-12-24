@@ -120,6 +120,14 @@ def test_moving_in_line_keeps_the_others_in_order(idle, manager):
     assert line(idle)[0] == jobs[4]
 
 
+def test_shuffle_from_the_waiting_list(idle, manager, monkeypatch):
+    jobs = [add(manager, f"{n}.mp4") for n in range(4)]
+    idle.refresh()
+    monkeypatch.setattr("random.shuffle", list.reverse)
+    idle.now.river.shuffle()
+    assert line(idle) == jobs[::-1]
+
+
 def test_line_up_leaves_a_started_one_alone(manager):
     jobs = [add(manager, f"{n}.mp4") for n in range(3)]
     manager._db.update(jobs[2], status="running")
