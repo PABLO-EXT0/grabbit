@@ -97,6 +97,19 @@ class DirectDownloadTest {
         assertArrayEquals(body, fetch(job(server.url("/v/clip.mp4").toString(), "{}")).readBytes())
     }
 
+    @Test fun aDownloadStartedInTheBrowserSendsItsCookiesFromTheFirstRequest() {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                seen += request
+                return if (request.getHeader("Cookie") == "signin=1") ranged(request) else MockResponse().setResponseCode(403)
+            }
+        }
+        val url = server.url("/get_file/1/abc/2/2.mp4/").toString()
+        val file = fetch(job(url, """{"Grabbit-Browser-Session":"1"}""")) { "signin=1" }
+        assertArrayEquals(body, file.readBytes())
+        assertNull(seen[0].getHeader("Grabbit-Browser-Session"))
+    }
+
     @Test fun redirectKeepsRefererAndSendsOnlyThatHostsCookies() {
         val target = MockWebServer()
         try {

@@ -1,6 +1,5 @@
 package com.grabbit.android.ui.screens
 
-import android.webkit.WebView
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
@@ -21,10 +20,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.grabbit.android.core.KvsPage
 import com.grabbit.android.core.PastedLink
+import com.grabbit.android.engine.BrowserHandle
 import com.grabbit.android.ui.common.Ask
 import kotlinx.coroutines.delay
-import kotlin.coroutines.resume
-import kotlin.coroutines.suspendCoroutine
 
 /** Seconds to wait for the pasted page's video: the site's browser check comes first. */
 private const val WAIT_SECONDS = 90
@@ -36,7 +34,7 @@ private const val WAIT_SECONDS = 90
 @Composable
 internal fun PastedQualities(
     pasted: String?,
-    webView: WebView?,
+    page: () -> BrowserHandle?,
     visible: Boolean,
     onDone: (chosen: KvsPage.Item?, pageUrl: String) -> Unit
 ) {
@@ -44,14 +42,14 @@ internal fun PastedQualities(
     var found by remember(pasted) { mutableStateOf<Pair<KvsPage.Item, String>?>(null) }
     var selected by remember(pasted) { mutableIntStateOf(0) }
 
-    LaunchedEffect(pasted, webView) {
-        if (pasted == null || webView == null) return@LaunchedEffect
+    LaunchedEffect(pasted) {
+        if (pasted == null) return@LaunchedEffect
         repeat(WAIT_SECONDS) {
             delay(1000)
-            val url = webView.url
+            val current = page() ?: return@repeat
+            val url = current.topUrl()
             if (url != null && PastedLink.samePage(pasted, url)) {
-                val result = suspendCoroutine { next -> webView.evaluateJavascript(PastedLink.SCRIPT) { next.resume(it) } }
-                PastedLink.video(result, url)?.let {
+                PastedLink.video(current.call("single") as? String, url)?.let {
                     found = it to url
                     return@LaunchedEffect
                 }

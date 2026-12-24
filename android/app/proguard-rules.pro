@@ -15,3 +15,9 @@
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
+
+# GeckoView (its own consumer rules keep the JNI surface; these cover what is only reached by name).
+-keep class org.mozilla.geckoview.** { *; }
+-keep class org.mozilla.gecko.** { *; }
+-dontwarn java.beans.**
+-dontwarn org.yaml.snakeyaml.**

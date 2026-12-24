@@ -7,6 +7,7 @@ import android.widget.Toast
 import android.os.Environment
 import android.os.StatFs
 import com.grabbit.android.GrabbitApp
+import com.grabbit.android.core.PageLinks
 import com.grabbit.android.core.BrowserCompat
 import com.grabbit.android.core.BrowserSession
 import com.grabbit.android.core.Cookies
@@ -196,6 +197,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun downloadBrowserPage(url: String, title: String) =
         enqueueSingle(url = url, title = title, headersJson = sessionHeaders(url))
+
+    /** A file or a held link from the Browser tab: queued with what the browser would have sent. */
+    fun downloadFromLink(url: String, name: String, kind: JobKind?, pageUrl: String?, userAgent: String?) {
+        val headers = JSONObject()
+        if (!userAgent.isNullOrBlank()) headers.put("User-Agent", userAgent)
+        PageLinks.referer(pageUrl, url)?.let { headers.put("Referer", it) }
+        if (!browserCookies(url).isNullOrBlank()) headers.put(BrowserSession.HEADER, "1")
+        // No pageUrl on the job: it would be read again for a video link in place of this file.
+        enqueueSingle(url = url, title = name, kind = kind, headersJson = headers.toString())
+        toast("Added to downloads")
+    }
 
     fun updateBrowserPage(url: String, title: String? = null) {
         if (url.isNotBlank()) _browserUrl.value = url

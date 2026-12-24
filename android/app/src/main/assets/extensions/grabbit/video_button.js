@@ -1,4 +1,4 @@
-// Draws a small Download button over every visible <video>. Injected by the Android browser tab.
+// Draws a small Download button over every visible <video>. A content script of the Android browser tab.
 (function () {
   if (window.__grabbitVideoButtons) return;
   window.__grabbitVideoButtons = true;
@@ -151,7 +151,7 @@
   }
 
   function visible(video) {
-    if (!video.isConnected) return null;
+    if (!video.isConnected || window.__grabbitVideoButtonsOff) return null;
     var r = video.getBoundingClientRect();
     if (r.width < MIN_W || r.height < MIN_H) return null;
     if (r.bottom <= 0 || r.right <= 0 || r.top >= window.innerHeight || r.left >= window.innerWidth) return null;
