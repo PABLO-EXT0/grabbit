@@ -470,7 +470,7 @@ class MainWindow(QMainWindow):
         now.remove.connect(self._stage_remove)
         now.clear.connect(self._clear_waiting)
         now.library.connect(self._to_library)
-        now.listing.connect(partial(self.show_list, True))
+        now.listing.connect(self._river_list)
         now.to_link.connect(self._to_link)
         now.submitted.connect(self._quick_add)
         now.picked.connect(self._quality_picked)
@@ -894,6 +894,9 @@ class MainWindow(QMainWindow):
             self.now.go(0)
         elif key.startswith("first"):
             self._river_first(int(key.removeprefix("first")))
+
+    def _river_list(self) -> None:
+        self.show_list(True)
 
     def _river_failed(self, why: str) -> None:
         """Whatever a graphics driver does, the downloads stay in reach."""

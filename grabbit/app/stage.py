@@ -273,6 +273,7 @@ class NowPage(QWidget):
         QGuiApplication.instance().applicationStateChanged.disconnect(self._wake)
         self.course.save()
         if self.glass is not None:
+            self._drawn()  # it ends in good order: no driver took it down
             self.river.awake = False
             self.glass.setSource(QUrl())
 
@@ -691,7 +692,8 @@ class Shore(QWidget):
         self._pixels = pixels
         sheet = (
             f"font-size: {pixels}px; font-weight: 600; padding: 0;"
-            f"border: 0; border-bottom: 3px solid {theme.TEXT}; placeholder-text-color: {theme.TEXT}"
+            f"border: 0; border-bottom: 3px solid {theme.TEXT};"
+            f"placeholder-text-color: {theme.TEXT}"
         )
         if self.link.styleSheet() != sheet:
             self.link.setStyleSheet(sheet)
