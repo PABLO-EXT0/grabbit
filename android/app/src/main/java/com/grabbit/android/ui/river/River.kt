@@ -475,14 +475,7 @@ internal class River {
             sum += max(9 * l.unit, s.down)
         }
         if (n == 0) return
-        // Neighbours change places, so that they cross on their way.
-        var i = 1
-        while (i + 1 < n) {
-            val a = laneIds[i]
-            laneIds[i] = laneIds[i + 1]
-            laneIds[i + 1] = a
-            i += 2
-        }
+        crossOver(laneIds, n)
         val room = (bed.bankRight - bed.bankLeft) * 0.86f
         var at = (bed.bankLeft + bed.bankRight) / 2 - room / 2
         for (q in 0 until n) {
