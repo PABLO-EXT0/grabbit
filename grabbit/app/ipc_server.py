@@ -117,7 +117,10 @@ def _answer(service: AppService, show, playlist, line: bytes) -> dict:
                 _text(message, "page_url")
             ):
                 return {"ok": True, "skipped": "already downloaded"}
-            return {"ok": True, "id": _add(service, message)}
+            job_id = _add(service, message)
+            if message.get("takeover") is True:
+                service.note_takeover(job_id)
+            return {"ok": True, "id": job_id}
         if kind == "add_many":  # a whole playlist at once: one answer per video, in order
             items = message.get("items")
             if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
