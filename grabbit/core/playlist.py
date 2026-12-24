@@ -25,6 +25,7 @@ from .streams.base import DRM_MESSAGE, StreamError, best
 from .streams.facebook import LOGIN_REQUIRED, is_login_error, resolve
 from .streams.firefox import site_cookie
 from .streams.ytdlp import SIGN_IN, cookie_options
+from .toolbox import toolbox
 
 LIMIT = 200  # listed unless the user asks for more
 LIMITS = (LIMIT, 500, 1000, 5000)
@@ -154,6 +155,8 @@ async def list_playlist(
         raise PlaylistError("Only http and https pages can be listed.")
     # a long list takes many requests
     timeout = timeout or 120 + max(0, limit - LIMIT) / 5
+    # YouTube needs it; the first start may still be fetching it, which is not the listing's time
+    await toolbox.ensure("Deno")
     try:
         async with asyncio.timeout(timeout):
             blocked = None

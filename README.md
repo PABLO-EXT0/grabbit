@@ -5,7 +5,8 @@ playing on a page and sends it to the app in one click.
 
 - Fast downloads over several connections; pause and resume survive a restart.
 - HLS and DASH streams saved as a single mp4. `yt-dlp` fallback for pages it cannot read.
-- A Download button on every video, and optional takeover of large browser downloads.
+- A Download button on every video, and optional takeover of large browser downloads. When a
+  taken-over file finishes, Grabbit says which folder it is in, with a button that opens it.
 - Playlists, channels and profiles: pick the videos a page lists (up to 5000) and save them,
   numbered, in one folder (needs `yt-dlp`).
 - Sites that ask you to sign in or prove you are not a robot (YouTube does, now and then): off by
@@ -210,6 +211,8 @@ Author, reviewer and approver: [PABLO-EXT0](https://github.com/PABLO-EXT0)
 ## Privacy
 
 Grabbit has no telemetry and no analytics. It connects to the sites you download from, and to GitHub to check for
-updates (at startup and daily; you can turn this off in Settings). The browser extension talks to the app on your own
+updates (at startup and daily; you can turn this off in Settings). On Windows, the installed app also downloads ffmpeg
+(from GitHub) and Deno (from files.pythonhosted.org) when it first starts, and again when a new version of Grabbit
+asks for newer ones. The browser extension talks to the app on your own
 computer. Browser cookies are used only for the downloads that need them, and are sent only to the site they belong
 to. How to uninstall is under "Good to know".

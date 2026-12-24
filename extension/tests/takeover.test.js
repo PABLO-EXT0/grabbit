@@ -62,6 +62,7 @@ test("hands a large download to the app, then cancels it in the browser", async 
   assert.equal(sent.url, "https://files.example/get?id=1");
   assert.equal(sent.kind, "file");
   assert.equal(sent.filename, "big file.iso");
+  assert.equal(sent.takeover, true);
   assert.equal(sent.referer, "https://files.example/page");
   assert.equal(sent.cookies, "s=1");
   assert.deepEqual(calls.find(([name]) => name === "cookies")[1], {
