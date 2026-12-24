@@ -24,6 +24,13 @@
     var dl = window.__grabbitDl;
     if (fn === 'ready') return !!dl;
     if (fn === 'userAgent') return navigator.userAgent;
+    if (fn === 'page') { // enough to tell a browser check or a sign-in from a page
+      return JSON.stringify({
+        html: document.documentElement.outerHTML.slice(0, 60000),
+        password: !!document.querySelector('input[type=password]'),
+        video: !!document.querySelector('video')
+      });
+    }
     if (fn === 'single') {
       var api = window.__grabbitKvsPage;
       var found = api && api.singlePayload(window, document);

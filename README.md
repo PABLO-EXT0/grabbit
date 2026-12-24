@@ -58,10 +58,12 @@ the downloaded `.apk` and allow your browser or file manager to install apps whe
 Share a link to Grabbit, paste it, or play a video in the **Browser** tab and download what it
 finds there.
 
-Some sites check your browser before they show a page. When you paste or share one video link from
-such a site, Grabbit opens it: on Android in the **Browser** tab, where it then asks for the
-quality, and on desktop in your browser, where the extension reads the qualities and Grabbit asks
-which one you want. If nothing is asked, use the extension's button on the video.
+Some sites check your browser before they show a page. On Android, when a pasted or shared video
+link can't be read directly, Grabbit loads its page out of sight and lists the qualities where you
+pasted it. If the site asks for something first, such as that check or a sign-in, the page is shown
+so you can answer it. On desktop the link opens in your browser, where the extension reads the
+qualities and Grabbit asks which one you want. If nothing is asked, use the extension's button on
+the video.
 
 On desktop, use **First N videos** or **Fit to storage budget** in the playlist dialog, then check
 the size estimate before confirming. The download's **More** menu lets you change quality on an

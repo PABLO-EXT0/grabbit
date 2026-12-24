@@ -686,7 +686,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** What a link leads to, for the sheet that adds it; null when that cannot be told. */
     suspend fun look(url: String): LinkLook? {
         if (heldForWifi.value) return null
-        app.awaitEngine()
+        // An engine that does not start is no reason to crash: the link is then one that cannot be told.
+        try { app.awaitEngine() } catch (e: IllegalStateException) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            return null
+        }
         return LinkLooker.look(app, app.httpClient, url)
     }
 
