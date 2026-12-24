@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 
-function page() {
+function page({ href = "https://s.test/a", answers = {}, kvs } = {}) {
   const intervals = new Map();
   const timeouts = [];
   const sent = [];
@@ -43,8 +43,11 @@ function page() {
     querySelectorAll: (selector) => (selector === "video" ? videos : selector === "*" ? (walks++, []) : []),
   };
   const context = {
+    URL,
     document,
-    location: { href: "https://s.test/a", pathname: "/a", hostname: "s.test", origin: "https://s.test" },
+    location: { href, pathname: "/a", hostname: "s.test", origin: "https://s.test" },
+    history: { replaceState() {} },
+    GrabbitKVS: kvs,
     innerHeight: 800,
     getComputedStyle: () => ({ display: "block", visibility: "visible" }),
     addEventListener() {},
@@ -62,7 +65,7 @@ function page() {
     chrome: {
       runtime: {
         onMessage: { addListener() {} },
-        sendMessage: async (message) => (sent.push(message), { count: 0 }),
+        sendMessage: async (message) => (sent.push(message), answers[message.type]?.shift() ?? { count: 0 }),
       },
       storage: { local: { get: async () => ({}) }, onChanged: { addListener() {} } },
     },
@@ -70,8 +73,10 @@ function page() {
   context.window = context.top = context;
   vm.runInNewContext(readFileSync(new URL("../content.js", import.meta.url), "utf8"), context);
   return {
+    context,
     intervals,
     sent,
+    timeouts,
     videos,
     element,
     walks: () => walks,
@@ -100,4 +105,33 @@ test("a video added later gets its button through the observer, without walking 
   p.videos.length = 0;
   p.intervals.get(1000)();
   assert.equal(p.intervals.size, 0, "and none once it is gone");
+});
+
+test("a page the app opened sends its qualities by itself, then the chosen video", async () => {
+  const picked = [];
+  const clip = { url: "https://s.test/get_file/a.mp4", height: 480 };
+  const big = { url: "https://s.test/get_file/b.mp4", height: 1080 };
+  const p = page({
+    href: "https://s.test/videos/clip/#grabbit-ask=abcdefgh1234",
+    kvs: {
+      resolve: () => ({ variants: [big, clip], title: "Clip" }),
+      storageLink: async (url) => (picked.push(url), { url, redirected: true }),
+      isChallenge: () => false,
+      fileName: (title) => `${title}.mp4`,
+      LIMITS: { pauseMs: 0 },
+    },
+    answers: {
+      askQualities: [{ ok: true }],
+      askPicked: [{ ok: true, state: "waiting" }, { ok: true, state: "chosen", height: 480 }, { ok: true }],
+      kvsAdd: [{ ok: true }],
+    },
+  });
+  p.context.fetch = async () => ({ ok: true, status: 200, text: async () => "<html></html>", headers: { get: () => null } });
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setImmediate(r));
+    p.timeouts.splice(0).forEach((t) => (t.ms === 0 || t.ms === 1000) && t.fn());
+  }
+  assert.deepEqual([...p.sent.find((m) => m.type === "askQualities").heights], [1080, 480]);
+  assert.equal(p.sent.find((m) => m.type === "kvsAdd").item.url, clip.url);
+  assert.ok(p.sent.some((m) => m.type === "askPicked" && m.done === true));
 });

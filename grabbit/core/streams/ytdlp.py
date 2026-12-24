@@ -156,9 +156,25 @@ async def download_ytdlp(
             db, job, seen, interval=interval, retries=retries, report=report, limiters=limiters
         )
     except StreamError as error:
-        if seen.get("challenge") and str(error) != DRM_MESSAGE:
+        if str(error) != DRM_MESSAGE and (
+            seen.get("challenge") or await _checked(job, client, str(error))
+        ):
             raise StreamError(kvs.CHALLENGE) from error
         raise
+
+
+async def _checked(job: Job, client, error: str) -> bool:
+    """Whether a refused page is a browser check, for an address that gave no hint of its kind."""
+    if "403" not in error:
+        return False
+    page = job.page_url or job.url
+    try:
+        status, html, final = await kvs.load(
+            client, page, scoped(job.headers, httpx.URL(job.url), httpx.URL(page))
+        )
+    except StreamError:
+        return False
+    return kvs.classify(status, html, final) == "challenge"
 
 
 async def _download_with_ytdlp(

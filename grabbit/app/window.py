@@ -70,6 +70,7 @@ from .dialogs import (
     QUALITIES,
     AddDialog,
     DownloadSettingsDialog,
+    PageQualityDialog,
     QualityDialog,
     SettingsDialog,
     chosen_height,
@@ -333,6 +334,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self, service: AppService):
         super().__init__()
+        service.show_qualities = weakref.WeakMethod(self._ask_page_quality)
         self.service = service
         self.events: dict[int, Event] = {}  # latest per job, for speed and ETA
         self.statuses: dict[int, str] = {}
@@ -1663,17 +1665,30 @@ class MainWindow(QMainWindow):
                 self.notify.emit("Download failed", printable(f"{joblist.name(job)}: {job.error}"))
 
     def _open_checked(self, job: Job) -> bool:
-        """A pasted page whose site wants a browser first: open it there. False if not so."""
+        """A pasted page whose site wants a browser first: read it there. False if not so."""
         if kvs.CHALLENGE not in (job.error or ""):
             return False
         if urlsplit(job.url).scheme not in ("http", "https"):
             return False
-        if not QDesktopServices.openUrl(QUrl(job.url)):
+        if not QDesktopServices.openUrl(QUrl(self.service.ask_qualities(job.id, job.url))):
             return False
-        told = "Opened in your browser. Click Grabbit's Download button on the video."
+        told = "Reading the qualities in your browser. If the site asks for something, do it there."
         self.statusBar().showMessage(told, 15000)
         self.notify.emit("Opened in your browser", told)
         return True
+
+    def _ask_page_quality(self, token: str, title: str, heights: list[int]) -> None:
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        dialog = PageQualityDialog(title, heights, self)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.accepted.connect(
+            lambda: self.service.choose_quality(token, dialog.quality.currentData())
+        )
+        dialog.rejected.connect(partial(self.service.choose_quality, token, None))
+        dialog.open()
+        self.notify.emit("Choose quality", printable(title))
 
     def _tell_saved(self, job: Job) -> None:
         """The browser no longer knows this file: say where it is."""

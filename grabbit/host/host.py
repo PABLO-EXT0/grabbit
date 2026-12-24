@@ -165,6 +165,8 @@ def _handle(body: bytes) -> dict:
         "link_failed",
         "queue_status",
         "abandon",
+        "qualities",  # the app asked for these, so it is running
+        "picked",
     ):  # a poll: never worth starting the app for
         try:
             return request(message)
