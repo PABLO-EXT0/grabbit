@@ -232,6 +232,17 @@
     return btoa(s);
   }
 
+  /**
+   * A copy that belongs to this script. What the page's fetch returns is the page's own object, and Firefox
+   * refuses some operations on it ("Permission denied to access property 'constructor'" from subarray).
+   */
+  function ownBytes(data) {
+    var view = new Uint8Array(data);
+    var out = new Uint8Array(view.length);
+    out.set(view);
+    return out;
+  }
+
   /** "bytes=A-B" for the next chunk; B is clipped to the known total. */
   function rangeHeader(offset, chunk, total) {
     var end = offset + chunk - 1;
@@ -379,7 +390,7 @@
           for (;;) {
             var step = await reader.read();
             if (step.done) break;
-            var v = step.value;
+            var v = ownBytes(step.value);
             if (total > 0 && pos + held + v.length > total + skip) throw new Error('Download was cut short');
             if (skip > 0) { var cut = Math.min(skip, v.length); v = v.subarray(cut); skip -= cut; }
             if (!v.length) continue;
@@ -394,7 +405,7 @@
         if (!cr || cr.start !== offset) throw new Error('unexpected byte range');
         total = cr.total;
         if (!began && (await begin(206, ct)) === 'restart') { offset = 0; continue; }
-        var buf = new Uint8Array(await r.arrayBuffer());
+        var buf = ownBytes(await r.arrayBuffer());
         if (!buf.length) throw new Error('empty answer');
         if (buf.length !== cr.end - cr.start + 1) throw new Error('Download was cut short');
         if (total > 0 && offset + buf.length > total) throw new Error('Download was cut short');
