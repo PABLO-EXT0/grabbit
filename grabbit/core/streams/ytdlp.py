@@ -22,6 +22,7 @@ from ..osutil import find_tool, kill_group, own_session, replace
 from ..probe import FetchError, probe, safe_name, scoped
 from ..ratelimit import TokenBucket
 from ..segmenter import download, part_path, parts_dir, reserve, retrying, unique_path
+from ..toolbox import toolbox
 from . import kvs
 from .base import DRM_MESSAGE, StreamError, best, output_name, title_name
 from .facebook import LOGIN_REQUIRED, is_login_error, resolve
@@ -166,6 +167,7 @@ async def _download_with_ytdlp(
     program = find_tool("yt-dlp")
     if not program:
         raise StreamError("yt-dlp is not installed.")
+    await toolbox.ensure("ffmpeg", "Deno")
     ffmpeg, _ = tools()
     audio = job.max_height == 0
     suffix = ".m4a" if audio else ".mp4"

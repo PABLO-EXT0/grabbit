@@ -31,6 +31,12 @@ def windows_root(env=os.environ) -> Path:
     return Path(env.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "Grabbit"
 
 
+if WINDOWS:  # yt-dlp looks for Deno on PATH; last, so that the user's own programs come first
+    os.environ["PATH"] = os.pathsep.join(
+        filter(None, (os.environ.get("PATH"), str(windows_root() / "tools")))
+    )
+
+
 def data_dir() -> Path:
     if home := os.environ.get("GRABBIT_HOME"):
         return Path(home)

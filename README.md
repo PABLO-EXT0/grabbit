@@ -17,31 +17,24 @@ playing on a page and sends it to the app in one click.
 
 | | File |
 |---|---|
-| Windows app (`Grabbit.exe` + installer) | [Grabbit-windows-x64.zip](https://github.com/PABLO-EXT0/grabbit/releases/latest/download/Grabbit-windows-x64.zip) |
+| Windows app (10 or newer, 64-bit) | [Grabbit-Setup.exe](https://github.com/PABLO-EXT0/grabbit/releases/latest/download/Grabbit-Setup.exe) |
 | Linux app (x86-64, glibc 2.35 or newer) | [grabbit-linux-x64.tar.gz](https://github.com/PABLO-EXT0/grabbit/releases/latest/download/grabbit-linux-x64.tar.gz) |
 | Firefox extension (140+, signed) | [grabbit-firefox.xpi](https://github.com/PABLO-EXT0/grabbit/releases/latest/download/grabbit-firefox.xpi) |
 | Chrome, Chromium, Brave, Edge extension | [grabbit-chrome-extension.zip](https://github.com/PABLO-EXT0/grabbit/releases/latest/download/grabbit-chrome-extension.zip) |
 | Android app (8.0 or newer, 64-bit ARM) | [Grabbit-android-arm64.apk](https://github.com/PABLO-EXT0/grabbit/releases/latest/download/Grabbit-android-arm64.apk) |
 
-On a computer you need both the app and the extension. Streams also need `ffmpeg` and `ffprobe`; `yt-dlp` is
-optional. Neither is bundled.
+On a computer you need both the app and the [extension](#extension). Windows needs nothing
+more. On Linux, streams also need `ffmpeg`, and playlists and video pages `yt-dlp` with
+[Deno](https://deno.com).
 
 ## Windows
 
-Unzip, then run in that folder (no administrator needed):
+Open `Grabbit-Setup.exe`. It needs no administrator and nothing else to install: when Grabbit first
+starts it downloads [ffmpeg](https://www.gyan.dev/ffmpeg/builds/) and Deno (about 160 MB, once), checks
+them against fixed checksums and keeps them in `%LOCALAPPDATA%\Grabbit\tools`. Copies you already have
+on `PATH` are used instead.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File install_windows.ps1
-```
-
-The build is not code-signed, so Windows may warn about it. To get ffmpeg and yt-dlp:
-
-```powershell
-winget install Gyan.FFmpeg
-```
-```powershell
-winget install yt-dlp.yt-dlp
-```
+The setup is not code-signed, so Windows may warn about it.
 
 ## Linux
 
@@ -52,8 +45,8 @@ tar -xzf grabbit-linux-x64.tar.gz
 grabbit-linux-x64/scripts/install.sh
 ```
 
-Installs into your home folder. Start Grabbit from the application menu. Install `ffmpeg` and
-`yt-dlp` with your package manager.
+Installs into your home folder. Start Grabbit from the application menu. Install `ffmpeg`,
+`yt-dlp` and Deno with your package manager.
 
 ## Android
 
@@ -79,8 +72,11 @@ while keeping the original progress. **More → Download again** on a finished v
 
 - **Firefox:** download the `.xpi`, open `about:addons`, click the gear → **Install Add-on From
   File…** and pick it.
-- **Chrome and others:** unzip, open `chrome://extensions`, turn on **Developer mode**, click
-  **Load unpacked** and choose the unzipped folder. Keep that folder where it is.
+- **Chrome, Edge, Brave on Windows:** nothing to download, the app brings it. Open
+  `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, paste
+  `%LOCALAPPDATA%\Grabbit\chrome-extension` as the folder and choose it.
+- **Chrome and others elsewhere:** unzip, open `chrome://extensions`, turn on **Developer mode**,
+  click **Load unpacked** and choose the unzipped folder. Keep that folder where it is.
 
 ## Updates
 
@@ -143,14 +139,14 @@ play everywhere.
 - **No DRM.** Protected content is detected and refused. Live streams are not supported.
 - To download what you see, the app receives the cookies for that address and keeps them with the
   job until you **Remove** it.
-- If the extension cannot reach Grabbit, run the install script again. If Chrome shows an
-  extension ID the script did not print, pass it: `install.sh <ID>`, or on Windows
-  `install_windows.ps1 -ExtensionId <ID>`.
+- If the extension cannot reach Grabbit, run the setup (on Linux `install.sh`) again. If Chrome shows
+  another extension ID than `pfjkjiofebbihjobolidpbeombgkfgpn`, pass it: `install.sh <ID>`, or on
+  Windows `install_windows.ps1 -ExtensionId <ID>` from `Grabbit-windows-x64.zip`.
 - Log: `~/.local/share/grabbit/logs/grabbit.log`, on Windows
   `%LOCALAPPDATA%\Grabbit\data\logs\grabbit.log`.
 - Uninstall on Linux: delete `~/.local/share/grabbit`, `~/.local/bin/grabbit`,
   `~/.local/share/applications/grabbit.desktop` and the `com.grabbit.host.json` files the installer
-  listed. On Windows: delete `%LOCALAPPDATA%\Grabbit` and the Start menu shortcut.
+  listed. On Windows: **Settings → Apps → Installed apps**.
 
 ## Development
 
@@ -171,7 +167,7 @@ Chrome folder.
 
 **Release:** raise the version in `grabbit/__init__.py` and `extension/manifest.json`, then push
 the matching `v*` tag. GitHub Actions builds and publishes the Windows, Linux, Android and Chrome
-files with `SHA256SUMS` straight away. A second job, `firefox`, needs the repository secrets
+files (`Grabbit-windows-x64.zip` among them: installed copies update from it) with `SHA256SUMS` straight away. A second job, `firefox`, needs the repository secrets
 `AMO_JWT_ISSUER` and `AMO_JWT_SECRET` (API keys from addons.mozilla.org): it submits the
 extension to Mozilla unless that version was submitted already, waits about 15 minutes for the
 approval, then adds `grabbit-firefox.xpi`, `updates.json` and their `SHA256SUMS` lines to the
