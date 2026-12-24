@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
-from PySide6.QtCore import QRect, Qt, Signal
+from PySide6.QtCore import QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLineEdit, QVBoxLayout, QWidget
 
@@ -45,7 +45,7 @@ def _hours(rule: ScheduleRule) -> list[tuple[int, float, float]]:
 
 
 class _Week(QWidget):
-    """Seven rows of 24 hours; downloads run where it is pink."""
+    """Seven rows of 24 hours; downloads run where it is inked."""
 
     ROW, GAP, LEFT = 28, 4, 56
 
@@ -62,6 +62,14 @@ class _Week(QWidget):
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        def stretch(left: float, top: int, width: float, color: QColor) -> None:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(color)
+            round_ = min(self.ROW, width) / 2
+            painter.drawRoundedRect(QRectF(left, top, width, self.ROW), round_, round_)
+
         font = QFont(theme.SANS)
         font.setPixelSize(14)
         font.setBold(True)
@@ -74,19 +82,16 @@ class _Week(QWidget):
             painter.drawText(
                 QRect(0, top, self.LEFT, self.ROW), Qt.AlignmentFlag.AlignVCenter, name
             )
-            painter.fillRect(self.LEFT, top, wide, self.ROW, QColor(theme.SURFACE))
+            stretch(self.LEFT, top, wide, QColor(theme.SURFACE))
         # Switched-off times stay faintly visible, so they can be told apart from nothing.
         for rules, color in (
-            ([r for r in self.rules if not r.enabled], QColor(255, 255, 255, 40)),
+            ([r for r in self.rules if not r.enabled], QColor(theme.current().border)),
             (on, QColor(theme.ACCENT)),
         ):
             for rule in rules:
                 for day, a, b in _hours(rule):
                     top = day * (self.ROW + self.GAP)
-                    left = self.LEFT + round(a / 24 * wide)
-                    painter.fillRect(
-                        left, top, self.LEFT + round(b / 24 * wide) - left, self.ROW, color
-                    )
+                    stretch(self.LEFT + a / 24 * wide, top, max(4, (b - a) / 24 * wide), color)
         font.setBold(False)
         font.setPixelSize(13)
         painter.setFont(font)
@@ -256,8 +261,8 @@ class SchedulerPage(Page):
             manager.save_settings(settings)
         except ValueError as error:
             self.message.setText(printable(str(error)))
-            self.message.setStyleSheet(f"color: {theme.DANGER};")
+            theme.set_tone(self.message, "danger")
             return False
-        self.message.setStyleSheet("")
+        theme.set_tone(self.message)
         self.message.setText("Saved.")
         return True
