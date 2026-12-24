@@ -5,11 +5,12 @@ on:
     branches: [claude/project-thread-ziowd6]
 concurrency:
   group: android-look
-  cancel-in-progress: true
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
   look:
+    if: contains(github.event.head_commit.message, '[look]')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -28,11 +29,13 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"; mkdir -p "$ANDROID_AVD_HOME" look
           yes | sdkmanager --install "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64" > /dev/null
           echo no | avdmanager create avd -n look -k "system-images;android-34;google_apis;x86_64" -d pixel_6
-          nohup emulator -avd look -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -memory 4096 -cores 4 > emulator.log 2>&1 &
+          nohup emulator -avd look -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -memory 4096 -cores 4 > look/emulator.log 2>&1 &
+          sleep 45; tail -20 look/emulator.log; pgrep -f qemu > /dev/null || exit 1
           timeout 600 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
-          mkdir -p look && python3 .github/look/look.py
+          python3 .github/look/look.py
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: look, path: look }
