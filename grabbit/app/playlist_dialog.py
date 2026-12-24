@@ -101,6 +101,7 @@ class PlaylistDialog(_Folders, QDialog):
         self.status.setWordWrap(True)
         self.total = QLabel()
         self.total.setObjectName("total")
+        self.total.setWordWrap(True)  # gives way to the buttons in a small window
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -156,7 +157,7 @@ class PlaylistDialog(_Folders, QDialog):
         room = parent.size() if parent else None
         width = min(900, room.width() - 24) if room else 900
         height = min(700, room.height() - 24) if room else 700
-        self.resize(max(560, width), max(520, height))
+        self.resize(max(640, width), max(560, height))
 
         self.url.textChanged.connect(self._forget)  # bound methods only: see MainWindow
         self.limit.currentIndexChanged.connect(self._forget)

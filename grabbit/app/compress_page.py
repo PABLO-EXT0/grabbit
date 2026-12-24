@@ -90,8 +90,12 @@ class _Stage(QWidget):
         painter.drawImage(
             QRectF(self.rect()), self.picture, art.cover(self.picture, self.width(), self.height())
         )
-        shade = QLinearGradient(0, self.height() * 0.25, 0, self.height())
-        for at, alpha in ((0, 0), (0.6, 130), (1, 215)):
+        # Dark enough behind the words for white on a white picture, clear above them.
+        words = self.title.geometry().top() - 10
+        start = min(words - 1, max(-40, words - 90))
+        shade = QLinearGradient(0, start, 0, self.height())
+        whole = max(1, self.height() - start)
+        for at, alpha in ((0, 0), (min(0.99, (words - start) / whole), 160), (1, 215)):
             shade.setColorAt(at, QColor(11, 11, 28, alpha))
         painter.fillRect(self.rect(), shade)
 
