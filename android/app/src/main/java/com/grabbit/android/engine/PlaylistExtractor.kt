@@ -2,7 +2,7 @@ package com.grabbit.android.engine
 
 import com.grabbit.android.GrabbitApp
 import com.grabbit.android.core.BrowserSession
-import android.webkit.WebSettings
+import com.grabbit.android.core.BrowserUa
 import com.grabbit.android.core.Categories
 import com.grabbit.android.core.KvsResolver
 import com.grabbit.android.data.model.JobKind
@@ -121,7 +121,7 @@ object PlaylistExtractor {
         pause: () -> Unit = { Thread.sleep(300) }
     ): PlaylistResult? {
         if (url.toHttpUrlOrNull() == null) return null
-        val ua = userAgent ?: runCatching { WebSettings.getDefaultUserAgent(GrabbitApp.instance) }.getOrNull()
+        val ua = userAgent ?: BrowserUa.current()
         // only addresses shaped like a KVS video or list are read ahead, and cheaply
         if (!KvsResolver.isVideoUrl(url) && !KvsResolver.isListingUrl(url)) return null
         val page = KvsResolver.fetch(url, cookies, ua, httpClient, maxBytes = PREFETCH_BYTES) ?: return null
@@ -178,7 +178,7 @@ object PlaylistExtractor {
         userAgent: String?
     ): PlaylistResult? {
         if (url.toHttpUrlOrNull() == null) return null
-        val ua = userAgent ?: runCatching { WebSettings.getDefaultUserAgent(GrabbitApp.instance) }.getOrNull()
+        val ua = userAgent ?: BrowserUa.current()
         val page = KvsResolver.fetch(url, cookies, ua, httpClient, maxBytes = PREFETCH_BYTES) ?: return null
         if (KvsResolver.isVideoPage(page.html)) return singleKvs(url, page.html, Jsoup.parse(page.html).title(), existingUrls)
         if (KvsResolver.isChallenge(page.status, page.html)) throw IllegalStateException(KvsResolver.CHALLENGE)

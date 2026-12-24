@@ -26,3 +26,11 @@ test('session cookies have no expiry', () => {
   assert.strictEqual(g.cookie({ name: 'a', value: '1', domain: 'x', path: '/', session: true }).expires, 0);
   assert.strictEqual(g.cookie({ expirationDate: 12.9 }).expires, 12);
 });
+
+test('a redirected media request names where it went', () => {
+  assert.deepStrictEqual(
+    g.redirectMessage({ url: 'https://a/get_video/1/x.mp4/', type: 'xmlhttprequest', redirectUrl: 'https://st.a/f?k=1' }),
+    { type: 'request', url: 'https://st.a/f?k=1' }
+  );
+  assert.strictEqual(g.redirectMessage({ url: 'https://a/page', type: 'main_frame', redirectUrl: 'https://a/other' }), null);
+});

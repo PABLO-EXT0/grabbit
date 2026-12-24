@@ -16,7 +16,7 @@
   "content_scripts": [
     {
       "matches": ["http://*/*", "https://*/*"],
-      "js": ["bridge.js", "video_button.js"],
+      "js": ["bridge.js", "kvs.js", "kvs_page.js", "video_button.js"],
       "run_at": "document_idle"
     }
   ]

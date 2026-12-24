@@ -340,6 +340,10 @@ class Manager:
         """Start this download before the others that wait (resuming it if paused or failed)."""
         self._queue.go_first(job_id)
 
+    def shuffle(self) -> None:
+        """Put the waiting downloads in a random order."""
+        self._queue.shuffle()
+
     def line_up(self, job_ids: list[int]) -> None:
         """Make these waiting downloads the next ones, in this order."""
         self._queue.line_up(job_ids)
@@ -408,9 +412,13 @@ class Manager:
         self._queue.recover()
         return self._db.list()
 
-    def links_wanted(self) -> list[Job]:
+    def queued_by(self, job_id: int, browser: str) -> None:
+        """Remember which browser queued a video waiting for its link."""
+        self._queue.queued_by(job_id, browser)
+
+    def links_wanted(self, browser: str = "") -> list[Job]:
         """Jobs the browser should send a link for now (at most `max_jobs` in flight)."""
-        return self._queue.links_wanted()
+        return self._queue.links_wanted(browser)
 
     def links_waiting(self) -> int:
         """How many jobs still wait for the browser's link."""
@@ -429,10 +437,13 @@ class Manager:
         *,
         rate_limited: bool = False,
         retry_after: float | None = None,
+        browser: str = "",
     ) -> None:
         """The browser could not find the link: ask again, and give up after a few tries.
         A rate-limited site is not a failure: it is left alone for a while, then asked again."""
-        self._queue.link_failed(job_id, error, rate_limited=rate_limited, retry_after=retry_after)
+        self._queue.link_failed(
+            job_id, error, rate_limited=rate_limited, retry_after=retry_after, browser=browser
+        )
 
     def rate_limit_wait(self, job: Job) -> float:
         """Seconds a queued job waits because its site is rate-limiting (0 if it doesn't)."""

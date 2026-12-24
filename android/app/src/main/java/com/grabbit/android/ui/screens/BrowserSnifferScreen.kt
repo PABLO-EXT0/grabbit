@@ -53,6 +53,7 @@ import com.grabbit.android.browser.GeckoEngine
 import com.grabbit.android.core.BrowserCompat
 import com.grabbit.android.core.BrowserOptions
 import com.grabbit.android.core.ExtensionMessage
+import com.grabbit.android.core.KvsPage
 import com.grabbit.android.core.Page
 import com.grabbit.android.core.SniffFilter
 import com.grabbit.android.data.model.JobKind
@@ -72,6 +73,13 @@ private class PendingDownload(val title: String, val text: String, val confirm: 
 
 /** Process-wide buffer shown by "Copy diagnostics" / "Share diagnostics" in the browser menu. */
 private val diagnostics = GeckoEngine.diagnostics
+private val kvsDiag = GeckoEngine.kvsDiagnostics
+
+private fun kvsDiagnosticsText(): String {
+    val pageUrl = GeckoEngine.tabs.active?.url
+    return kvsDiag.render(pageUrl, GeckoEngine.pageMedia.forTap(pageUrl).map { it.url }) +
+        com.grabbit.android.core.DirectDiagnostics.render()
+}
 
 private fun diagnosticsHeader(context: Context): String {
     val version = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
@@ -92,7 +100,7 @@ private fun Context.findActivity(): Activity? {
 }
 
 private fun copyDiagnostics(context: Context) {
-    val text = diagnostics.dump(diagnosticsHeader(context), "")
+    val text = diagnostics.dump(diagnosticsHeader(context), kvsDiagnosticsText())
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     clipboard.setPrimaryClip(ClipData.newPlainText("Grabbit diagnostics", text))
     Toast.makeText(context, "Diagnostics copied (${diagnostics.size()} lines)", Toast.LENGTH_SHORT).show()
@@ -102,7 +110,7 @@ private fun shareDiagnostics(context: Context) {
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_SUBJECT, "Grabbit diagnostics")
-        putExtra(Intent.EXTRA_TEXT, diagnostics.dump(diagnosticsHeader(context), ""))
+        putExtra(Intent.EXTRA_TEXT, diagnostics.dump(diagnosticsHeader(context), kvsDiagnosticsText()))
     }
     val chooser = Intent.createChooser(send, "Share diagnostics").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     runCatching { context.startActivity(chooser) }
@@ -110,12 +118,13 @@ private fun shareDiagnostics(context: Context) {
 }
 
 /** The page itself. Touches are only watched, never consumed: the Download button needs a real tap. */
-private fun newGeckoView(context: Context, tapGate: TapGate?): GeckoView = GeckoView(context).apply {
+private fun newGeckoView(context: Context, gate: (() -> TapGate)?): GeckoView = GeckoView(context).apply {
     // A SurfaceView would show through the app's other tabs, which only make this one transparent.
     setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW)
     coverUntilFirstPaint(android.graphics.Color.WHITE)
-    if (tapGate != null) {
+    if (gate != null) {
         setOnTouchListener { _, ev ->
+            val tapGate = gate()
             val now = android.os.SystemClock.uptimeMillis()
             when (ev.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN -> tapGate.down(ev.x, ev.y, now)
@@ -146,6 +155,7 @@ fun BrowserSnifferScreen(
     onDownloadSniffed: (SniffedMedia) -> Unit,
     onDownloadCurrentPage: (url: String, title: String) -> Unit,
     onDownloadVideo: (plan: BrowserCompat.VideoTapPlan, pageUrl: String, pageTitle: String, ua: String?, onResult: (String) -> Unit) -> Unit,
+    onDownloadKvs: (items: List<KvsPage.Item>, pageUrl: String, pageTitle: String, ua: String?) -> Unit,
     onGetPlaylistFromPage: (url: String) -> Unit,
     onClearSniffed: () -> Unit,
     onNukeSession: () -> Unit,
@@ -157,7 +167,10 @@ fun BrowserSnifferScreen(
     /** False while another tab is on top: the page stays alive underneath, its sheets and dialogs stay away. */
     visible: Boolean = true,
     /** Bumped when another tab asks this one to open [currentUrl]. */
-    navToken: Int = 0
+    navToken: Int = 0,
+    /** A pasted link opened here: ask for its quality once the page shows its video. */
+    pastedLink: String? = null,
+    onPastedDone: (downloaded: Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val runtime = remember { GeckoEngine.runtime(context) }
@@ -181,8 +194,12 @@ fun BrowserSnifferScreen(
     var confirmClear by remember { mutableStateOf(false) }
     // An off-site download the page asked for: nothing is queued until the user confirms (null = no dialog).
     var pending by remember { mutableStateOf<PendingDownload?>(null) }
-    // The last real tap on the page (main thread); every download the page asks for needs one.
-    val tapGate = remember { TapGate(android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat()) }
+    // The last real tap on each tab's page (main thread); every download a page asks for needs one.
+    val tapGates = remember { HashMap<Long, TapGate>() }
+    fun tapGate(tab: Long) =
+        tapGates.getOrPut(tab) { TapGate(android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat()) }
+    // Videos each tab's page has queued since it loaded.
+    val kvsQueued = remember { HashMap<Long, Int>() }
     var videoButtonsOn by remember { mutableStateOf(BrowserOptions.videoButtons) }
     var desktopSite by remember { mutableStateOf(BrowserOptions.desktopSite) }
     var darkTheme by remember { mutableStateOf(BrowserOptions.darkPageTheme) }
@@ -195,6 +212,7 @@ fun BrowserSnifferScreen(
     val visit by rememberUpdatedState(onVisit)
     val mediaSniffed by rememberUpdatedState(onMediaSniffed)
     val downloadVideo by rememberUpdatedState(onDownloadVideo)
+    val downloadKvsItems by rememberUpdatedState(onDownloadKvs)
 
     DisposableEffect(Unit) {
         GeckoEngine.events = object : BrowserEvents {
@@ -209,19 +227,76 @@ fun BrowserSnifferScreen(
                 )
             }
 
-            override fun onPageStart() = tapGate.reset()
+            override fun onPageStart(tab: Long) {
+                tapGate(tab).reset()
+                kvsQueued.remove(tab)
+            }
+
+            override fun onKvs(tab: Long, json: String, pageUrl: String, pageTitle: String, userAgent: String?) {
+                val gate = tapGate(tab)
+                val now = android.os.SystemClock.uptimeMillis()
+                if (!gate.tappedWithin(now, BRIDGE_BATCH_WINDOW_MS)) {
+                    diagnostics.log("kvs", "ignored: no tap on this page")
+                    return
+                }
+                val parsed = KvsPage.parse(json, pageUrl)
+                val room = KvsPage.MAX_ITEMS - (kvsQueued[tab] ?: 0)
+                val items = parsed.take(maxOf(room, 0))
+                diagnostics.log("kvs", "request items=${parsed.size} room=$room page=${BrowserCompat.hostOf(pageUrl)}")
+                kvsDiag.recordTap('a', "in-page videos items=${parsed.size} (flashvars or page media)")
+                if (parsed.size <= 1 && !gate.consume(now)) {
+                    diagnostics.log("kvs", "single ignored: no recent tap")
+                    return
+                }
+                if (parsed.isEmpty()) {
+                    Toast.makeText(context, "No downloadable video found on this page.", Toast.LENGTH_LONG).show()
+                    return
+                }
+                if (items.isEmpty()) {
+                    Toast.makeText(context, "Download limit for this page reached. Reload the page to add more.", Toast.LENGTH_LONG).show()
+                    return
+                }
+                val requested = GeckoEngine.pageMedia.forTap(pageUrl).map { it.url }
+                val offSite = items.flatMap { it.variants }.map { it.url }
+                    .filter { needsConfirm(it, pageUrl, requested) }
+                    .mapNotNull { BrowserCompat.hostOf(it) }.distinct()
+                val queue = {
+                    val left = KvsPage.MAX_ITEMS - (kvsQueued[tab] ?: 0)
+                    val chosen = items.take(maxOf(left, 0))
+                    if (chosen.isNotEmpty()) {
+                        kvsQueued[tab] = (kvsQueued[tab] ?: 0) + chosen.size
+                        downloadKvsItems(chosen, pageUrl, pageTitle, userAgent)
+                    }
+                }
+                if (parsed.size == 1 && offSite.isEmpty()) {
+                    queue()
+                } else if (pending == null) {
+                    val what = if (items.size == 1) "this video" else "${items.size} videos"
+                    val from = if (offSite.isEmpty()) BrowserCompat.hostOf(pageUrl) ?: "this site"
+                    else offSite.take(3).joinToString(", ")
+                    pending = PendingDownload(
+                        if (items.size == 1) "Download from another site?" else "Download videos?",
+                        "Download $what from $from?",
+                        queue
+                    )
+                } else {
+                    diagnostics.log("kvs", "ignored: dialog pending")
+                }
+            }
 
             override fun onTap(tap: ExtensionMessage.Tap, pageUrl: String, pageTitle: String, userAgent: String?) {
-                if (!tapGate.consume(android.os.SystemClock.uptimeMillis())) {
+                if (!tapGate(GeckoEngine.tabs.activeId).consume(android.os.SystemClock.uptimeMillis())) {
                     diagnostics.log("videobtn", "ignored: no recent tap")
                     return
                 }
                 val entries = GeckoEngine.pageMedia.forTap(pageUrl)
                 val recorded = entries.map { it.url }
                 val decision = BrowserCompat.decideTap(
-                    tap.src, pageUrl, tap.permalink, tap.candidates, recorded, kvsPage = false
+                    tap.src, pageUrl, tap.permalink, tap.candidates, recorded, kvsDiag.isKvsPage(),
+                    entries.mapNotNull { e -> e.size?.let { e.url to it } }.toMap()
                 )
                 val plan = decision.plan
+                kvsDiag.recordTap(decision.step, decision.why)
                 diagnostics.log("videobtn", "decision ${decision.step} ${decision.why}")
                 if (plan is BrowserCompat.VideoTapPlan.Unresolved) {
                     Toast.makeText(
@@ -388,7 +463,7 @@ fun BrowserSnifferScreen(
             Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
-                    factory = { newGeckoView(it, tapGate) },
+                    factory = { newGeckoView(it) { tapGate(GeckoEngine.tabs.activeId) } },
                     update = { view -> view.show(GeckoEngine.session(tabs.activeId)) },
                     onRelease = { it.show(null) }
                 )
@@ -461,6 +536,11 @@ fun BrowserSnifferScreen(
             onRemove = null,
             onDismiss = { showHistory = false }
         )
+    }
+
+    PastedQualities(pastedLink, { GeckoEngine.activePage }, visible) { chosen, url ->
+        if (chosen != null) downloadKvsItems(listOf(chosen), url, GeckoEngine.tabs.active?.title.orEmpty(), GeckoEngine.userAgent())
+        onPastedDone(chosen != null)
     }
 
     pending?.takeIf { visible }?.let { asked ->

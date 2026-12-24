@@ -43,4 +43,15 @@ class ExtensionMessageTest {
         assertEquals("A video", tap.label)
         assertEquals(emptyList<String>(), (parse("""{"type":"tap","candidates":"{"}""") as ExtensionMessage.Tap).candidates)
     }
+
+    @Test fun thePageScriptsMessages() {
+        assertEquals("{}", (parse("""{"type":"kvs","json":"{}"}""") as ExtensionMessage.Kvs).json)
+        assertEquals("https://st.example/f", (parse("""{"type":"request","url":"https://st.example/f"}""") as ExtensionMessage.Request).url)
+        assertNull(parse("""{"type":"request","url":"data:x"}"""))
+        assertNull(parse("""{"type":"kvs"}"""))
+        val answer = parse("""{"type":"answer","id":3,"value":true}""") as ExtensionMessage.Answer
+        assertEquals(3, answer.id)
+        assertEquals(true, answer.value)
+        assertEquals("chunk", (parse("""{"type":"dl","m":"chunk"}""") as ExtensionMessage.Download).body.getString("m"))
+    }
 }

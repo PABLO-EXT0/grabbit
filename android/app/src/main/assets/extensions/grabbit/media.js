@@ -16,6 +16,12 @@
     return { type: 'media', url: details.url, pageUrl: pageUrl, pageTitle: (tab && tab.title) || '', headers: headers };
   }
 
+  // Where a request was sent on to: the app takes a player link's storage address from it.
+  function redirectMessage(details) {
+    var wanted = details.type === 'media' || MAYBE_MEDIA.test(details.url);
+    return wanted && /^https?:/i.test(details.redirectUrl) ? { type: 'request', url: details.redirectUrl } : null;
+  }
+
   function cookie(c) {
     return {
       name: c.name, value: c.value, domain: c.domain, path: c.path,
@@ -24,7 +30,7 @@
     };
   }
 
-  var api = { isMaybeMedia: isMaybeMedia, mediaMessage: mediaMessage, cookie: cookie };
+  var api = { isMaybeMedia: isMaybeMedia, mediaMessage: mediaMessage, redirectMessage: redirectMessage, cookie: cookie };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.grabbit = api;
 })(this);

@@ -11,12 +11,18 @@ import com.grabbit.android.BuildConfig
 import com.grabbit.android.core.BrowserCookies
 import com.grabbit.android.core.BrowserDiagnostics
 import com.grabbit.android.core.BrowserOptions
+import com.grabbit.android.core.BrowserUa
 import com.grabbit.android.core.ExtensionMessage
+import com.grabbit.android.core.KvsDiagnostics
 import com.grabbit.android.core.NavDecision
 import com.grabbit.android.core.NavigationPolicy
+import com.grabbit.android.core.PageCalls
 import com.grabbit.android.core.PageMediaLog
 import com.grabbit.android.core.TabInfo
 import com.grabbit.android.core.TabList
+import com.grabbit.android.engine.BrowserHandle
+import com.grabbit.android.engine.InBrowserDownloader
+import java.util.concurrent.Executors
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
@@ -34,8 +40,11 @@ interface BrowserEvents {
     fun onMedia(media: ExtensionMessage.Media, userAgent: String?)
     fun onTap(tap: ExtensionMessage.Tap, pageUrl: String, pageTitle: String, userAgent: String?)
 
-    /** A page started loading in the tab on screen. */
-    fun onPageStart()
+    /** Videos the page's own scripts found (kvs_page.js), in tab [tab]. */
+    fun onKvs(tab: Long, json: String, pageUrl: String, pageTitle: String, userAgent: String?)
+
+    /** A page started loading in tab [tab]. */
+    fun onPageStart(tab: Long)
 }
 
 /**
@@ -52,6 +61,8 @@ object GeckoEngine {
 
     /** Media requests per page, for the Download button over a video. */
     val pageMedia = PageMediaLog()
+
+    val kvsDiagnostics = KvsDiagnostics()
 
     var tabs by mutableStateOf(TabList())
         private set
@@ -74,6 +85,12 @@ object GeckoEngine {
     private val sessions = HashMap<Long, GeckoSession>()
     private val userAgents = HashMap<Long, String>()
     private val main = Handler(Looper.getMainLooper())
+
+    /** The connected page of each tab. */
+    private val pages = HashMap<Long, GeckoPage>()
+
+    /** The download code's messages in order, off the main thread: chunks are decoded and written to disk. */
+    private val downloads = Executors.newSingleThreadExecutor()
 
     lateinit var addOns: AddOns
         private set
@@ -110,6 +127,9 @@ object GeckoEngine {
     // --- tabs -------------------------------------------------------------------------------------
 
     fun session(id: Long): GeckoSession? = sessions[id]
+
+    /** The connected page in the tab on screen, or null while it loads. */
+    val activePage: BrowserHandle? get() = pages[tabs.activeId]?.takeIf { it.alive }
 
     val activeSession: GeckoSession? get() = sessions[tabs.activeId]
 
@@ -154,6 +174,7 @@ object GeckoEngine {
         tabs = tabs.close(id)
         val session = sessions.remove(id)
         userAgents.remove(id)
+        pages.remove(id)?.gone()
         if (fullscreenTab == id) fullscreenTab = null
         addOns.forget(id)
         // The view lets go of the session before it is closed.
@@ -240,9 +261,12 @@ object GeckoEngine {
             when (val parsed = ExtensionMessage.parse(message)) {
                 is ExtensionMessage.Media -> {
                     pageMedia.record(parsed.pageUrl, parsed.url)
+                    InBrowserDownloader.onRequestSeen(parsed.url)
                     // The User-Agent the browser really sent with this request.
+                    parsed.header("User-Agent")?.let { BrowserUa.seen = it }
                     events?.onMedia(parsed, parsed.header("User-Agent"))
                 }
+                is ExtensionMessage.Request -> InBrowserDownloader.onRequestSeen(parsed.url)
                 is ExtensionMessage.AllCookies -> BrowserCookies.replace(parsed.cookies)
                 is ExtensionMessage.CookieChange ->
                     if (parsed.removed) BrowserCookies.remove(parsed.cookie) else BrowserCookies.put(parsed.cookie)
@@ -257,8 +281,63 @@ object GeckoEngine {
         }
     }
 
+    /** One page's connection: what the app asks of it, and what its download code reports. */
+    private class GeckoPage(
+        private val tab: Long,
+        private val session: GeckoSession,
+        private val port: WebExtension.Port
+    ) : BrowserHandle, WebExtension.PortDelegate {
+        private val calls = PageCalls { message -> main.post { if (alive) runCatching { port.postMessage(message) } } }
+
+        @Volatile override var alive = true
+            private set
+
+        override fun topUrl(): String? = tabs.tabs.firstOrNull { it.id == tab }?.url
+
+        override suspend fun call(fn: String, vararg args: Any?): Any? = if (alive) calls.call(fn, args) else null
+
+        override fun keepRunning() {
+            main.post { if (alive && session.isOpen) session.setActive(true) }
+        }
+
+        fun gone() {
+            alive = false
+            calls.close()
+            InBrowserDownloader.unregister(this)
+        }
+
+        override fun onPortMessage(message: Any, port: WebExtension.Port) {
+            when (val parsed = ExtensionMessage.parse(message)) {
+                is ExtensionMessage.Answer -> calls.answer(parsed.id, parsed.value)
+                is ExtensionMessage.Download -> downloads.execute {
+                    runCatching {
+                        InBrowserDownloader.onPageMessage(parsed.body) { id, value ->
+                            val reply = org.json.JSONObject().put("type", "reply").put("id", id).put("value", value)
+                            main.post { if (alive) runCatching { port.postMessage(reply) } }
+                        }
+                    }.onFailure { diagnostics.log("dl", "page message failed: ${it.message}") }
+                }
+                else -> Unit
+            }
+        }
+
+        override fun onDisconnect(port: WebExtension.Port) = gone()
+    }
+
     /** Messages from the content script of one tab. */
     private val content = object : WebExtension.MessageDelegate {
+        override fun onConnect(connected: WebExtension.Port) {
+            val sender = connected.sender
+            val session = sender.session ?: return
+            val id = tabOf(session) ?: return
+            if (!sender.isTopLevel) return
+            pages.remove(id)?.gone()
+            val page = GeckoPage(id, session, connected)
+            pages[id] = page
+            connected.setDelegate(page)
+            InBrowserDownloader.register(page)
+        }
+
         override fun onMessage(nativeApp: String, message: Any, sender: WebExtension.MessageSender): GeckoResult<Any>? {
             val id = tabOf(sender.session) ?: return null
             when (val parsed = ExtensionMessage.parse(message)) {
@@ -270,6 +349,12 @@ object GeckoEngine {
                     val tab = tabs.active ?: return null
                     events?.onTap(parsed, tab.url, tab.title, userAgent())
                 }
+                is ExtensionMessage.Kvs -> {
+                    if (!sender.isTopLevel) return null
+                    val tab = tabs.tabs.firstOrNull { it.id == id } ?: return null
+                    events?.onKvs(id, parsed.json, tab.url, tab.title, userAgents[id])
+                }
+                is ExtensionMessage.KvsState -> if (id == tabs.activeId) kvsDiagnostics.updatePage(parsed.json)
                 is ExtensionMessage.Report -> diagnostics.log("videobtn", "js: ${parsed.text}")
                 else -> Unit
             }
@@ -364,8 +449,13 @@ object GeckoEngine {
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 diagnostics.log("page", "started $url")
-                if (id == tabs.activeId) events?.onPageStart()
-                session.userAgent.accept { agent -> agent?.let { userAgents[id] = it } }
+                events?.onPageStart(id)
+                session.userAgent.accept { agent ->
+                    agent?.let {
+                        userAgents[id] = it
+                        BrowserUa.seen = it
+                    }
+                }
                 update(id) { it.copy(progress = 5) }
             }
 

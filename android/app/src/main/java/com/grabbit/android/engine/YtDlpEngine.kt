@@ -8,7 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import android.content.Context
-import android.webkit.WebSettings
+import com.grabbit.android.core.BrowserUa
 import com.grabbit.android.core.BrowserSession
 import com.grabbit.android.core.Categories
 import com.grabbit.android.core.Cookies
@@ -115,7 +115,7 @@ object YtDlpEngine {
         if ((!byContent && !KvsResolver.isPrefetchUrl(job.url)) || job.maxHeight == Quality.AUDIO) return null
         val headers = parseHeaders(job.headersJson)
         val fromBrowser = BrowserSession.HEADER in headers
-        val ua = headers["User-Agent"] ?: runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull()
+        val ua = headers["User-Agent"] ?: BrowserUa.current()
         val pageCookie = Cookies.forUrl(job.url, useWebView = fromBrowser)
         val client = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
         val resolved = try {

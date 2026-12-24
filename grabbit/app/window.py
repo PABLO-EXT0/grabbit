@@ -61,6 +61,7 @@ from grabbit.core.categories import category
 from grabbit.core.clipboard import downloadable_urls, extract_urls
 from grabbit.core.probe import filename_from
 from grabbit.core.queue import site_rank
+from grabbit.core.streams import kvs
 
 from . import art, joblist, pictures, power, theme
 from .batch import BatchDialog
@@ -83,7 +84,9 @@ from .pages import (
     SitesLogsPage,
 )
 from .playlist_dialog import PlaylistDialog, duration_text
+from .reveal import select_file
 from .river.course import headline
+from .saved_card import SavedCard, short
 from .service import FINISHED, AppService
 from .stage import NowPage, Shore
 from .widgets import FlowLayout, JobInspectorDrawer
@@ -346,6 +349,7 @@ class MainWindow(QMainWindow):
         self.held = False
         self.finished_notice: int | None = None  # the job the latest notification is about
         self.notify.connect(self._forget_notice)  # first, so it runs before the notice shows
+        self.saved_card: SavedCard | None = None  # made for the first taken-over download
         self.listings: set[asyncio.Task] = set()  # playlists being listed
         self._compact = False
         self.pictures = pictures.of(service)
@@ -469,6 +473,7 @@ class MainWindow(QMainWindow):
         now.move.connect(self._river_move)
         now.remove.connect(self._stage_remove)
         now.clear.connect(self._clear_waiting)
+        now.shuffle.connect(self._shuffle_waiting)
         now.library.connect(self._to_library)
         now.listing.connect(self._river_list)
         now.to_link.connect(self._to_link)
@@ -879,6 +884,13 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(printable(f"Could not move it: {error}"), 8000)
         self.refresh()
 
+    def _shuffle_waiting(self) -> None:
+        try:
+            self.service.manager.shuffle()
+        except sqlite3.Error as error:
+            self.statusBar().showMessage(printable(f"Could not shuffle: {error}"), 8000)
+        self.refresh()
+
     def _clear_waiting(self) -> None:
         ids = [job.id for job in self.now.course.line]
         if ids:
@@ -1255,6 +1267,8 @@ class MainWindow(QMainWindow):
                 left.append(url)
                 self.statusBar().showMessage(printable(f"Could not add: {error}"), 8000)
         if added:
+            if len(links) == 1 and quality != 0:  # 0 is sound only
+                self.service.pasted.add(added[0])
             host = joblist.site_of(self.service.manager.get(added[0]))
             self.now.river.pourAsked.emit(host or "this computer", added[0])
             self._added = added
@@ -1405,6 +1419,8 @@ class MainWindow(QMainWindow):
             self._lookup.cancel()
         self.pictures.stop()
         self.now.shut()
+        if self.saved_card:
+            self.saved_card.close()
         super().closeEvent(event)
         self.closed.emit()
 
@@ -1628,16 +1644,48 @@ class MainWindow(QMainWindow):
     def _announce(self, jobs: list[Job]) -> None:
         """Notify about jobs that finished or failed since the last look."""
         before, self._seen = self._seen, self.statuses
+        # also on the first look: it may have finished just before, or while the app was closed
+        handed_over = self.service.saved_takeovers(jobs)
+        for job in handed_over:
+            self._tell_saved(job)
         if before is None:  # what happened before the window existed is old news
             return
         for job in jobs:
-            if before.get(job.id) == job.status:
+            if before.get(job.id) == job.status or job in handed_over:
                 continue
+            pasted = job.id in self.service.pasted
+            if job.status in ("done", "failed", "cancelled"):
+                self.service.pasted.discard(job.id)
             if job.status == "done":
                 self.notify.emit("Download finished", printable(joblist.name(job)))
                 self.finished_notice = job.id
-            elif job.status == "failed":
+            elif job.status == "failed" and not (pasted and self._open_checked(job)):
                 self.notify.emit("Download failed", printable(f"{joblist.name(job)}: {job.error}"))
+
+    def _open_checked(self, job: Job) -> bool:
+        """A pasted page whose site wants a browser first: open it there. False if not so."""
+        if kvs.CHALLENGE not in (job.error or ""):
+            return False
+        if urlsplit(job.url).scheme not in ("http", "https"):
+            return False
+        if not QDesktopServices.openUrl(QUrl(job.url)):
+            return False
+        told = "Opened in your browser. Click Grabbit's Download button on the video."
+        self.statusBar().showMessage(told, 15000)
+        self.notify.emit("Opened in your browser", told)
+        return True
+
+    def _tell_saved(self, job: Job) -> None:
+        """The browser no longer knows this file: say where it is."""
+        if self.saved_card is None:
+            self.saved_card = SavedCard()  # its own window: stays up when this one is minimized
+            self.saved_card.show_folder.connect(self._reveal_job)
+            self.saved_card.open_file.connect(self._open_job)
+        name = joblist.name(job)
+        where = f"{name}, saved in {short(job.path.parent)}"
+        self.notify.emit("Download finished", printable(where))
+        self.finished_notice = job.id
+        self.saved_card.tell(job.id, name, job.path)
 
     def _id(self, row: int) -> int:
         return self.table.item(row, NAME).data(Qt.ItemDataRole.UserRole)
@@ -2288,8 +2336,12 @@ class MainWindow(QMainWindow):
             self._open_job(self._id(row))
 
     def _open_job(self, job_id: int) -> None:
-        path = self.service.manager.get(job_id).path
-        self._open_path(path, path.is_file())
+        try:
+            path = self.service.manager.get(job_id).path
+        except KeyError:  # removed while its card or notice was up
+            return
+        if path:  # none while it is being downloaded again
+            self._open_path(path, path.is_file())
 
     def _open_path(self, path, exists: bool) -> None:
         """Hand a file or folder to the desktop's default program."""
@@ -2298,12 +2350,23 @@ class MainWindow(QMainWindow):
 
     def _open_folder(self) -> None:
         for job_id in self._selected():
+            self._reveal_job(job_id)
+
+    def _reveal_job(self, job_id: int) -> None:
+        """Open the job's folder, with its file selected when it is there."""
+        try:
             job = self.service.manager.get(job_id)
-            if job.path:
-                folder = str(job.path.parent)
-            elif job.dest.endswith(os.sep) or os.path.isdir(job.dest):
-                folder = job.dest
-            else:
-                folder = os.path.dirname(job.dest)
-            folder = os.path.normpath(folder)
-            self._open_path(folder, os.path.isdir(folder))
+        except KeyError:  # removed while the card was up
+            return
+        if job.path:
+            folder = str(job.path.parent)
+        elif job.dest.endswith(os.sep) or os.path.isdir(job.dest):
+            folder = job.dest
+        else:
+            folder = os.path.dirname(job.dest)
+        folder = os.path.normpath(folder)
+        opened = partial(self._open_path, folder, os.path.isdir(folder))
+        if job.status == "done" and job.path and job.path.is_file():
+            select_file(job.path, opened)
+        else:
+            opened()

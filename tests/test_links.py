@@ -152,3 +152,87 @@ async def test_a_ytdlp_sign_in_check_is_never_asked_again(manager, tmp_path):
     error = StreamError("ERROR: HTTP Error 403: Sign in to confirm you're not a bot")
     assert not manager._queue._link_expired(job, error)
     assert manager.get(job.id).link_tries == 0
+
+
+async def test_a_video_that_fails_waits_behind_the_ones_not_tried(manager, tmp_path):
+    jobs = [waiting(manager, tmp_path, str(n)) for n in range(5)]
+    first = [j.id for j in manager.links_wanted()]
+    assert first == jobs[:3]
+    for job in first:
+        manager.link_failed(job, "No video found on the page.")
+    assert [j.id for j in manager.links_wanted()][:2] == jobs[3:]
+
+
+async def test_a_second_retry_is_held_back(manager, tmp_path):
+    job = waiting(manager, tmp_path)
+    for _ in range(2):
+        manager.links_wanted()
+        manager.link_failed(job, "No video found on the page.")
+    assert manager.links_wanted() == []
+    manager.go_first(job)  # asked for by hand: no waiting
+    assert [j.id for j in manager.links_wanted()] == [job]
+
+
+async def test_a_site_whose_links_keep_failing_gets_a_break(manager, tmp_path):
+    jobs = [waiting(manager, tmp_path, str(n)) for n in range(8)]
+    for job in jobs[:5]:
+        manager.link_failed(job, "No video found on the page.")
+    assert manager.links_wanted() == []
+    assert manager._queue.cooldown_left("site.test") > 0
+
+
+async def test_try_again_asks_for_a_new_link_instead_of_the_dead_one(manager, tmp_path):
+    job = waiting(manager, tmp_path)
+    for _ in range(3):
+        manager.link_failed(job, "No video found on the page.")
+    assert manager.get(job).status == "failed"
+    manager.resume(job)
+    assert (manager.get(job).link_state, manager.get(job).link_tries) == ("need", 0)
+    assert [j.id for j in manager.links_wanted()] == [job]
+
+
+async def test_shuffle_reorders_what_waits(manager, tmp_path, monkeypatch):
+    jobs = [waiting(manager, tmp_path, str(n)) for n in range(5)]
+    monkeypatch.setattr("random.shuffle", list.reverse)
+    manager.shuffle()
+    assert [j.id for j in manager.links_wanted()] == jobs[::-1][:3]
+
+
+async def test_the_time_the_browser_takes_does_not_slow_a_site_down(manager, tmp_path):
+    pacer = manager._queue.pacer
+    for _ in range(4):
+        pacer.reply("site.test", 0.2)  # how fast the site's downloads answer
+    job = waiting(manager, tmp_path)
+    manager.links_wanted()
+    manager._queue._asked_at[job] -= 20  # the browser needed 20 seconds to find the link
+    manager.attach_link(job, "https://files.site.test/a.mp4")
+    assert pacer.cap("site.test") is None
+
+
+async def test_no_more_links_are_asked_than_one_site_may_download(manager, tmp_path):
+    manager._queue.settings.default_site_jobs = 2
+    manager._queue.refresh_settings = lambda: None
+    jobs = [waiting(manager, tmp_path, str(n)) for n in range(5)]
+    assert [j.id for j in manager.links_wanted()] == jobs[:2]
+
+
+async def test_two_browsers_are_never_asked_for_the_same_video(manager, tmp_path):
+    jobs = [waiting(manager, tmp_path, str(n)) for n in range(5)]
+    first = [j.id for j in manager.links_wanted("one")]
+    assert first == jobs[:3]
+    assert manager.links_wanted("two") == []  # all three slots are taken
+    assert [j.id for j in manager.links_wanted("one")] == first
+    manager.link_failed(first[0], "No video found.", browser="two")  # not its video
+    assert manager.get(first[0]).link_tries == 0
+
+
+async def test_a_video_is_asked_of_the_browser_that_queued_it(manager, tmp_path, monkeypatch):
+    mine = waiting(manager, tmp_path, "mine")
+    theirs = waiting(manager, tmp_path, "theirs")
+    manager.queued_by(mine, "one")
+    manager.queued_by(theirs, "two")
+    manager.links_wanted("two")
+    assert [j.id for j in manager.links_wanted("one")] == [mine]
+    monkeypatch.setattr(queue, "BROWSER_GONE", 0.0)  # browser two is closed
+    monkeypatch.setattr(queue, "LINK_ASK_TIMEOUT", -1.0)  # the Windows clock ticks coarsely
+    assert [j.id for j in manager.links_wanted("one")] == [mine, theirs]

@@ -97,12 +97,13 @@ $shortcut.WorkingDirectory = $app
 $shortcut.Description = "Download manager with video detection"
 $shortcut.Save()
 
-foreach ($tool in "ffmpeg", "ffprobe") {
-    if (-not (Get-Command "$tool.exe" -ErrorAction SilentlyContinue) -and
-        -not (Test-Path -LiteralPath "$root\tools\$tool.exe")) {
-        Write-Warning "$tool not found; streams need it. Put $tool.exe in $root\tools or on PATH."
-    }
+# "Installed apps" in Windows lists what the setup program installed; keep its version current.
+$listed = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Grabbit"
+if (Test-Path $listed) {
+    $version = (Get-Content -Raw -LiteralPath "$root\extension\manifest.json" | ConvertFrom-Json).version
+    Set-ItemProperty $listed DisplayVersion $version
 }
+
 Write-Host "Installed Grabbit. Start it from the Start menu."
 Write-Host "Chrome, Edge, Brave: load unpacked $root\chrome-extension"
 Write-Host "Firefox: load $root\extension\manifest.json as a temporary add-on"

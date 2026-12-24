@@ -1,9 +1,11 @@
-// KVS (kt_player) support inside GrabBit's Android browser. Needs kvs.js (globalThis.GrabbitKVS) first.
-// Reads the page the WebView already loaded: it never refetches through a bot check and never solves one.
+// KVS (kt_player) support inside GrabBit's Android browser. A content script of the built-in extension; needs
+// kvs.js (globalThis.GrabbitKVS) and bridge.js first. It runs beside the page, not in it: the page cannot
+// see or call it, and the page's own variables and fetch are reached through wrappedJSObject and content.
+// Reads the page the browser already loaded: it never refetches through a bot check and never solves one.
 // Player on the page: a "Download video" pill. 2+ video links: "Download all videos" (crawl in-page, same origin). Both can show.
 (function (root) {
   'use strict';
-  var K = root.GrabbitKVS;
+  var K = root.GrabbitKVS || globalThis.GrabbitKVS;
   var PLAYER_CALL = /kt_player\s*\(\s*(?:'[^']*'|"[^"]*")\s*,\s*(?:'[^']*'|"[^"]*")\s*,\s*(?:'[^']*'|"[^"]*")\s*,\s*(?:'[^']*'|"[^"]*")\s*,\s*([A-Za-z_$][\w$]*)\s*[,)]/;
 
   function scriptText(doc) {
@@ -28,9 +30,11 @@
   function liveFlashvars(win, doc) {
     var text = scriptText(doc);
     var call = PLAYER_CALL.exec(text);
-    var fv = call && stringsOf(win[call[1]]);
+    var page = win.wrappedJSObject || win; // Firefox: the page's own variables
+    var fv = null;
+    try { fv = call && stringsOf(page[call[1]]); } catch (e) { /* not readable */ }
     if (fv) return fv;
-    fv = stringsOf(win.flashvars);
+    try { fv = stringsOf(page.flashvars); } catch (e) { /* not readable */ }
     if (fv) return fv;
     var parsed = K.parseFlashvars(text);
     if (parsed && parsed.video_url) return parsed;
@@ -359,7 +363,7 @@
           // The server ignored Range: stream the whole body, skipping what we already have.
           var cl = parseInt(r.headers.get('content-length'), 10);
           total = cl > 0 ? cl : -1;
-          if (!began && begin(200, ct) === 'restart') offset = 0;
+          if (!began && (await begin(200, ct)) === 'restart') offset = 0;
           var skip = offset, pos = offset, parts = [], held = 0;
           var reader = r.body.getReader();
           var flush = async function (done) {
@@ -387,7 +391,7 @@
         var cr = parseContentRange(r.headers.get('content-range'));
         if (!cr || cr.start !== offset) throw new Error('unexpected byte range');
         total = cr.total;
-        if (!began && begin(206, ct) === 'restart') { offset = 0; continue; }
+        if (!began && (await begin(206, ct)) === 'restart') { offset = 0; continue; }
         var buf = new Uint8Array(await r.arrayBuffer());
         if (!buf.length) throw new Error('empty answer');
         if (buf.length !== cr.end - cr.start + 1) throw new Error('Download was cut short');
@@ -412,6 +416,11 @@
 
 
   // ---- in-browser download glue (browser only) ----
+  // The page's own fetch (its Referer, Origin and cookies), which some file servers insist on.
+  function pageFetch() {
+    var c = typeof content !== 'undefined' ? content : null;
+    return c && c.fetch ? c.fetch.bind(c) : root.fetch.bind(root);
+  }
   var dlJobs = {};
   var dlAcks = {};
   var dlTrig = {};
@@ -437,7 +446,7 @@
       dlJobs[opts.jobId] = ctl;
       var b = bridge();
       downloadInPage({
-        opts: opts, fetch: root.fetch.bind(root), origin: String(root.location.origin), signal: ctl.signal,
+        opts: opts, fetch: pageFetch(), origin: String(root.location.origin), signal: ctl.signal,
         bridge: {
           begin: function (info) { return b.dlBegin(opts.jobId, opts.nonce, info.url, info.status, info.total, info.offset, info.contentType); },
           chunk: function (off, u8, total, done) {
@@ -458,7 +467,7 @@
       if (!opts || typeof opts.jobId !== 'number' || typeof opts.nonce !== 'string') return false;
       var b = bridge();
       resolveInPage({
-        opts: opts, fetch: root.fetch.bind(root), origin: String(root.location.origin), signal: null,
+        opts: opts, fetch: pageFetch(), origin: String(root.location.origin), signal: null,
         bridge: {
           stage: function (t) { b.dlStage(opts.jobId, opts.nonce, t); },
           resolved: function (url, err) { b.dlResolved(opts.jobId, opts.nonce, url, err); }
@@ -485,7 +494,7 @@
       } catch (e) { report('trigger failed ' + String(e && e.message || e).slice(0, 80)); return false; }
     },
     nudge: function (jobId, url) {
-      try { root.fetch(url, { credentials: 'include', redirect: 'manual', headers: { Range: 'bytes=0-0' } }).catch(function () { /* opaque or blocked: only the request matters */ }); } catch (e) { /* none */ }
+      try { pageFetch()(url, { credentials: 'include', redirect: 'manual', headers: { Range: 'bytes=0-0' } }).catch(function () { /* opaque or blocked: only the request matters */ }); } catch (e) { /* none */ }
       return true;
     },
     untrigger: function (jobId) { dlUntrigger(jobId); return true; },
@@ -636,7 +645,7 @@
         html: doc.documentElement.outerHTML,
         pageUrl: String(root.location.href),
         fetchText: async function (u) {
-          var r = await root.fetch(u, { credentials: 'include' });
+          var r = await pageFetch()(u, { credentials: 'include' });
           var t = await r.text();
           if (!r.ok || K.isChallenge(t, r.status)) throw new Error('blocked ' + r.status);
           return t;
@@ -708,7 +717,8 @@
     } catch (e) { fail('evaluate', e); }
   }
 
-  // On load, two retries for late scripts, and on URL changes (SPA navigation): no fixed polling loop.
+  // On load, two retries for late scripts, then whenever the address or the page's content changes. The page's
+  // own history calls cannot be hooked from here, so the address is looked at once a second.
   var retries = 0;
   function recheck() { lastKey = ''; retries = 0; evaluate(); schedule(); }
   function schedule() {
@@ -717,16 +727,23 @@
     var wait = delays[retries++] - (retries > 1 ? delays[retries - 2] : 0);
     setTimeout(function () { evaluate(); schedule(); }, wait);
   }
-  ['popstate', 'hashchange'].forEach(function (t) { root.addEventListener(t, function () { setTimeout(recheck, 300); }); });
-  ['pushState', 'replaceState'].forEach(function (name) {
-    var orig = root.history && root.history[name];
-    if (typeof orig !== 'function') return;
-    root.history[name] = function () {
-      var r = orig.apply(this, arguments);
-      setTimeout(recheck, 300);
-      return r;
-    };
-  });
+  var seenUrl = String(root.location.href);
+  function moved() {
+    if (String(root.location.href) === seenUrl) return;
+    seenUrl = String(root.location.href);
+    recheck();
+  }
+  ['popstate', 'hashchange'].forEach(function (t) { root.addEventListener(t, function () { setTimeout(moved, 300); }); });
+  setInterval(moved, 1000);
+  // Cards loaded late (lazy lists, "load more"): evaluate() itself is cheap while nothing was added.
+  var soon = false;
+  if (root.MutationObserver) {
+    new root.MutationObserver(function () {
+      if (soon) return;
+      soon = true;
+      setTimeout(function () { soon = false; evaluate(); }, 800);
+    }).observe(doc.documentElement, { childList: true, subtree: true });
+  }
   evaluate();
   schedule();
-})(typeof globalThis !== 'undefined' ? globalThis : window);
+})(typeof window !== 'undefined' ? window : globalThis);

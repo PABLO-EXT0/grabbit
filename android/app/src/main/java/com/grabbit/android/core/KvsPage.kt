@@ -3,7 +3,7 @@ package com.grabbit.android.core
 import org.json.JSONObject
 
 /**
- * Downloads of KVS videos whose links the page itself already decoded (assets/kvs_page.js). Everything the
+ * Downloads of KVS videos whose links the page itself already decoded (assets/extensions/grabbit/kvs_page.js). Everything the
  * page sends is untrusted: only http(s) links, at most [MAX_ITEMS] videos, referers on the page's own site.
  */
 object KvsPage {
