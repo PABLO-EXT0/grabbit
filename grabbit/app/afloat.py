@@ -358,6 +358,18 @@ class Afloat(PictureGrid):
         painter.drawPixmap(
             QPointF(-wide / 2 - EDGE, -high / 2 - EDGE), self._picture_of(tile, wide, high, scale)
         )
+        if tile.id in self.picked:
+            ring = QRectF(-wide / 2, -high / 2, wide, high).adjusted(-4, -4, 4, 4)
+            painter.setPen(QPen(QColor(theme.TEXT), 4))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(art.vessel(ring, art.BELLY + 4, art.CORNER + 3))
+            mark = QPointF(wide / 2 - 18, -high / 2 + 16)
+            painter.setBrush(QColor(theme.TEXT))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawEllipse(mark, 12, 12)
+            painter.setPen(QPen(QColor("#000000"), 3))
+            painter.drawLine(mark + QPointF(-6, 0), mark + QPointF(-2, 5))
+            painter.drawLine(mark + QPointF(-2, 5), mark + QPointF(6, -4))
         if tile.id == self.current and self.hasFocus():
             painter.setPen(QPen(QColor(theme.TEXT), 3))
             painter.setBrush(Qt.BrushStyle.NoBrush)
