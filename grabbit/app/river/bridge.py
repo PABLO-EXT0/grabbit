@@ -44,6 +44,7 @@ class River(QObject):
     gpuChanged = Signal()  # noqa: N815
     motionChanged = Signal()  # noqa: N815
     awakeChanged = Signal()  # noqa: N815
+    judgedChanged = Signal()  # noqa: N815
     stateChanged = Signal()  # noqa: N815
     foundChanged = Signal()  # noqa: N815
     topChanged = Signal()  # noqa: N815
@@ -61,6 +62,7 @@ class River(QObject):
         self._ratio, self._top = 1.0, 0.0
         self._gpu = self._motion = True
         self._awake = False
+        self._judged = True
         self._state = self._found = "{}"
         self._place = 1
 
@@ -110,6 +112,9 @@ class River(QObject):
     )
     awake = Property(
         bool, lambda self: self._awake, lambda self, v: self._set("awake", v), notify=awakeChanged
+    )
+    judged = Property(  # whether a slow frame now would say anything about the graphics card
+        bool, lambda self: self._judged, lambda s, v: s._set("judged", v), notify=judgedChanged
     )
     top = Property(
         float, lambda self: self._top, lambda self, v: self._set("top", v), notify=topChanged
