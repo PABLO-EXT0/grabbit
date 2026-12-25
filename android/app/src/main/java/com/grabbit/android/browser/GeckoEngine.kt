@@ -21,6 +21,7 @@ import com.grabbit.android.core.NavDecision
 import com.grabbit.android.core.NavigationPolicy
 import com.grabbit.android.core.PageCalls
 import com.grabbit.android.core.PageMediaLog
+import com.grabbit.android.core.Revivals
 import com.grabbit.android.core.TabInfo
 import com.grabbit.android.core.TabList
 import com.grabbit.android.engine.BrowserHandle
@@ -100,7 +101,9 @@ object GeckoEngine {
     /** Cookies of the old WebView browser on their way in; no page loads until they arrive. */
     private var oldCookies = emptyList<org.json.JSONObject>()
     private var cookiesSettled = true
-    private val crashes = HashMap<Long, Int>()
+    private val revivals = Revivals()
+    /** Background tabs whose page process is gone; each is loaded again when it is looked at. */
+    private val dead = HashSet<Long>()
     private val waiting = mutableListOf<() -> Unit>()
     private val sessions = HashMap<Long, GeckoSession>()
     private val userAgents = HashMap<Long, String>()
@@ -220,7 +223,9 @@ object GeckoEngine {
         userAgents.remove(id)
         shownUrls.remove(id)
         openers.remove(id)
-        crashes.remove(id)
+        revivals.forget(id)
+        dead.remove(id)
+        session?.let(::dropPromptOf)
         pages.remove(id)?.gone()
         if (fullscreenTab == id) fullscreenTab = null
         addOns.forget(id)
@@ -233,6 +238,7 @@ object GeckoEngine {
         val controller = runtime?.webExtensionController ?: return
         sessions[from]?.let { controller.setTabActive(it, false) }
         fullscreenTab?.let { sessions[it]?.exitFullScreen() }
+        if (dead.remove(to)) sessions[to]?.let { reload(to, it) }
         main.post { sessions[to]?.takeIf { it.isOpen }?.let { controller.setTabActive(it, true) } }
     }
 
@@ -577,17 +583,29 @@ object GeckoEngine {
 
     private fun revive(id: Long, session: GeckoSession, what: String) {
         diagnostics.log("gecko", "tab $what")
-        val runtime = runtime ?: return
-        val url = tabs.tabs.firstOrNull { it.id == id }?.url.orEmpty()
-        // A page that brings the engine down every time must not loop.
-        val times = (crashes[id] ?: 0) + 1
-        crashes[id] = times
-        if (times > 3) return
-        main.post {
-            if (sessions[id] !== session) return@post
-            if (!session.isOpen) session.open(runtime)
-            session.loadUri(url.ifBlank { BLANK })
+        if (sessions[id] !== session) return
+        dropPromptOf(session)
+        pages.remove(id)?.gone()
+        if (fullscreenTab == id) fullscreenTab = null
+        // Android stops background pages to free memory; loading them all again at once would undo that.
+        if (tabs.activeId != id) {
+            dead.add(id)
+            return
         }
+        main.post { if (sessions[id] === session) reload(id, session) }
+    }
+
+    private fun reload(id: Long, session: GeckoSession) {
+        val runtime = runtime ?: return
+        val url = tabs.tabs.firstOrNull { it.id == id }?.url.orEmpty().ifBlank { BLANK }
+        if (!session.isOpen) session.open(runtime)
+        if (revivals.allow(id, android.os.SystemClock.elapsedRealtime())) {
+            session.loadUri(url)
+        } else {
+            update(id) { it.copy(progress = 100) }
+            session.loadUri(errorPage(url))
+        }
+        if (tabs.activeId == id) runtime.webExtensionController.setTabActive(session, true)
     }
 
     private fun errorPage(url: String): String {
