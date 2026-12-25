@@ -287,8 +287,6 @@ class SettingsPage(Page):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self.message.clear()
-        if not event.spontaneous():
-            self.general.load_theme()
         self.default_site_jobs.setValue(int(self.service.default_site_jobs or 0))
         self.profiles.load()
         self.rules.load()

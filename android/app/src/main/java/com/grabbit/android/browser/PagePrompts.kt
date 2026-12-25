@@ -14,6 +14,8 @@ sealed class BrowserPrompt {
         val message: String,
         val initial: String? = null,
         val canCancel: Boolean = true,
+        /** The page that asked; its question goes away with it. */
+        val owner: GeckoSession? = null,
         val answer: (ok: Boolean, text: String) -> Unit
     ) : BrowserPrompt()
 
@@ -22,6 +24,7 @@ sealed class BrowserPrompt {
         val title: String,
         val choices: List<Choice>,
         val multiple: Boolean,
+        val owner: GeckoSession? = null,
         val answer: (List<String>?) -> Unit
     ) : BrowserPrompt()
 
@@ -38,15 +41,35 @@ sealed class BrowserPrompt {
     ) : BrowserPrompt()
 }
 
-/** Only one question is on screen; a new one answers the one before with "no". */
+/** Answers a question with "no". */
+private fun BrowserPrompt.refuse() = when (this) {
+    is BrowserPrompt.Page -> answer(false, "")
+    is BrowserPrompt.Choose -> answer(null)
+    is BrowserPrompt.AddOn -> answer(false)
+}
+
+/** A page cannot take the place of the question about an add-on; only another such question can. */
+internal fun takesPlace(addOnWaiting: Boolean, nextIsAddOn: Boolean): Boolean = nextIsAddOn || !addOnWaiting
+
+/** Only one question is on screen; the one that does not get the place is answered "no". */
 internal fun ask(next: BrowserPrompt) {
-    when (val old = GeckoEngine.prompt) {
-        is BrowserPrompt.Page -> old.answer(false, "")
-        is BrowserPrompt.Choose -> old.answer(null)
-        is BrowserPrompt.AddOn -> old.answer(false)
-        null -> Unit
-    }
+    val old = GeckoEngine.prompt
+    if (!takesPlace(old is BrowserPrompt.AddOn, next is BrowserPrompt.AddOn)) return next.refuse()
+    old?.refuse()
     GeckoEngine.prompt = next
+}
+
+/** The page is gone: answers and removes what it was asking. */
+internal fun dropPromptOf(session: GeckoSession) {
+    val old = GeckoEngine.prompt
+    val owner = when (old) {
+        is BrowserPrompt.Page -> old.owner
+        is BrowserPrompt.Choose -> old.owner
+        else -> null
+    }
+    if (owner !== session) return
+    GeckoEngine.prompt = null
+    old?.refuse()
 }
 
 internal object PagePrompts : PromptDelegate {
@@ -60,12 +83,12 @@ internal object PagePrompts : PromptDelegate {
 
     override fun onAlertPrompt(session: GeckoSession, prompt: PromptDelegate.AlertPrompt) =
         question<PromptDelegate.AlertPrompt> { result ->
-            BrowserPrompt.Page(prompt.message.orEmpty(), canCancel = false) { _, _ -> result.complete(prompt.dismiss()) }
+            BrowserPrompt.Page(prompt.message.orEmpty(), canCancel = false, owner = session) { _, _ -> result.complete(prompt.dismiss()) }
         }
 
     override fun onButtonPrompt(session: GeckoSession, prompt: PromptDelegate.ButtonPrompt) =
         question<PromptDelegate.ButtonPrompt> { result ->
-            BrowserPrompt.Page(prompt.message.orEmpty()) { ok, _ ->
+            BrowserPrompt.Page(prompt.message.orEmpty(), owner = session) { ok, _ ->
                 val button = if (ok) PromptDelegate.ButtonPrompt.Type.POSITIVE else PromptDelegate.ButtonPrompt.Type.NEGATIVE
                 result.complete(prompt.confirm(button))
             }
@@ -73,7 +96,7 @@ internal object PagePrompts : PromptDelegate {
 
     override fun onTextPrompt(session: GeckoSession, prompt: PromptDelegate.TextPrompt) =
         question<PromptDelegate.TextPrompt> { result ->
-            BrowserPrompt.Page(prompt.message.orEmpty(), initial = prompt.defaultValue.orEmpty()) { ok, text ->
+            BrowserPrompt.Page(prompt.message.orEmpty(), initial = prompt.defaultValue.orEmpty(), owner = session) { ok, text ->
                 result.complete(if (ok) prompt.confirm(text) else prompt.dismiss())
             }
         }
@@ -90,7 +113,8 @@ internal object PagePrompts : PromptDelegate {
             BrowserPrompt.Choose(
                 prompt.title ?: prompt.message.orEmpty(),
                 flatten(prompt.choices),
-                prompt.type == PromptDelegate.ChoicePrompt.Type.MULTIPLE
+                prompt.type == PromptDelegate.ChoicePrompt.Type.MULTIPLE,
+                session
             ) { ids ->
                 result.complete(
                     when {

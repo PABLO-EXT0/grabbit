@@ -12,21 +12,33 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebRequestError
 
+/** What reading a page's qualities needs of the page. [HiddenPage] is the real one. */
+interface ReadablePage {
+    val url: String?
+    val loaded: Boolean
+    val failed: Boolean
+    val userAgent: String?
+    fun open()
+    fun close()
+
+    suspend fun ask(fn: String): Any?
+}
+
 /**
  * A page outside the tabs, read by the built-in extension. It has no view until the user has to answer
  * something on it. It opens no windows, plays nothing and gets no permissions. Main thread only; [close] it.
  */
-class HiddenPage(private val address: String) {
+class HiddenPage(private val address: String) : ReadablePage {
     val session = GeckoSession(GeckoEngine.sessionSettings())
 
     /** The address the page is at, which may not be the one asked for. */
-    var url: String? = null
+    override var url: String? = null
         private set
-    var loaded = false
+    override var loaded = false
         private set
-    var failed = false
+    override var failed = false
         private set
-    var userAgent: String? = null
+    override var userAgent: String? = null
         private set
 
     private var calls: PageCalls? = null
@@ -34,7 +46,7 @@ class HiddenPage(private val address: String) {
     private val main = Handler(Looper.getMainLooper())
 
     /** [GeckoEngine.runtime] must have been called. */
-    fun open() {
+    override fun open() {
         wire()
         live.add(this)
         session.open(GeckoEngine.started())
@@ -47,9 +59,9 @@ class HiddenPage(private val address: String) {
     }
 
     /** The page's answer to a call in bridge.js, or null while it has none. */
-    suspend fun ask(fn: String): Any? = calls?.call(fn, emptyArray())
+    override suspend fun ask(fn: String): Any? = calls?.call(fn, emptyArray())
 
-    fun close() {
+    override fun close() {
         if (closed) return
         closed = true
         live.remove(this)

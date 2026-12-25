@@ -21,6 +21,7 @@ import com.grabbit.android.core.NavDecision
 import com.grabbit.android.core.NavigationPolicy
 import com.grabbit.android.core.PageCalls
 import com.grabbit.android.core.PageMediaLog
+import com.grabbit.android.core.Revivals
 import com.grabbit.android.core.TabInfo
 import com.grabbit.android.core.TabList
 import com.grabbit.android.engine.BrowserHandle
@@ -48,6 +49,9 @@ interface BrowserEvents {
 
     /** A link in tab [tab] led to a file; [pageUrl] is the page it was on. */
     fun onFile(tab: Long, file: PageFile, pageUrl: String?, userAgent: String?)
+
+    /** Whether a real tap just led to a file in tab [tab]; one tap answers once. */
+    fun tappedForFile(tab: Long): Boolean
 
     /** A page started loading in tab [tab]. */
     fun onPageStart(tab: Long)
@@ -92,6 +96,9 @@ object GeckoEngine {
     /** Tabs a page opened that have shown nothing yet, and the tab they came from. */
     private val openers = HashMap<Long, Long>()
 
+    /** Tabs loading an address the user chose, until it shows. */
+    private val chosen = HashSet<Long>()
+
     private lateinit var appContext: Context
     private var runtime: GeckoRuntime? = null
     internal var finder: WebExtension? = null
@@ -100,7 +107,9 @@ object GeckoEngine {
     /** Cookies of the old WebView browser on their way in; no page loads until they arrive. */
     private var oldCookies = emptyList<org.json.JSONObject>()
     private var cookiesSettled = true
-    private val crashes = HashMap<Long, Int>()
+    private val revivals = Revivals()
+    /** Background tabs whose page process is gone; each is loaded again when it is looked at. */
+    private val dead = HashSet<Long>()
     private val waiting = mutableListOf<() -> Unit>()
     private val sessions = HashMap<Long, GeckoSession>()
     private val userAgents = HashMap<Long, String>()
@@ -220,7 +229,10 @@ object GeckoEngine {
         userAgents.remove(id)
         shownUrls.remove(id)
         openers.remove(id)
-        crashes.remove(id)
+        revivals.forget(id)
+        dead.remove(id)
+        chosen.remove(id)
+        session?.let(::dropPromptOf)
         pages.remove(id)?.gone()
         if (fullscreenTab == id) fullscreenTab = null
         addOns.forget(id)
@@ -233,11 +245,13 @@ object GeckoEngine {
         val controller = runtime?.webExtensionController ?: return
         sessions[from]?.let { controller.setTabActive(it, false) }
         fullscreenTab?.let { sessions[it]?.exitFullScreen() }
+        if (dead.remove(to)) sessions[to]?.let { reload(to, it) }
         main.post { sessions[to]?.takeIf { it.isOpen }?.let { controller.setTabActive(it, true) } }
     }
 
     fun load(id: Long, url: String) {
         tabs = tabs.update(id) { it.copy(url = url, title = "") }
+        chosen.add(id)
         sessions[id]?.loadUri(url)
     }
 
@@ -455,6 +469,7 @@ object GeckoEngine {
                 diagnostics.log("nav", "location $url")
                 update(id) { it.copy(url = url) }
                 shownUrls[id] = url
+                chosen.remove(id)
                 openers.remove(id)
                 if (NavigationPolicy.isWebUrl(url)) events?.onVisit(url, "")
             }
@@ -568,7 +583,10 @@ object GeckoEngine {
             }
         }
         when {
-            PageLinks.isAddOn(url, type) -> addOns.install(url)
+            // A page must not raise the install question by itself: a tap or the user's own address does.
+            PageLinks.isAddOn(url, type) ->
+                if (chosen.remove(id) || events?.tappedForFile(source) == true) addOns.install(url)
+                else diagnostics.log("addons", "ignored: no tap led to $url")
             NavigationPolicy.isWebUrl(url) ->
                 events?.onFile(source, PageFile(url, PageLinks.fileName(url, disposition)), pageUrl, agent)
             else -> toast("This download is made inside the page and cannot be queued.")
@@ -577,17 +595,29 @@ object GeckoEngine {
 
     private fun revive(id: Long, session: GeckoSession, what: String) {
         diagnostics.log("gecko", "tab $what")
-        val runtime = runtime ?: return
-        val url = tabs.tabs.firstOrNull { it.id == id }?.url.orEmpty()
-        // A page that brings the engine down every time must not loop.
-        val times = (crashes[id] ?: 0) + 1
-        crashes[id] = times
-        if (times > 3) return
-        main.post {
-            if (sessions[id] !== session) return@post
-            if (!session.isOpen) session.open(runtime)
-            session.loadUri(url.ifBlank { BLANK })
+        if (sessions[id] !== session) return
+        dropPromptOf(session)
+        pages.remove(id)?.gone()
+        if (fullscreenTab == id) fullscreenTab = null
+        // Android stops background pages to free memory; loading them all again at once would undo that.
+        if (tabs.activeId != id) {
+            dead.add(id)
+            return
         }
+        main.post { if (sessions[id] === session) reload(id, session) }
+    }
+
+    private fun reload(id: Long, session: GeckoSession) {
+        val runtime = runtime ?: return
+        val url = tabs.tabs.firstOrNull { it.id == id }?.url.orEmpty().ifBlank { BLANK }
+        if (!session.isOpen) session.open(runtime)
+        if (revivals.allow(id, android.os.SystemClock.elapsedRealtime())) {
+            session.loadUri(url)
+        } else {
+            update(id) { it.copy(progress = 100) }
+            session.loadUri(errorPage(url))
+        }
+        if (tabs.activeId == id) runtime.webExtensionController.setTabActive(session, true)
     }
 
     private fun errorPage(url: String): String {
