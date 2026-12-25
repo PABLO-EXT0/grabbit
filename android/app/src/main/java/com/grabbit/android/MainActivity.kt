@@ -513,7 +513,6 @@ class MainActivity : ComponentActivity() {
                                 onCheckUpdate = { updates.check() },
                                 onInstallUpdate = updates::install,
                                 onCheckUpdatesChange = { viewModel.updateCheckUpdates(it) },
-                                onThemeModeChange = viewModel::updateThemeMode,
                                 cookieStatus = cookieStatus,
                                 onImportCookies = viewModel::importCookies,
                                 onClearCookies = viewModel::clearCookies,

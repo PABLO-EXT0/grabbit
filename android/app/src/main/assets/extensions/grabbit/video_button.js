@@ -167,6 +167,7 @@
   }
 
   function place() {
+    var shown = false;
     entries.forEach(function (entry, video) {
       if (!video.isConnected) {
         entry.host.remove();
@@ -179,6 +180,7 @@
         return;
       }
       if (!entry.host.isConnected) document.documentElement.appendChild(entry.host);
+      shown = true;
       entry.host.style.display = 'block';
       var w = entry.host.offsetWidth || 90;
       var h = entry.host.offsetHeight || 34;
@@ -189,6 +191,10 @@
       y = Math.max(0, Math.min(y, window.innerHeight - h));
       entry.host.style.transform = 'translate(' + Math.round(x) + 'px,' + Math.round(y) + 'px)';
     });
+    if (shown !== !!window.__grabbitOverlayShown) {
+      window.__grabbitOverlayShown = shown;
+      if (window.__grabbitOverlayChanged) window.__grabbitOverlayChanged();
+    }
   }
 
   function scan() {
