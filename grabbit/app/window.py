@@ -63,7 +63,7 @@ from grabbit.core.probe import filename_from
 from grabbit.core.queue import site_rank
 from grabbit.core.streams import kvs
 
-from . import art, joblist, pictures, power, theme
+from . import art, joblist, pictures, power, sendto, theme
 from .batch import BatchDialog
 from .commands import CommandPalette
 from .dialogs import (
@@ -988,6 +988,10 @@ class MainWindow(QMainWindow):
             self._start(manager.redownload, [job_id])
 
     def _stage_menu(self, job_id: int, where) -> None:
+        picked = self.history.wall.picked
+        if self.sender() is self.history and job_id in picked and len(picked) > 1:
+            self.history.send_menu(where)
+            return
         self.select_job(job_id)
         self._popup(where)
 
@@ -2200,6 +2204,9 @@ class MainWindow(QMainWindow):
                 self.ytdlp_action,
             ]
         )
+        finished = self._finished_paths()
+        if finished:
+            menu.addMenu(sendto.menu_for(finished, self, menu))
         menu.addSeparator()
         menu.addActions(
             [
@@ -2226,6 +2233,15 @@ class MainWindow(QMainWindow):
                 item.triggered.connect(partial(self.set_speed_preset, preset))
                 speed.addAction(item)
         menu.popup(where)
+
+    def _finished_paths(self) -> list:
+        """The files of the picked downloads that are finished and still there."""
+        paths = []
+        for job_id in self._selected({"done"}):
+            path = self.service.manager.get(job_id).path
+            if path and path.is_file():
+                paths.append(path)
+        return paths
 
     def _rename(self) -> None:
         [job_id] = self._selected({"done"})

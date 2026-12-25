@@ -44,6 +44,7 @@ class JobPrompts {
     var qualitySelection by mutableStateOf<List<DownloadJob>?>(null)
     var settings by mutableStateOf<List<DownloadJob>?>(null)
     var details by mutableStateOf<DownloadJob?>(null)
+    var sending by mutableStateOf<List<DownloadJob>?>(null)
 
     fun remove(jobs: List<DownloadJob>, clearing: Boolean = false) {
         removal = Removal(jobs, clearing)
@@ -82,6 +83,8 @@ fun JobDialogs(
             }
         )
     }
+
+    prompts.sending?.let { jobs -> SendToDialog(jobs, onDismiss = { prompts.sending = null }) }
 
     prompts.details?.let { job -> DetailsDialog(job, actions, onDismiss = { prompts.details = null }) }
 

@@ -14,6 +14,14 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
+    <!-- The apps "Send to" hands finished downloads to; without this Android hides whether they are there. -->
+    <queries>
+        <package android:name="com.vidsize.app" />
+        <package android:name="com.boxcar.app" />
+        <package android:name="com.cueform" />
+        <package android:name="com.agmusic.app" />
+    </queries>
+
     <application
         android:name=".GrabbitApp"
         android:allowBackup="false"
