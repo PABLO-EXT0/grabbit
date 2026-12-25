@@ -328,7 +328,7 @@ class _Stream:
             text = head.lstrip()
             if _html(text) or (page and (text.startswith(b"<") if part.key else not _media(head))):
                 raise _WebPage("The server answered with a web page instead of a segment")
-        await asyncio.to_thread(self._seal, part, temporary, file)
+        await _to_the_end(self._seal, part, temporary, file)
 
     def _seal(self, part: Part, temporary: Path, file: Path) -> None:
         """Decrypt if needed, get the data onto the disk, then give it its final name."""
@@ -361,6 +361,20 @@ class _Stream:
             rate = (self.done - done) / (now - then)
             eta = (total - self.done) / rate if rate else None
             report(self.done, total, speed, eta)
+
+
+async def _to_the_end(call, *args) -> None:
+    """Run `call` in a thread and, even when cancelled, only return once it has finished: a
+    job that reads as failed or paused must have nothing still writing into its parts."""
+    running = asyncio.ensure_future(asyncio.to_thread(call, *args))
+    try:
+        await asyncio.shield(running)
+    except asyncio.CancelledError:
+        while not running.done():
+            with suppress(asyncio.CancelledError):
+                await asyncio.wait([running])
+        running.exception()  # looked at: the cancellation is what gets reported
+        raise
 
 
 def _decrypt(data: bytes, key: bytes, iv: bytes) -> bytes:
