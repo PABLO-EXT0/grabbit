@@ -195,6 +195,9 @@ class AddOns internal constructor(private val engine: GeckoEngine, private val r
         session.promptDelegate = PagePrompts
         session.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onCloseRequest(session: GeckoSession) = closePopup()
+            // A popup whose page is gone would stay blank.
+            override fun onCrash(session: GeckoSession) = closePopup()
+            override fun onKill(session: GeckoSession) = closePopup()
         }
         session.open(runtime)
         popup = session
