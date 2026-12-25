@@ -33,7 +33,7 @@ from grabbit.core.api import MAX_SEGMENTS, link_kind
 from grabbit.core.streams.ytdlp import BROWSERS
 
 from .joblist import extract_links
-from .pageui import Segmented, Switch, no_wheel
+from .pageui import Switch, no_wheel
 from .service import AppService
 
 log = logging.getLogger(__name__)
