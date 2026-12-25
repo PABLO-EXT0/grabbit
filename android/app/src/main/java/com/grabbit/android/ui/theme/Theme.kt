@@ -3,7 +3,6 @@ package com.grabbit.android.ui.theme
 import android.app.Activity
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -194,12 +193,8 @@ private fun schemeFor(p: GrabbitPalette) = (if (p.dark) darkColorScheme() else l
     error = p.danger, onError = p.onAccent
 )
 
-/** Whether [mode] means the night look, where the system is in its [systemDark] one. */
-internal fun isNight(mode: ThemeMode, systemDark: Boolean): Boolean = when (mode) {
-    ThemeMode.AUTO -> systemDark
-    ThemeMode.LIGHT -> false
-    ThemeMode.DARK -> true
-}
+/** Whether [mode] means the night look: the system's own setting has no say, only a chosen Light. */
+internal fun isNight(mode: ThemeMode): Boolean = mode != ThemeMode.LIGHT
 
 /** Draws [content] in the colours of [palette], whatever the look around it. */
 @Composable
@@ -216,7 +211,7 @@ fun InPalette(palette: GrabbitPalette, content: @Composable () -> Unit) {
 
 @Composable
 fun GrabbitTheme(mode: ThemeMode = ThemeMode.AUTO, content: @Composable () -> Unit) {
-    val palette = if (isNight(mode, isSystemInDarkTheme())) NightPalette else DayPalette
+    val palette = if (isNight(mode)) NightPalette else DayPalette
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {

@@ -43,6 +43,7 @@ import com.grabbit.android.core.Quality
 import com.grabbit.android.data.prefs.CompressMode
 import com.grabbit.android.data.prefs.GrabbitSettings
 import com.grabbit.android.data.prefs.ThemeMode
+import com.grabbit.android.ui.theme.isNight
 import com.grabbit.android.ui.UpdateState
 import com.grabbit.android.ui.common.BigPage
 import com.grabbit.android.ui.common.FieldRow
@@ -61,7 +62,7 @@ private val SPEED_PRESETS = listOf(
     "quiet" to "Quiet"
 )
 
-private val LOOKS = listOf(ThemeMode.AUTO to "System", ThemeMode.LIGHT to "Light", ThemeMode.DARK to "Dark")
+private val LOOKS = listOf(ThemeMode.LIGHT to "Light", ThemeMode.DARK to "Dark")
 private const val LOOK_WORDS = "look theme day night dark light mode system colours colors appearance"
 
 private val SITE_LIMITS = listOf(0 to "Auto", 1 to "1", 2 to "2", 3 to "3", 4 to "4")
@@ -117,8 +118,9 @@ fun SettingsScreen(
 
                 if (shows(LOOK_WORDS)) {
                     GroupHeading("Look")
-                    FieldRow("Day or night", "System follows your phone") {
-                        Segmented(LOOKS, settings.themeMode, onThemeModeChange)
+                    FieldRow("Day or night", "Dark unless you choose Light") {
+                        val look = if (isNight(settings.themeMode)) ThemeMode.DARK else ThemeMode.LIGHT
+                        Segmented(LOOKS, look, onThemeModeChange)
                     }
                 }
                 if (listOf(

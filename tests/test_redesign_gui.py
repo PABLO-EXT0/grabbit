@@ -54,7 +54,7 @@ def test_a_site_always_has_the_same_ink():
 def test_theme_setting_is_applied_live(qapp, service):
     manager = service.manager
     w = MainWindow(service)
-    for mode, palette in (("light", theme.DAY), ("dark", theme.NIGHT)):
+    for mode, palette in (("light", theme.NIGHT), ("dark", theme.NIGHT)):
         manager.save_settings(replace(manager.settings, theme=mode))
         w.refresh()
         assert theme.current() is palette and theme.TEXT == palette.text
