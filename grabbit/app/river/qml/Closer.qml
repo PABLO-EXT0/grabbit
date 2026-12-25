@@ -52,6 +52,10 @@ Item {
                 font { weight: Font.DemiBold; pixelSize: root.compact ? 14 : Math.max(14, 17 * root.unit) }
             }
         }
+        Label {
+            width: parent.width; text: closer.it.hint || ""; visible: text; wrapMode: Text.Wrap
+            font { weight: Font.DemiBold; pixelSize: root.compact ? 13 : 14.5 }
+        }
         Flow {
             width: parent.width; spacing: 0
             Repeater {
