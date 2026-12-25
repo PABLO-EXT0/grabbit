@@ -17,12 +17,11 @@ class LookMemory(private val context: Context) {
         if (mode == last()) return
         prefs.edit().putString(KEY, mode.name).apply()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        // Kept by the system. AUTO here means "as the rest of the phone".
+        // Kept by the system.
         context.getSystemService(UiModeManager::class.java)?.setApplicationNightMode(
             when (mode) {
-                ThemeMode.AUTO -> UiModeManager.MODE_NIGHT_AUTO
                 ThemeMode.LIGHT -> UiModeManager.MODE_NIGHT_NO
-                ThemeMode.DARK -> UiModeManager.MODE_NIGHT_YES
+                ThemeMode.AUTO, ThemeMode.DARK -> UiModeManager.MODE_NIGHT_YES
             }
         )
     }

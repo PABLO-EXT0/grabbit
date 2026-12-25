@@ -22,10 +22,10 @@ class ThemeTest {
         assertEquals(ThemeMode.AUTO, storedTheme("SEPIA"))
         assertEquals(ThemeMode.DARK, storedTheme("DARK"))
         assertEquals(ThemeMode.LIGHT, storedTheme("LIGHT"))
-        assertTrue(isNight(ThemeMode.AUTO, systemDark = true))
-        assertFalse(isNight(ThemeMode.AUTO, systemDark = false))
-        assertFalse(isNight(ThemeMode.LIGHT, systemDark = true))
-        assertTrue(isNight(ThemeMode.DARK, systemDark = false))
+        // The phone's own setting is not asked: an install that never chose is dark.
+        assertTrue(isNight(ThemeMode.AUTO))
+        assertFalse(isNight(ThemeMode.LIGHT))
+        assertTrue(isNight(ThemeMode.DARK))
     }
 
     @Test
