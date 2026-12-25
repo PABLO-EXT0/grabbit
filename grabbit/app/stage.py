@@ -57,6 +57,7 @@ LIVE_MS = 120  # how often a limit that is being dragged is really set
 RETRY_MS = 30_000  # after running water proved too slow, it is tried again
 RETRY_MOST_MS = 600_000
 RETRY_SOON_S = 60  # failing within this long of a retry doubles the next pause
+CALM_MS = 5_000  # after the window changes, its frames are slow for reasons of their own
 # The radius of a quality's drop beside the biggest one: the root of its usual size
 DROPS = {-1: 1.0, 2160: 1.0, 1440: 0.77, 1080: 0.6, 720: 0.44, 480: 0.32, 360: 0.24, 0: 0.16}
 
@@ -183,6 +184,11 @@ class NowPage(QWidget):
         self._retry = QTimer(self)
         self._retry.setSingleShot(True)
         self._retry.timeout.connect(self._revive)
+        self._covered = False  # something lies over the river
+        self._calm = QTimer(self)
+        self._calm.setSingleShot(True)
+        self._calm.setInterval(CALM_MS)
+        self._calm.timeout.connect(self._judge)
         self._live = QTimer(self)
         self._live.setSingleShot(True)
         self._live.setInterval(LIVE_MS)
@@ -254,13 +260,40 @@ class NowPage(QWidget):
         super().showEvent(event)
         self.load()
         self.window().installEventFilter(self)
+        self.hold()
         self._wake()
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
         self._wake()
 
+    def cover(self, covered: bool) -> None:
+        """Something lies over the river, or no longer does."""
+        self._covered = covered
+        self.hold()
+
+    def hold(self) -> None:
+        """Do not judge the graphics card for a while: a window that is opening, moving, covered
+        or behind a dialog is drawn slowly by any card."""
+        self.river.judged = False
+        self._calm.start()
+
+    def _judge(self) -> None:
+        if self._covered or QGuiApplication.modalWindow() is not None:
+            self._calm.start()  # look again later
+        else:
+            self.river.judged = True
+
     def eventFilter(self, watched, event) -> bool:
+        if event.type() in (
+            QEvent.Type.Resize,
+            QEvent.Type.WindowActivate,
+            QEvent.Type.WindowDeactivate,
+            QEvent.Type.WindowBlocked,
+            QEvent.Type.WindowUnblocked,
+            QEvent.Type.WindowStateChange,
+        ):
+            self.hold()
         if event.type() in (QEvent.Type.WindowStateChange, QEvent.Type.Show, QEvent.Type.Hide):
             self._wake()
         elif event.type() == QEvent.Type.DevicePixelRatioChange:
@@ -644,6 +677,10 @@ class Shore(QWidget):
             each.setCursor(Qt.CursorShape.PointingHandCursor)
         self._small, self._pixels = False, 24
         self.set_busy(True)
+
+    @property
+    def small(self) -> bool:
+        return self._small
 
     @staticmethod
     def unit(width: int, height: int) -> tuple[float, bool]:

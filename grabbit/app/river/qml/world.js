@@ -63,8 +63,10 @@ function measure(W, H, top) {
         G.neck = { a: W * 0.392, c: H * 0.505, full: 152 * s };
         G.stone = { l: 134 * s, r: 152 * s, t: 47 * s };
         G.neckW = 130 * s;
-        G.col = { x: W - 28 * s - 200 * s - 16 * s - 208 * s, w: 424 * s, top: 92 * s, bottom: H - 46 * s };
-        G.bank = { x: 40 * s, y: H - 92 * s, w: W - 28 * s - 424 * s - 96 * s };
+        // the words have a least size, so a small drawing must not squeeze the column or the bank with it
+        const colW = Math.max(424 * s, 360), colX = W - 28 * s - colW;
+        G.col = { x: colX, w: colW, top: 92 * s, bottom: H - 46 * s };
+        G.bank = { x: 40 * s, y: H - Math.max(92 * s, 100), w: colX - 56 * s };
         G.spring = 92 * s;
         G.numeral = 190 * s;
     }
@@ -232,8 +234,9 @@ function reconcile() {
         else if (!it.leave && fate === "done" && it.role !== "shelf") { it.leave = { kind: "finish", t: 0, full: 0 }; it.job = Object.assign({}, it.job, { share: 1, percent: "100", speedText: "Done", leftText: "", status: "done" }); it.view.job = it.job; it.level.to = 1; run.push(it.job); }
     }
     S.run = by(run);
-    const rowH = G.compact ? 72 : 118 * s, heldH = G.compact ? 56 : 74 * s, free = G.col.bottom - G.col.top - run.length * rowH;
-    const fits = clamp(Math.floor(free / heldH), run.length ? (state.held.length ? 1 : 0) : 4, run.length ? 3 : 6);
+    // as many stopped ones as the column has height for; the rest are counted
+    const free = G.col.bottom - G.col.top - run.length * runRow() - (run.length ? 6 * s : 0);
+    const fits = clamp(Math.floor(free / heldRow()), run.length ? 1 : 4, 8);
     S.held = by(state.held).slice(0, fits); S.moreHeld = state.heldCount - S.held.length;
     const room = G.compact ? 0 : Math.max(1, Math.floor((G.bank.w + 20 * s) / (236 * s))); S.shelf = S.focus && !G.compact ? state.shelf.slice(0, Math.max(1, Math.min(room, Math.floor((G.W - closeW() - 98 * s) / (236 * s))))) : state.shelf.slice(0, room);
     if (S.focus) { const c = state.closer; if (!c || c.id !== S.focus || c.status === "done") { if (!items.get(S.focus)?.leave) S.focus = 0; } else if (![...S.run, ...S.held, ...S.shelf].some(j => j.id === c.id)) (c.status === "queued" ? S.shelf : S.held).push(c); }
@@ -244,6 +247,11 @@ function reconcile() {
     for (const it of items.values()) it.split.to = S.focus === it.job.id ? 1 : 0;
     place(); S.first = false; S.resized = false; root.arranged();
 }
+
+/* a narrow window that is also tall has height to give its rows: room for two lines of title */
+const tall = () => G.compact && G.H > G.W * 1.2;
+const runRow = () => G.compact ? tall() ? 100 : 72 : Math.max(118 * G.s, 120);
+const heldRow = () => G.compact ? tall() ? 70 : 56 : Math.max(82 * G.s, 76);
 
 function closeW() { return G.compact ? Math.min(G.W * 0.5, 420) : Math.min(490 * G.s, G.W - G.neck.a - 230 * G.s - 28 * G.s); }
 
@@ -259,9 +267,9 @@ function seat(it, x, y, w, h) {
 function place() {
     const { s, H, col } = G, focus = S.focus && items.get(S.focus);
     if (focus) { placeClose(focus); placeSprings(); return; }
-    const { run, held, shelf } = S, avail = col.bottom - col.top; let y = col.top;
-    const hu = G.compact ? 56 : run.length ? 82 * s : clamp(avail / Math.max(1, held.length), 82 * s, 128 * s);
-    const ru = Math.min(G.compact ? 84 : 160 * s, (avail - held.length * hu) / Math.max(1, run.length)), tight = G.compact || ru < 132 * s;
+    const { run, held, shelf } = S, avail = col.bottom - col.top; let y = col.top; const from = y;
+    const hu = G.compact || run.length ? heldRow() : clamp(avail / Math.max(1, held.length), heldRow(), Math.max(128 * s, heldRow()));
+    const ru = Math.min(G.compact ? tall() ? 108 : 84 : Math.max(160 * s, 142), (avail - held.length * hu) / Math.max(1, run.length)), tight = G.compact || ru < Math.max(132 * s, 122);
     const least = G.compact ? 38 : 44 * s, mini = ru < (G.compact ? 66 : 74 * s), fit = ru < least ? Math.max(1, Math.floor((avail - held.length * hu) / least)) : run.length;
     S.moreRun = run.length - fit;
     run.forEach((j, i) => {
@@ -276,6 +284,12 @@ function place() {
     });
     y += run.length ? 6 * s : 0;
     for (const j of held) { const h = G.compact ? 40 : Math.min(94 * s, hu - 26 * s), w = h * 16 / 9, it = items.get(j.id); if (!it.leave) it.setRole("held"); seat(it, col.x, y, w, h); it.view.textX = w + 14 * s; it.view.room = col.w - it.view.textX; it.view.rowH = hu; y += hu; }
+    // in a window as tall as it is wide or taller, the rows stand level with the water, not above it
+    if (G.H > G.W * 0.9 && !mini) {
+        const down = Math.max(0, Math.min((avail - (y - from)) / 2, G.neck.c - (from + y) / 2));
+        if (down) for (const j of S.column) { const it = items.get(j.id); if (it.leave && it.leave.off) continue; if (S.lifted === it) it.home[1] += down; else if (S.resized || !S.motion) it.y.jump(it.y.x + down); else it.y.to += down; }
+        y += down;
+    }
     S.belowColumn = y;
     placeShelf(shelf); placeSprings();
 }
@@ -295,7 +309,7 @@ function placeClose(it) {
 function placeSprings() {
     const { s, H } = G, sites = new Map(), count = (j, k) => { const v = sites.get(j.site) || { run: 0, held: 0, wait: 0, ink: j.ink }; v[k]++; sites.set(j.site, v); };
     for (const j of S.run) count(j, "run"); for (const j of S.held) count(j, "held");
-    for (const w of state.sites) { const v = sites.get(w.site); if (v) v.wait = w.count; else if (sites.size < (G.compact ? 4 : 7)) sites.set(w.site, { run: 0, held: 0, wait: w.count, ink: w.ink }); }
+    for (const w of state.sites) { const v = sites.get(w.site); if (v) v.wait = w.count; else if (sites.size < (G.compact ? clamp(Math.floor((H - G.top - 92) / 80), 2, 4) : 7)) sites.set(w.site, { run: 0, held: 0, wait: w.count, ink: w.ink }); }
     const rests = id => state.breaks[id] > 0, list = [...sites].sort((a, b) => (b[1].run - a[1].run) || (rests(b[0]) - rests(a[0])) || (b[1].held - a[1].held));
     const size = (v, id) => v.run ? 1.62 : v.held || rests(id) ? 0.86 : 0.4, total = list.reduce((t, [id, v]) => t + size(v, id), 0);
     const y0 = G.compact ? G.top + 26 : 176 * s, span = Math.min(G.compact ? H - G.top - 92 : H - 326 * s, total * 108 * s); let at = y0;
@@ -338,7 +352,7 @@ function flowOf(it, dt, from) {
     const pour = it.pull != null ? it.pull * 2 : st.down * 1.02; st.C.h += (clamp(it.pull != null ? pour : Math.min(pour, (vh - st.down * 0.36) * 0.92), 5 * s, 400) - st.C.h) * soft(it.pull != null ? 0.05 : 0.2);
     /* how far the water reaches */
     if (held) {
-        st.free = true; const rest = (j.status === "failed" ? 196 : 262) * s * (G.compact ? 0.62 : 1) / st.L; it.head.to = rest; if (it.head.x === 0 && it.head.v === 0) it.head.x = st.head;
+        st.free = true; const rest = (j.status === "failed" ? 196 : 262) * s * (G.compact ? G.W < 700 ? 0.46 : 0.62 : 1) / st.L; it.head.to = rest; if (it.head.x === 0 && it.head.v === 0) it.head.x = st.head;
         if (S.motion) it.head.step(dt); else it.head.jump(rest); st.head = clamp(it.head.x, 0.03, 0.97);
         it.curl.to = j.status === "paused" && !st.pull ? 1 : 0; if (!S.motion) it.curl.jump(it.curl.to); st.curl = clamp(it.curl.step(dt), 0, 1.25);
         if (j.status === "failed") { it.t += S.motion ? dt : 9; for (const q of st.strands) { if (it.t > 0.05 + q.long * 0.85) q.snap += (1 - q.snap) * soft(0.09); } }
