@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -420,6 +421,7 @@ fun DownloadsScreen(
                         exitSelection()
                     },
                     onShare = { onShare(selected) },
+                    onSendTo = { prompts.sending = selected.filter { it.status == JobStatus.DONE } },
                     onDelete = { prompts.remove(selected) }
                 )
             } else {
@@ -663,6 +665,7 @@ private fun MultiSelectBottomBar(
     onResume: () -> Unit,
     onRetryFailed: () -> Unit,
     onShare: () -> Unit,
+    onSendTo: () -> Unit,
     onDelete: () -> Unit
 ) {
     val hasPausable = selected.any { it.status == JobStatus.RUNNING || it.status == JobStatus.QUEUED }
@@ -695,6 +698,14 @@ private fun MultiSelectBottomBar(
                     Icons.Default.Refresh,
                     contentDescription = "Retry failed selected",
                     tint = if (hasFailed) GrabbitColors.Warning else GrabbitColors.Muted.copy(alpha = 0.4f)
+                )
+            }
+            val finished = selected.any { it.status == JobStatus.DONE }
+            IconButton(onClick = onSendTo, enabled = finished) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Send,
+                    contentDescription = "Send selected to another app",
+                    tint = if (finished) GrabbitColors.Text else GrabbitColors.Muted.copy(alpha = 0.4f)
                 )
             }
             IconButton(onClick = onShare, enabled = selected.isNotEmpty()) {

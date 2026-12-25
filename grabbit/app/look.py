@@ -7,9 +7,10 @@ import asyncio
 import math
 import os
 from functools import partial
+from pathlib import Path
 
 from PySide6.QtCore import QElapsedTimer, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QCursor, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
@@ -24,7 +25,7 @@ from PySide6.QtWidgets import (
 from grabbit.core.__main__ import human, printable
 from grabbit.core.api import Job
 
-from . import art, joblist, pictures, theme
+from . import art, joblist, pictures, sendto, theme
 from .pageui import NARROW, Tile, _font, button, clear_layout, label
 from .service import AppService
 from .widgets import FlowLayout
@@ -265,6 +266,7 @@ class Look(QWidget):
             first.append(self._button("Download again", send(self.again), "accentBtn"))
         else:
             first.append(self._button("Open", send(self.open_file), "accentBtn"))
+            first.append(self._button("Send to", self._send_to))
         if job.path or job.dest:
             first.append(self._button("Show in folder", send(self.folder)))
         saved = (job.compressed_from or 0) - self.size_now
@@ -279,6 +281,11 @@ class Look(QWidget):
         self.more_btn = more
         self._row(*first, more, self._button("Remove", send(self.remove), "ghostBtn"))
         return first[0]
+
+    def _send_to(self) -> None:
+        menu = sendto.menu_for([Path(self.job.path)], self.window())
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        menu.popup(QCursor.pos())
 
     def _choose(self, job: Job, there: bool) -> QPushButton:
         pale = theme.tones_for(self.host)[3 if self.on == "#FFFFFF" else 1]

@@ -461,6 +461,7 @@ internal fun ColumnScope.LibraryDetail(
     ) {
         if (there) {
             InkButton(ink, "Open", { actions.open(job) }, main = true)
+            InkButton(ink, "Send to", { prompts.sending = listOf(job) })
             InkButton(ink, "Share", { actions.share(listOf(job)) })
             if (onCompress != null && !busy && DownloadRules.compressCandidates(listOf(job), compressed) { true }.isNotEmpty()) {
                 InkButton(ink, "Make smaller", { choosing = true })
