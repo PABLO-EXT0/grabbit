@@ -268,6 +268,8 @@ def flowing(idle, monkeypatch):
     monkeypatch.delenv(stage.SWITCH, raising=False)
     idle.refresh()  # the drawing needs a state before its clock runs
     idle.now.river.gpu = True
+    idle.now._calm.stop()
+    idle.now.river.judged = True
     water(idle, "for (let i = 0; i < 60; i++) World.frame(0.05)")
     return idle
 
@@ -284,6 +286,26 @@ def test_a_slow_card_gets_less_to_draw_and_gets_it_back(flowing):
     assert water(flowing, "sharpness") < 1 and flowing.now.river.gpu
     frames(flowing, 0.016, 1000)
     assert water(flowing, "sharpness") == 1
+
+
+def test_a_window_behind_a_dialog_does_not_cost_the_water_its_detail(flowing):
+    now = flowing.now
+    now.cover(True)  # the torrent picker opens
+    frames(flowing, 0.2, 400)
+    assert water(flowing, "sharpness") == 1 and now.river.gpu
+    now._judge()  # still covered
+    assert not now.river.judged
+    now.cover(False)
+    assert not now.river.judged  # it settles first
+    now._judge()
+    assert now.river.judged
+
+
+def test_the_water_comes_back_sharp(flowing):
+    flowing.now.river.awake = True
+    frames(flowing, 0.06, 400)
+    flowing.now._revive()
+    assert flowing.now.river.gpu and water(flowing, "sharpness") == 1
 
 
 def test_running_water_is_tried_again_after_the_still_picture(flowing):
