@@ -12,6 +12,8 @@ class TokenBucket(private val clock: () -> Long = System::nanoTime) {
     private var tokens = 0.0
     private var stamp = clock()
 
+    val current: Long @Synchronized get() = rate
+
     /** Changes the cap at once. */
     @Synchronized fun setRate(value: Long) {
         refill()
