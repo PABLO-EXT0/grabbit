@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
 import com.grabbit.android.MainActivity
+import com.grabbit.android.R
 import com.grabbit.android.core.Files
 
 /** The notification each download leaves when it ends. Android drops them if notifications are not allowed. */
@@ -15,20 +16,19 @@ object Alerts {
     private const val TAG = "result"
 
     fun finished(context: Context, jobId: Long, name: String, savedPath: String) =
-        show(context, jobId, "Downloaded", name, android.R.drawable.stat_sys_download_done,
-            Files.viewIntent(context, savedPath))
+        show(context, jobId, "Downloaded", name, Files.viewIntent(context, savedPath))
 
     fun failed(context: Context, jobId: Long, title: String, reason: String) =
-        show(context, jobId, "Download failed", "$title: $reason", android.R.drawable.stat_notify_error, null)
+        show(context, jobId, "Download failed", "$title: $reason", null)
 
     /** Android ended the background time it allows for downloads. */
     fun stopped(context: Context) = show(
         context, 0, "Downloads paused",
         "Android's limit for background downloading was reached. Open Grabbit and resume them.",
-        android.R.drawable.stat_notify_error, null
+        null
     )
 
-    private fun show(context: Context, jobId: Long, heading: String, text: String, icon: Int, tap: Intent?) {
+    private fun show(context: Context, jobId: Long, heading: String, text: String, tap: Intent?) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "Finished and failed downloads", NotificationManager.IMPORTANCE_DEFAULT)
@@ -40,7 +40,7 @@ object Alerts {
         manager.notify(
             TAG, jobId.toInt(),
             NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(icon)
+                .setSmallIcon(R.drawable.ic_stat_grabbit)
                 .setContentTitle(heading)
                 .setContentText(text)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(text))

@@ -21,20 +21,29 @@ import com.grabbit.android.core.NavDecision
 import com.grabbit.android.core.NavigationPolicy
 import com.grabbit.android.core.PageCalls
 import com.grabbit.android.core.PageMediaLog
+import com.grabbit.android.core.PageVideos
 import com.grabbit.android.core.Revivals
 import com.grabbit.android.core.TabInfo
 import com.grabbit.android.core.TabList
 import com.grabbit.android.engine.BrowserHandle
+import com.grabbit.android.engine.Followed
 import com.grabbit.android.engine.InBrowserDownloader
 import java.util.concurrent.Executors
+import kotlin.coroutines.resume
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.GeckoWebExecutor
 import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebRequest
 import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.WebResponse
 
@@ -89,6 +98,10 @@ object GeckoEngine {
     var held by mutableStateOf<HeldElement?>(null)
 
     var events: BrowserEvents? = null
+
+    /** Tabs whose page draws its own download buttons, and which ("video listing"): the app adds none of its own. */
+    var pageButtons by mutableStateOf<Map<Long, String>>(emptyMap())
+        private set
 
     /** The page each tab is showing (not one it is still asked to load). */
     private val shownUrls = HashMap<Long, String>()
@@ -228,6 +241,7 @@ object GeckoEngine {
         val session = sessions.remove(id)
         userAgents.remove(id)
         shownUrls.remove(id)
+        pageButtons = pageButtons - id
         openers.remove(id)
         revivals.forget(id)
         dead.remove(id)
@@ -380,6 +394,30 @@ object GeckoEngine {
 
         override suspend fun call(fn: String, vararg args: Any?): Any? = if (alive) calls.call(fn, args) else null
 
+        override suspend fun follow(url: String, referer: String, userAgent: String?): Followed? {
+            val runtime = runtime ?: return null
+            // GeckoResult needs a thread with a Looper.
+            return withTimeoutOrNull(FOLLOW_TIMEOUT_MS) {
+                withContext(Dispatchers.Main) {
+                    suspendCancellableCoroutine { done ->
+                        val request = WebRequest.Builder(url).referrer(referer).addHeader("Range", "bytes=0-0")
+                        userAgent?.let { request.header("User-Agent", it) }
+                        GeckoWebExecutor(runtime).fetch(request.build()).accept(
+                            { response ->
+                                runCatching { response?.body?.close() }
+                                val retry = response?.headers?.entries?.firstOrNull { it.key.equals("retry-after", true) }?.value
+                                if (done.isActive) done.resume(response?.let { Followed(it.statusCode, it.uri, retry) })
+                            },
+                            { error ->
+                                diagnostics.log("dl", "follow failed: ${error?.message}")
+                                if (done.isActive) done.resume(null)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
         override fun keepRunning() {
             main.post { if (alive && session.isOpen) session.setActive(true) }
         }
@@ -438,7 +476,12 @@ object GeckoEngine {
                     val tab = tabs.tabs.firstOrNull { it.id == id } ?: return null
                     events?.onKvs(id, parsed.json, tab.url, tab.title, userAgents[id])
                 }
-                is ExtensionMessage.KvsState -> if (id == tabs.activeId) kvsDiagnostics.updatePage(parsed.json)
+                is ExtensionMessage.KvsState -> {
+                    if (sender.isTopLevel) PageVideos.buttons(parsed.json)?.let {
+                        pageButtons = if (it.isEmpty()) pageButtons - id else pageButtons + (id to it)
+                    }
+                    if (id == tabs.activeId) kvsDiagnostics.updatePage(parsed.json)
+                }
                 is ExtensionMessage.Report -> diagnostics.log("videobtn", "js: ${parsed.text}")
                 else -> Unit
             }
@@ -549,6 +592,7 @@ object GeckoEngine {
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 diagnostics.log("page", "started $url")
+                pageButtons = pageButtons - id
                 events?.onPageStart(id)
                 session.userAgent.accept { agent ->
                     agent?.let {
@@ -632,6 +676,7 @@ object GeckoEngine {
     }
 
     private const val COOKIE_WAIT_MS = 8_000L
+    private const val FOLLOW_TIMEOUT_MS = 20_000L
 
     const val BLANK = "about:blank"
 }
