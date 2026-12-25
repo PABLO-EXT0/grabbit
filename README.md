@@ -28,6 +28,12 @@ On a computer you need both the app and the [extension](#extension). Windows nee
 more. On Linux, streams also need `ffmpeg`, and playlists and video pages `yt-dlp` with
 [Deno](https://deno.com).
 
+## Torrents (Linux)
+
+Click a magnet link or a `.torrent` file, pick the files, and it joins the list. Torrents
+download only while [Underpass](https://github.com/PABLO-EXT0/Underpass) is connected, pause
+when it disconnects, and stop sharing as soon as they are done.
+
 ## Windows
 
 Open `Grabbit-Setup.exe`. It needs no administrator and nothing else to install: when Grabbit first

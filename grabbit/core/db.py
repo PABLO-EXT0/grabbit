@@ -67,6 +67,7 @@ ADDED_COLUMNS = {
     "compress_queued": "INTEGER NOT NULL DEFAULT 0",
     "site": "TEXT",  # the host of page_url, else of url (see site_of), so the queue can index it
     "page_key": "TEXT",  # page_key(page_url), so a list of thousands is searched by index
+    "files": "TEXT",  # torrents: the chosen file numbers, comma separated; NULL: all
 }
 INDEXES = """
 CREATE INDEX IF NOT EXISTS jobs_queue ON jobs (status, priority, site, kind, link_state);
@@ -108,6 +109,7 @@ class Job:
     compress_queued: int = 0
     site: str | None = None
     page_key: str | None = None
+    files: str | None = None
 
 
 @dataclass
@@ -300,6 +302,11 @@ class Database:
         marks = ",".join("?" * len(statuses))
         query = f"SELECT 1 FROM jobs WHERE status IN ({marks}) LIMIT 1"
         return self._db.execute(query, statuses).fetchone() is not None
+
+    def has_kind(self, kind: str, *statuses: str) -> bool:
+        marks = ",".join("?" * len(statuses))
+        query = f"SELECT 1 FROM jobs WHERE status IN ({marks}) AND kind = ? LIMIT 1"
+        return self._db.execute(query, (*statuses, kind)).fetchone() is not None
 
     def by_url(self, url: str) -> list[Job]:
         rows = self._db.execute("SELECT * FROM jobs WHERE url = ? ORDER BY id", (url,))

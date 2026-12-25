@@ -1,3 +1,3 @@
 """Grabbit download manager."""
 
-__version__ = "1.6.25"
+__version__ = "1.7.0"

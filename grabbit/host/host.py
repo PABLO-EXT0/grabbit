@@ -153,6 +153,8 @@ def _handle(body: bytes) -> dict:
         return {"ok": True}
     if kind == "version":
         return {"ok": True, "extension": extension_version()}
+    if kind == "torrent":  # never a path: a browser may not make the app read a file
+        return forward({k: message[k] for k in ("type", "magnet", "data") if k in message})
     if kind in ("add", "add_many", "playlist", "prioritize_site") or (
         # the extension's once-a-minute look says start=false: it must not open a closed app
         kind == "links_wanted" and message.get("peek") and message.get("start") is not False

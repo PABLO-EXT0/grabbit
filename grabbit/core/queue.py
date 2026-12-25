@@ -38,6 +38,8 @@ from .sitepace import SitePaces
 from .streams.base import StreamError
 from .streams.download import download_stream
 from .streams.ytdlp import download_link, download_ytdlp, usable
+from .torrent import Engine, Halted, Store, delete_files, read_magnet
+from .underpass import Underpass
 
 DEFAULT_MAX_JOBS = 3
 MAX_CONNECTIONS = 32  # the most segments one file is split into
@@ -169,6 +171,8 @@ class JobQueue:
         timeout,
         site_gap: float,
         pacer: HostPacer | None = None,
+        vpn: Underpass | None = None,
+        torrents: Engine | None = None,
     ):
         self.db, self.locks = db, locks
         self.retries, self.backoff, self.interval, self.timeout = (
@@ -178,6 +182,10 @@ class JobQueue:
             timeout,
         )
         self.site_gap = site_gap
+        self.vpn = vpn or Underpass()
+        self.torrents = torrents or Engine(Store(locks.with_suffix(".torrents")), self.vpn.device)
+        self._torrent_jobs: set[int] = set()  # running ones
+        self._torrent_mode = False
         self.pacer = pacer or HostPacer()  # per-host gap, jitter and backoff
         self.paces = SitePaces(db)  # the gap each refusing site has put up with, kept
         self._asked_last: dict[str, float] = {}  # site -> loop time a link was last asked for
@@ -351,6 +359,9 @@ class JobQueue:
         if _saved(job) or not (lock := self._lock(job_id)):
             return
         with lock:
+            if job.kind == "torrent":
+                part_path(path).mkdir()
+                return
             part_path(path).touch()
             if job.kind == "file":
                 self.db.save_segments(job_id, [])
@@ -624,7 +635,7 @@ class JobQueue:
         name = safe_name(name)
         if not name:
             raise ValueError("that name can't be used")
-        if not name.lower().endswith(job.path.suffix.lower()):
+        if not job.path.is_dir() and not name.lower().endswith(job.path.suffix.lower()):
             name = safe_name(name + job.path.suffix)
         target = job.path.with_name(name)
         if target == job.path:
@@ -693,8 +704,13 @@ class JobQueue:
             if job.status == "cancelled":  # a done job's path stays
                 self._discard(job_id)
             elif delete_file and job.status == "done" and job.path and not self._shared(job):
-                job.path.unlink(missing_ok=True)  # if it can't be deleted, the entry stays
+                if job.kind == "torrent":
+                    delete_files(job.path, self.torrents.store.load(read_magnet(job.url).key))
+                else:
+                    job.path.unlink(missing_ok=True)  # if it can't be deleted, the entry stays
             self.db.delete(job_id)
+        if job.kind == "torrent" and not self.db.by_url(job.url):
+            self.torrents.store.forget(read_magnet(job.url).key)
         log.info("job %s removed", job_id)
 
     def _transition(self, job_id: int, status: str, allowed: set[str], **fields) -> None:
@@ -714,7 +730,9 @@ class JobQueue:
 
     def _discard(self, job_id: int) -> None:
         job = self.db.get(job_id)
-        if job.path:
+        if job.path and job.kind == "torrent":
+            shutil.rmtree(part_path(job.path), ignore_errors=True)
+        elif job.path:
             part_path(job.path).unlink(missing_ok=True)
             _remove_parts(job)
         self.db.save_segments(job_id, [])
@@ -739,6 +757,8 @@ class JobQueue:
         while True:
             self._wake.clear()
             try:
+                if self.torrents.busy or self.db.has_kind("torrent", "queued", "running"):
+                    await self.vpn.refresh()
                 self._tick()
             except Exception:  # nothing may end the queue; try again shortly
                 log.warning("queue tick failed", exc_info=True)
@@ -748,11 +768,13 @@ class JobQueue:
     def _tick(self) -> None:
         self.refresh_settings()
         self._check_schedule()
+        cut = self.torrents.busy and not self.vpn.connected
+        if cut:
+            self.torrents.halt()  # before anything else: no more traffic
         for job_id, task in self.tasks.items():
             with self._isolated(job_id):
-                if (self.blocked or self.db.get(job_id).status != "running") and not (
-                    task.cancelling()
-                ):
+                stop = self.blocked or self.db.get(job_id).status != "running"
+                if (stop or (cut and job_id in self._torrent_jobs)) and not task.cancelling():
                     task.cancel()
         if not self._save_failures():
             return
@@ -764,9 +786,26 @@ class JobQueue:
             self.tasks[job.id] = task
             # A callback, not `finally`: it also runs for a task cancelled before it started.
             task.add_done_callback(partial(self._finished, job.id, lock))
+            if job.kind == "torrent":
+                self._torrent_jobs.add(job.id)
             self.emit(job.id)
+        self._torrent_notice()
         if not self.blocked:
             self._check_finished()
+
+    def _torrent_notice(self) -> None:
+        """Say when torrents start moving through Underpass, and when they stop."""
+        running = bool(self._torrent_jobs)
+        if running == self._torrent_mode:
+            return
+        self._torrent_mode = running
+        if running:
+            kind = "torrent_on"
+        elif not self.vpn.connected and self.db.has_kind("torrent", "queued"):
+            kind = "torrent_paused"
+        else:
+            kind = "torrent_off"
+        self._publish_queue(QueueEvent(kind))
 
     @staticmethod
     @contextmanager
@@ -806,6 +845,8 @@ class JobQueue:
             while waiting:
                 priority, _, job_id, site, kind = heapq.heappop(waiting)
                 priority = -priority
+                if kind == "torrent" and not self.vpn.connected:
+                    continue
                 if (limit := self.site_limit(site)) is not None and per_host.get(
                     normalize_host(site), 0
                 ) >= limit:
@@ -1172,6 +1213,7 @@ class JobQueue:
                         "stream": download_stream,
                         "ytdlp": download_ytdlp,
                         "link": download_link,
+                        "torrent": self.torrents.download,
                     }
                     await engines[job.kind](
                         self.db,
@@ -1228,6 +1270,9 @@ class JobQueue:
     def _record_failure(self, job: Job, error: Exception) -> bool:
         """Save what became of a job that stopped with `error`; True if it waits to run again."""
         current = self.db.get(job.id)  # the engine may have chosen the file by now
+        if isinstance(error, Halted):  # the tunnel dropped: wait for it, this is no failure
+            self.db.update(job.id, only_if="running", status="queued", error=None)
+            return True
         if self._requeue_limited(current, error) or self._link_expired(current, error):
             self.emit(job.id)
             return True
@@ -1255,12 +1300,16 @@ class JobQueue:
                 return
             path = job.path
             part = part_path(path)
-            if os.path.lexists(part) or not path.is_file():  # else: renamed before a crash
+            if job.kind == "torrent":  # the engine put it in place
+                if not os.path.lexists(path):
+                    raise FileNotFoundError(path)
+            elif os.path.lexists(part) or not path.is_file():  # else: renamed before a crash
                 if os.path.lexists(path):  # appeared while we were downloading
                     path = unique_path(path, self.db.claimed_paths(job_id))
                 replace(part, path)
             settings = self.settings
             compress = settings.compress_after_download and settings.compress != "off"
+            compress = compress and job.kind != "torrent"
             fields = dict(status="done", path=path, priority=0)
             if compress:  # in one step with 'done', so that a restart does not forget it
                 fields.update(compress_queued=2, compress_preset=settings.compress)
@@ -1296,6 +1345,7 @@ class JobQueue:
             self._first_reply.pop(job_id, None)
             lock.close()
             del self.tasks[job_id]
+            self._torrent_jobs.discard(job_id)
             self._wake.set()
 
     # --- events
@@ -1347,6 +1397,8 @@ def _saved(job: Job) -> bool:
     path = job.path
     if not path or not job.size or job.downloaded != job.size:
         return False
+    if job.kind == "torrent":  # a file or a folder
+        return not os.path.lexists(part_path(path)) and path.exists()
     if os.path.lexists(part_path(path)) or not path.is_file():
         return False
     return job.kind == "stream" or path.stat().st_size == job.size
@@ -1361,7 +1413,7 @@ def _check_folder(job: Job) -> None:
 
 def _remove_parts(job: Job) -> None:
     # Only stream jobs own such a folder; next to a plain file it would be the user's.
-    if job.kind != "file":
+    if job.kind not in ("file", "torrent"):
         shutil.rmtree(parts_dir(job.path), ignore_errors=True)
 
 
