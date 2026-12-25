@@ -62,8 +62,9 @@ from grabbit.core.clipboard import downloadable_urls, extract_urls
 from grabbit.core.probe import filename_from
 from grabbit.core.queue import site_rank
 from grabbit.core.streams import kvs
+from grabbit.core.torrent import TorrentError, is_magnet
 
-from . import art, joblist, pictures, power, sendto, theme
+from . import art, joblist, opened, pictures, power, sendto, theme
 from .batch import BatchDialog
 from .commands import CommandPalette
 from .dialogs import (
@@ -90,6 +91,7 @@ from .river.course import headline
 from .saved_card import SavedCard, short
 from .service import FINISHED, AppService
 from .stage import NowPage, Shore
+from .torrent_dialog import TorrentDialog
 from .widgets import FlowLayout, JobInspectorDrawer
 
 NAME, SIZE, PROGRESS, SPEED, ETA, STATUS, ADDED = range(7)
@@ -114,6 +116,11 @@ MENU_PAGES = (  # the others are reached from the button beside it
 )
 SPEED_PRESET_LABELS = (("quiet", "Quiet"), ("half", "Half"), ("full", "Full"))
 
+TORRENT_NOTICES = {
+    "torrent_on": "Torrent mode on ✓",
+    "torrent_off": "Torrent mode off ✓",
+    "torrent_paused": "Torrent mode paused: Underpass disconnected",
+}
 PAUSABLE = {"queued", "running"}
 RESUMABLE = {"paused", "failed"}
 WAITING = {"queued", "paused", "failed"}  # what "Download this first" applies to
@@ -1060,6 +1067,10 @@ class MainWindow(QMainWindow):
         return extract_links(self.quick_url.text())
 
     def _link_typed(self, text: str) -> None:
+        if is_magnet(text):
+            self.quick_url.clear()
+            self.open_torrent(text.strip())
+            return
         if not text.strip():
             self._typed_quality = None
         elif not self._on_stage() or self.now.river.place != 1:
@@ -1250,6 +1261,14 @@ class MainWindow(QMainWindow):
             self._start(self.service.manager.resume, [job_id])
 
     # --- quick-add, speed presets, disk telemetry, site priority controls
+
+    def open_torrent(self, source: str | bytes) -> None:
+        try:
+            dialog = TorrentDialog(self.service, source, self)
+        except (TorrentError, ValueError) as error:
+            self.statusBar().showMessage(printable(str(error)), 10000)
+            return
+        self._present(dialog)
 
     def _quick_add(self) -> None:
         """Download the links in the field, or paste into it when it is empty."""
@@ -1727,6 +1746,9 @@ class MainWindow(QMainWindow):
         wait = self.service.manager.rate_limit_wait(job)
         if wait > 0:
             status = f"site busy, trying again in {int(wait + 0.99)} s"
+        if job.kind == "torrent" and job.status == "queued":
+            if not self.service.manager.underpass_connected:
+                status = "waiting for Underpass"
         if job.id in self.missing:
             status = "done, file missing"
         status = status[:1].upper() + status[1:]
@@ -1900,6 +1922,16 @@ class MainWindow(QMainWindow):
             event.acceptProposedAction()
 
     def dropEvent(self, event) -> None:
+        mime = event.mimeData()
+        dropped = [url.toString() for url in mime.urls()] or mime.text().split()
+        if torrents := [m for m in map(opened.request, dropped) if m]:
+            event.acceptProposedAction()
+            for message in torrents:
+                try:
+                    self.open_torrent(opened.source(message))
+                except TorrentError as error:
+                    self.statusBar().showMessage(printable(str(error)), 10000)
+            return
         links = self.dropped_links(event.mimeData())
         if links:
             event.acceptProposedAction()
@@ -1954,6 +1986,10 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Outside the schedule: downloads wait.", 6000)
         elif event.kind == "finished":
             self.perform_finish(event.action)
+        elif event.kind in TORRENT_NOTICES:
+            self.statusBar().showMessage(TORRENT_NOTICES[event.kind], 8000)
+            if not self.isVisible() or self.isMinimized():
+                self.notify.emit("Grabbit", TORRENT_NOTICES[event.kind])
         elif event.kind == "database_error":
             self.statusBar().showMessage(printable(event.message))
 

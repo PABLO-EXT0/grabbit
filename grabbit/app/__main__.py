@@ -19,9 +19,10 @@ from grabbit.core.api import Manager
 from grabbit.core.logs import setup_logging
 from grabbit.core.osutil import WINDOWS, data_dir, notify
 from grabbit.core.toolbox import toolbox
+from grabbit.core.torrent import TorrentError
 from grabbit.host.host import request
 
-from . import ipc_server, theme
+from . import ipc_server, opened, theme
 from .service import AppService, Settings
 from .tray import ICON, Tray, app_icon
 from .updates import Updater
@@ -36,7 +37,12 @@ def first_theme(app: QApplication) -> None:
 
 
 async def run(
-    manager: Manager, settings: Settings, stop: asyncio.Event, *, background: bool = False
+    manager: Manager,
+    settings: Settings,
+    stop: asyncio.Event,
+    *,
+    background: bool = False,
+    torrents: list[dict] = [],  # noqa: B006 - only read
 ) -> None:
     """Show the window and download until it is closed or `stop` is set.
 
@@ -46,7 +52,11 @@ async def run(
     """
     lock = ipc_server.claim()
     if lock is None:
-        if not background:
+        if torrents:
+            for message in torrents:
+                with suppress(OSError, ValueError):
+                    await asyncio.to_thread(request, message)
+        elif not background:
             with suppress(OSError, ValueError):  # the other one is just starting or quitting
                 await asyncio.to_thread(request, {"type": "show"})
         return
@@ -64,6 +74,10 @@ async def run(
     def playlist(url: str) -> None:
         show()
         window.open_playlist(url)
+
+    def torrent(source: str | bytes) -> None:
+        show()
+        window.open_torrent(source)
 
     tray = Tray(window, show) if QSystemTrayIcon.isSystemTrayAvailable() else None
     if tray:
@@ -89,12 +103,17 @@ async def run(
     app = QApplication.instance()
     app.commitDataRequest.connect(window.allow_close)
     with lock:
-        async with manager, ipc_server.serve(service, show, playlist):
+        async with manager, ipc_server.serve(service, show, playlist, torrent):
             await service.forget_hidden()
             if not background:
                 window.show()
             elif tray is None:
                 window.showMinimized()
+            for message in torrents:
+                try:
+                    torrent(opened.source(message))
+                except TorrentError as error:
+                    window.statusBar().showMessage(str(error), 10000)
             watcher = asyncio.create_task(window.watch())
             checking = asyncio.create_task(updater.watch())
             fetching = asyncio.create_task(toolbox.ensure_all())
@@ -145,7 +164,9 @@ def main() -> int:
                 loop.add_signal_handler(signum, stop.set)
         settings = Settings(data_dir() / "gui.ini")
         background = "--background" in sys.argv[1:]
-        loop.run_until_complete(run(Manager(), settings, stop, background=background))
+        torrents = [m for m in map(opened.request, sys.argv[1:]) if m]
+        app_run = run(Manager(), settings, stop, background=background, torrents=torrents)
+        loop.run_until_complete(app_run)
     return 0
 
 

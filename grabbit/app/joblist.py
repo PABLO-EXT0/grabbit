@@ -38,6 +38,8 @@ def name(job: Job) -> str:
     """The file name, or the best guess at it while there is none."""
     if job.path:
         return job.path.name
+    if job.kind == "torrent":
+        return job.title or "Torrent"
     if job.dest.endswith(os.sep) or os.path.isdir(job.dest):
         guess_file = job.kind in ("file", "link")
         return _guess(job.url, guess_file)

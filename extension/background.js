@@ -25,6 +25,7 @@ import { kvsItem, sameSite } from "./kvsitem.js";
 import { createLinkLoop } from "./links.js";
 import { createLock } from "./lock.js";
 import { recoverTakeovers, takeOver } from "./takeover.js";
+import { isTorrent, takeTorrent } from "./torrents.js";
 import { backgroundCheck, dropStaleUpdate, reloadIfOutdated } from "./update.js";
 
 // Set `debug` in storage.local (from the background console) to log what is detected.
@@ -187,7 +188,8 @@ chrome.webNavigation.onHistoryStateUpdated.addListener(({ tabId, frameId, url })
 });
 
 chrome.downloads.onCreated.addListener((download) => {
-  takeOver(download, posted).catch((error) => console.warn("[grabbit]", error));
+  const handle = isTorrent(download) ? takeTorrent(download, posted) : takeOver(download, posted);
+  handle.catch((error) => console.warn("[grabbit]", error));
 });
 
 // a takeover cut short by a stopped service worker or a closed browser must not stay paused
