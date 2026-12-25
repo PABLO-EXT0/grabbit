@@ -2,6 +2,8 @@
 
 import asyncio
 import os
+import threading
+import time
 
 import httpx
 import pytest
@@ -240,6 +242,34 @@ async def test_single_file_dash_keeps_its_parts_without_ranges(manager, server, 
     job = await again(manager, job)
     assert job.status == "failed"
     assert sorted(p.name for p in work.iterdir()) == parts
+
+
+async def test_a_failed_stream_has_nothing_still_writing(manager, server, out, monkeypatch):
+    """A part being saved in a thread when another fails is waited for, not left behind."""
+    sealing, started, finished = threading.Event(), [], []
+    real = stream_download._Stream._seal
+
+    def slow(self, part, temporary, file):
+        started.append(file.name)
+        if part.byterange[0]:  # not the track's first part
+            sealing.set()
+            time.sleep(0.5)  # a slow disk
+        real(self, part, temporary, file)
+        finished.append(file.name)
+
+    class FailsMeanwhile(RangeFails):
+        def _serve(self, body):
+            wanted = self.headers.get("Range", "")
+            if body and wanted and int(wanted[6:].split("-")[0]) >= 8192:
+                sealing.wait(10)
+            super()._serve(body)
+
+    monkeypatch.setattr(stream_download._Stream, "_seal", slow)
+    server.RequestHandlerClass = FailsMeanwhile
+    server.fail_from = 8192
+    job = await fetch(manager, server.url("dashfile/manifest.mpd"), out)
+    assert job.status == "failed" and sealing.is_set()
+    assert sorted(finished) == sorted(started)
 
 
 # --- speed limits
