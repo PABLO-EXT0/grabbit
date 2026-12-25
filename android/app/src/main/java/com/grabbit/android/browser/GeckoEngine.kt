@@ -50,6 +50,9 @@ interface BrowserEvents {
     /** A link in tab [tab] led to a file; [pageUrl] is the page it was on. */
     fun onFile(tab: Long, file: PageFile, pageUrl: String?, userAgent: String?)
 
+    /** Whether a real tap just led to a file in tab [tab]; one tap answers once. */
+    fun tappedForFile(tab: Long): Boolean
+
     /** A page started loading in tab [tab]. */
     fun onPageStart(tab: Long)
 }
@@ -92,6 +95,9 @@ object GeckoEngine {
 
     /** Tabs a page opened that have shown nothing yet, and the tab they came from. */
     private val openers = HashMap<Long, Long>()
+
+    /** Tabs loading an address the user chose, until it shows. */
+    private val chosen = HashSet<Long>()
 
     private lateinit var appContext: Context
     private var runtime: GeckoRuntime? = null
@@ -225,6 +231,7 @@ object GeckoEngine {
         openers.remove(id)
         revivals.forget(id)
         dead.remove(id)
+        chosen.remove(id)
         session?.let(::dropPromptOf)
         pages.remove(id)?.gone()
         if (fullscreenTab == id) fullscreenTab = null
@@ -244,6 +251,7 @@ object GeckoEngine {
 
     fun load(id: Long, url: String) {
         tabs = tabs.update(id) { it.copy(url = url, title = "") }
+        chosen.add(id)
         sessions[id]?.loadUri(url)
     }
 
@@ -461,6 +469,7 @@ object GeckoEngine {
                 diagnostics.log("nav", "location $url")
                 update(id) { it.copy(url = url) }
                 shownUrls[id] = url
+                chosen.remove(id)
                 openers.remove(id)
                 if (NavigationPolicy.isWebUrl(url)) events?.onVisit(url, "")
             }
@@ -574,7 +583,10 @@ object GeckoEngine {
             }
         }
         when {
-            PageLinks.isAddOn(url, type) -> addOns.install(url)
+            // A page must not raise the install question by itself: a tap or the user's own address does.
+            PageLinks.isAddOn(url, type) ->
+                if (chosen.remove(id) || events?.tappedForFile(source) == true) addOns.install(url)
+                else diagnostics.log("addons", "ignored: no tap led to $url")
             NavigationPolicy.isWebUrl(url) ->
                 events?.onFile(source, PageFile(url, PageLinks.fileName(url, disposition)), pageUrl, agent)
             else -> toast("This download is made inside the page and cannot be queued.")

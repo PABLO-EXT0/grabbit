@@ -252,6 +252,9 @@ fun BrowserSnifferScreen(
                 }
             }
 
+            override fun tappedForFile(tab: Long): Boolean =
+                tapGate(tab).consumeForFile(android.os.SystemClock.uptimeMillis())
+
             override fun onPageStart(tab: Long) {
                 tapGate(tab).reset()
                 kvsQueued.remove(tab)
