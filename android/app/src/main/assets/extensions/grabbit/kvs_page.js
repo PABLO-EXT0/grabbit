@@ -601,6 +601,7 @@
   var host = null;
   var busy = false;
   var lastKey = '';
+  var hasVideo = false;
 
   function makeButton(def, shadow) {
     var btn = doc.createElement('button');
@@ -646,6 +647,44 @@
     setTimeout(function () { reset(kind); }, ms);
   }
 
+  function crawlHere(progress) {
+    return crawlListing({
+      html: doc.documentElement.outerHTML,
+      pageUrl: String(root.location.href),
+      fetchText: async function (u) {
+        var r = await pageFetch()(u, { credentials: 'include' });
+        var t = await r.text();
+        if (!r.ok || K.isChallenge(t, r.status)) throw new Error('blocked ' + r.status);
+        return t;
+      },
+      sleep: function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); },
+      progress: progress
+    });
+  }
+
+  /**
+   * The app's "Choose from this playlist": the same crawl, handed back instead of queued. Asked again until it
+   * answers {items,title}; null = this page has no list.
+   */
+  var list = null;
+  root.__grabbitKvsList = function () {
+    var url = String(root.location.href);
+    if (!list || list.url !== url) {
+      if (!listingEarned(doc.documentElement.outerHTML, url, kvsMarkers(doc)).ok) return null;
+      var mine = list = { url: url, out: null };
+      crawlHere(function () {}).then(function (p) {
+        mine.out = JSON.stringify({ items: p.items, title: String(doc.title || '') });
+      }, function (e) {
+        fail('list', e);
+        mine.out = JSON.stringify({ items: [] });
+      });
+    }
+    if (!list.out) return JSON.stringify({ busy: true });
+    var out = list.out;
+    list = null;
+    return out;
+  };
+
   async function onTap(kind) {
     try {
       if (kind === 'video') {
@@ -654,18 +693,7 @@
         return;
       }
       busy = true;
-      var payload = await crawlListing({
-        html: doc.documentElement.outerHTML,
-        pageUrl: String(root.location.href),
-        fetchText: async function (u) {
-          var r = await pageFetch()(u, { credentials: 'include' });
-          var t = await r.text();
-          if (!r.ok || K.isChallenge(t, r.status)) throw new Error('blocked ' + r.status);
-          return t;
-        },
-        sleep: function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); },
-        progress: function (t) { buttons.listing.textContent = t; }
-      });
+      var payload = await crawlHere(function (t) { buttons.listing.textContent = t; });
       busy = false;
       lastTap = 'batch: ' + payload.items.length + ' videos';
       pushState({});
@@ -724,7 +752,8 @@
       if (!video && !listing) { if (host) host.style.display = 'none'; return; }
       if (!host) build();
       if (!host.isConnected) doc.documentElement.appendChild(host);
-      buttons.video.style.display = video ? 'block' : 'none';
+      hasVideo = video;
+      buttons.video.style.display = video && !root.__grabbitOverlayShown ? 'block' : 'none';
       buttons.listing.style.display = listing ? 'block' : 'none';
       host.style.display = 'block';
     } catch (e) { fail('evaluate', e); }
@@ -746,6 +775,11 @@
     seenUrl = String(root.location.href);
     recheck();
   }
+  // video_button.js drew (or took away) its Download button over a video.
+  root.__grabbitOverlayChanged = function () {
+    if (buttons.video) buttons.video.style.display = hasVideo && !root.__grabbitOverlayShown ? 'block' : 'none';
+  };
+  root.addEventListener('pageshow', function (e) { if (e.persisted) recheck(); });
   ['popstate', 'hashchange'].forEach(function (t) { root.addEventListener(t, function () { setTimeout(moved, 300); }); });
   setInterval(moved, 1000);
   // Cards loaded late (lazy lists, "load more"): evaluate() itself is cheap while nothing was added.
