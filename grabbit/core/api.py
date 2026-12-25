@@ -31,6 +31,7 @@ from .settings import (
 )
 from .settings import KEY as SETTINGS_KEY
 from .streams.ytdlp import BROWSERS, usable
+from .torrent import Halted, Info, read_magnet, read_torrent
 
 __all__ = [
     "CompressEvent",
@@ -96,6 +97,8 @@ class Manager:
         interval: float = 0.5,
         timeout: float = 30,
         site_gap: float = 5.0,
+        vpn=None,
+        torrents=None,
     ):
         """`backoff` is the first retry delay; `interval` the progress/checkpoint period."""
         path = Path(db_path) if db_path else data_dir() / "grabbit.db"
@@ -108,6 +111,8 @@ class Manager:
             interval=interval,
             timeout=timeout,
             site_gap=site_gap,
+            vpn=vpn,
+            torrents=torrents,
         )
         self._queue.refresh_settings()
         self._compress = CompressQueue(self._db, self._queue._lock)
@@ -247,6 +252,61 @@ class Manager:
         self._queue.emit(job_id)
         return job_id
 
+    # --- torrents
+
+    def read_torrent(self, source: str | bytes) -> Info:
+        """What a magnet link or a .torrent file's content holds, without using the network.
+        A magnet link lists no files until `torrent_metadata` has asked for them."""
+        if isinstance(source, bytes):
+            return read_torrent(source)
+        info = read_magnet(source)
+        data = self._queue.torrents.store.load(info.key)
+        return read_torrent(data) if data else info
+
+    async def torrent_metadata(self, magnet: str) -> Info:
+        """The files a magnet link holds, once Underpass is connected."""
+        while True:
+            await self._queue.vpn.refresh()
+            if self._queue.vpn.connected:
+                try:
+                    return await self._queue.torrents.metadata(magnet)
+                except Halted:
+                    pass
+            await asyncio.sleep(1)
+
+    async def underpass(self) -> bool:
+        """Ask whether Underpass is connected now."""
+        await self._queue.vpn.refresh()
+        return self._queue.vpn.connected
+
+    @property
+    def underpass_connected(self) -> bool:
+        return self._queue.vpn.connected
+
+    def add_torrent(
+        self,
+        source: str | bytes,
+        folder: Path | str = ".",
+        files: list[int] | None = None,
+    ) -> int:
+        """Queue a magnet link or a .torrent file's content; `files` picks some of them."""
+        info = self.read_torrent(source)
+        if files is not None and not files:
+            raise ValueError("choose at least one file")
+        for job in self._db.list():
+            if job.kind == "torrent" and job.status not in ("done", "cancelled"):
+                if read_magnet(job.url).key == info.key:
+                    raise ValueError("that torrent is already in the list")
+        if isinstance(source, bytes):
+            self._queue.torrents.store.save(info.key, source)
+        magnet = info.magnet if isinstance(source, bytes) else source.strip()
+        target = os.path.abspath(folder) + os.sep
+        job_id = self._db.add(magnet, {}, target, 1, "torrent", title=info.name)
+        if files is not None:
+            self._db.update(job_id, files=",".join(map(str, sorted(set(files)))))
+        self._queue.emit(job_id)
+        return job_id
+
     async def pause(self, job_id: int) -> None:
         await self._queue.pause(job_id)
 
@@ -308,7 +368,12 @@ class Manager:
 
     def can_change_segments(self, job: Job) -> bool:
         """Whether `job` is queued or paused and has not started splitting into connections."""
-        return job.status in {"queued", "paused"} and not job.path and not job.downloaded
+        return (
+            job.status in {"queued", "paused"}
+            and not job.path
+            and not job.downloaded
+            and job.kind != "torrent"
+        )
 
     def set_segments(self, job_id: int, segments: int) -> None:
         """Set how many connections a queued or paused job splits into (1..MAX_SEGMENTS)."""
@@ -351,7 +416,7 @@ class Manager:
     def can_limit(self, job: Job) -> bool:
         """Whether this download's own speed cap works at once. yt-dlp takes its limit only
         when it starts, so its downloads don't offer one."""
-        return job.kind in ("file", "stream") and job.status not in ("done", "cancelled")
+        return job.kind in ("file", "stream", "torrent") and job.status not in ("done", "cancelled")
 
     def job_limit(self, job_id: int) -> int:
         """This download's own speed cap in bytes per second; 0 for none."""
