@@ -9,6 +9,7 @@ from contextlib import suppress
 from html import escape
 
 import qasync
+from PySide6.QtGui import QIcon
 from PySide6.QtNetwork import QNetworkInformation
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
@@ -22,7 +23,7 @@ from grabbit.host.host import request
 
 from . import ipc_server, theme
 from .service import AppService, Settings
-from .tray import Tray, app_icon
+from .tray import ICON, Tray, app_icon
 from .updates import Updater
 from .window import MainWindow, apply_palette
 
@@ -73,9 +74,10 @@ async def run(
 
     def tell(title: str, text: str) -> None:
         if tray and QSystemTrayIcon.supportsMessages():
-            tray.icon.showMessage(title, escape(text, quote=False), tray.icon.icon())
+            # the full drawing from its file: the desktop may have kept an older icon by name
+            tray.icon.showMessage(title, escape(text, quote=False), QIcon(str(ICON)))
         else:
-            notify(title, text)
+            notify(title, text, str(ICON))
 
     window.notify.connect(tell)
     updater = Updater(window, service, update.installed())

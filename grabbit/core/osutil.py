@@ -167,11 +167,12 @@ def kill_group(pid: int) -> None:
         os.killpg(pid, signal.SIGKILL)
 
 
-def notify(title: str, body: str) -> None:
+def notify(title: str, body: str, icon: str = "") -> None:
     """A desktop notification through notify-send, where that is installed."""
     if program := shutil.which("notify-send"):
         # Notification servers read markup in the body, and file names come from servers.
-        command = [program, "--app-name=Grabbit", "--", title, escape(body, quote=False)]
+        picture = [f"--icon={icon}"] if icon else []  # else the desktop may show one it kept
+        command = [program, "--app-name=Grabbit", *picture, "--", title, escape(body, quote=False)]
         with suppress(OSError):
             subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 

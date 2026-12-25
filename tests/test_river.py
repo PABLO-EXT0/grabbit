@@ -317,3 +317,19 @@ def test_a_slash_leads_to_the_link_field(qapp, idle):
 def test_the_list_takes_over_when_the_river_cannot_be_drawn(idle):
     idle.now.trouble.emit("No.")
     assert idle.downloads.currentWidget() is idle.list_view
+
+
+def test_nothing_runs_because_the_site_turns_downloads_away(idle, manager, monkeypatch):
+    now = idle.now.course
+    add(manager, "a.mp4")
+    monkeypatch.setattr(manager, "rate_limit_wait", lambda job: 480.0)
+    told = now.state(manager.list(), {})["nothing"]
+    assert told.endswith("is turning downloads away. Grabbit tries again in 8 min.")
+
+
+@pytest.mark.parametrize("silence, told", [(5.0, False), (600.0, True)])
+def test_nothing_runs_because_the_browser_is_silent(idle, manager, monkeypatch, silence, told):
+    now = idle.now.course
+    manager.add(DEAD + "watch", None, needs_link=True)
+    monkeypatch.setattr(manager, "browser_silence", lambda: silence)
+    assert ("stopped sending links" in now.state(manager.list(), {})["nothing"]) is told
