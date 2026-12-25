@@ -11,16 +11,23 @@ import asyncio
 import os
 import shutil
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qs, urlsplit
 
+from .categories import category
 from .errors import describe
 from .probe import safe_name
 from .segmenter import part_path, unique_path
 
 MAX_TORRENT = 10 << 20  # no honest .torrent file is larger
 POLL = 0.5
+# Watching while downloading: what a player needs before it can start (the file's beginning and
+# its end, where the index often is), and how far ahead of the playing point to fetch.
+HEAD = 4 << 20
+TAIL = 1 << 20
+AHEAD = 8 << 20
 # Home and carrier networks: Underpass sends these around the tunnel, so no peer may be there.
 LOCAL = (
     ("0.0.0.0", "0.255.255.255"),
@@ -123,6 +130,25 @@ def _skipped(lt, storage, index: int) -> bool:
     return bool(storage.file_flags(index) & odd)
 
 
+@dataclass(frozen=True)
+class Video:
+    index: int
+    name: str
+    size: int
+    ready: bool  # enough of it is here to start playing
+
+
+@dataclass
+class _Watched:
+    """A running or just finished torrent, as the player sees it."""
+
+    ti: object
+    final: Path
+    handle: object = None  # None once it is complete and in place
+    videos: tuple[int, ...] = ()
+    stopped: bool = False  # paused or waiting; nothing to read until it runs again
+
+
 class Store:
     """The .torrent file of each torrent in the list, so resuming asks nobody for it again."""
 
@@ -158,6 +184,10 @@ class Engine:
         self._session = None
         self._users = 0
         self.halted = False
+        # The player reads from other threads.
+        self._lock = threading.Lock()
+        self._watched: dict[str, _Watched] = {}
+        self._pieces: dict[tuple[str, int], bytes | None] = {}  # asked for, then arrived
 
     @property
     def busy(self) -> bool:
@@ -205,7 +235,9 @@ class Engine:
         self._users -= 1
         if self._users:
             return
-        session, self._session, self.halted = self._session, None, False
+        with self._lock:
+            session, self._session, self.halted = self._session, None, False
+            self._pieces.clear()
         session.pause()
         closing = [session]
         del session
@@ -268,7 +300,20 @@ class Engine:
             params.save_path = str(part_path(final))
             params.flags &= ~(lt.torrent_flags.auto_managed | lt.torrent_flags.paused)
             params.file_priorities = _priorities(lt, params.ti, chosen_files(job.files))
+            videos = tuple(
+                i
+                for i, wanted_file in enumerate(params.file_priorities)
+                if wanted_file and _is_video(params.ti.layout().file_path(i))
+            )
+            if videos:  # in playing order, so that it can be watched before it is all here
+                params.flags |= lt.torrent_flags.sequential_download
             handle = session.add_torrent(params)
+            if videos:
+                for n, piece in enumerate(_ends(params.ti, videos[0])):
+                    handle.piece_priority(piece, 7)
+                    handle.set_piece_deadline(piece, 1000 + 20 * n)  # first of all
+            with self._lock:
+                self._watched[wanted.key] = _Watched(params.ti, final, handle, videos)
             saved = float("-inf")
             loop = asyncio.get_running_loop()
             while True:
@@ -290,12 +335,131 @@ class Engine:
             session.remove_torrent(handle)  # no seeding
             handle = None
         finally:
-            if handle is not None:
+            if handle is not None:  # stopped before it was complete
+                with self._lock:  # an open player waits for it to run again
+                    if watched := self._watched.get(wanted.key):
+                        watched.handle, watched.stopped = None, True
                 session.remove_torrent(handle)
             session = handle = None  # `_leave` lets go of them, away from this thread
             self._leave()
         db.update(job.id, size=size, downloaded=size)
         _move_out(part_path(final), final, _load(data))
+        with self._lock:  # an open player now reads the finished file
+            if watched := self._watched.get(wanted.key):
+                watched.handle = None
+
+    # --- watching while downloading (any thread)
+
+    def videos(self, key: str) -> list[Video]:
+        """The video files of a torrent that is downloading or has just finished."""
+        with self._lock:
+            watched = self._watched.get(key)
+            if watched is None:
+                return []
+            layout = watched.ti.layout()
+            found = []
+            for i in watched.videos:
+                try:
+                    ready = not watched.stopped and (
+                        watched.handle is None
+                        or all(watched.handle.have_piece(p) for p in _ends(watched.ti, i))
+                    )
+                except RuntimeError:  # just left the session
+                    ready = False
+                name = PurePosixPath(layout.file_path(i)).name
+                found.append(Video(i, name, layout.file_size(i), ready))
+            return found
+
+    def speed(self, key: str) -> float | None:
+        """Bytes per second coming in; None when nothing is being downloaded."""
+        with self._lock:
+            watched = self._watched.get(key)
+            try:
+                if watched and watched.handle and not self.halted:
+                    return float(watched.handle.status().download_payload_rate)
+            except RuntimeError:
+                pass
+            return None
+
+    def complete(self, key: str) -> bool:
+        with self._lock:
+            watched = self._watched.get(key)
+            return watched is not None and watched.handle is None and not watched.stopped
+
+    def size_of(self, key: str, index: int) -> int | None:
+        with self._lock:
+            watched = self._watched.get(key)
+            return watched.ti.layout().file_size(index) if watched else None
+
+    def seek(self, key: str) -> None:
+        """The player jumped: forget what was urgent before."""
+        with self._lock:
+            watched = self._watched.get(key)
+            if watched and watched.handle:
+                try:
+                    watched.handle.clear_piece_deadlines()
+                except RuntimeError:
+                    pass
+
+    def read(self, key: str, index: int, offset: int, size: int) -> bytes | None:
+        """Bytes of a file from `offset`, at most `size` and not past a piece's end. None while
+        they are not here yet; asking makes them, and what follows, the next to be fetched."""
+        with self._lock:
+            watched = self._watched.get(key)
+            if watched is None or watched.stopped:
+                return None
+            layout = watched.ti.layout()
+            left = layout.file_size(index) - offset
+            if left <= 0:
+                return b""
+            if watched.handle is None:
+                return _read_finished(watched, index, offset, min(size, left))
+            piece_length = watched.ti.piece_length()
+            start = layout.file_offset(index) + offset
+            piece, inside = divmod(start, piece_length)
+            last = (layout.file_offset(index) + layout.file_size(index) - 1) // piece_length
+            try:
+                if self.halted or self._session is None:
+                    return None
+                self._hurry(watched.handle, piece, min(last, piece + _count(piece_length)))
+                if not watched.handle.have_piece(piece):
+                    return None
+                data = self._piece(watched.handle, key, piece)
+            except RuntimeError:  # the torrent just left the session
+                return None
+            return None if data is None else data[inside : inside + min(size, left)]
+
+    def _hurry(self, handle, first: int, last: int) -> None:
+        for n, piece in enumerate(range(first, last + 1)):
+            if not handle.have_piece(piece):
+                handle.set_piece_deadline(piece, 500 * (n + 1))
+
+    def _piece(self, handle, key: str, piece: int) -> bytes | None:
+        """A downloaded piece, from libtorrent itself: the file on disk may lag behind."""
+        lt = _lt()
+        if self._pieces.get((key, piece)) is None:
+            if (key, piece) not in self._pieces:
+                self._session.apply_settings(
+                    {"alert_mask": lt.alert.category_t.storage_notification}
+                )
+                self._pieces[key, piece] = None
+                handle.read_piece(piece)
+            until = time.monotonic() + 0.5
+            while self._pieces[key, piece] is None and time.monotonic() < until:
+                self._session.wait_for_alert(50)
+                for alert in self._session.pop_alerts():
+                    if isinstance(alert, lt.read_piece_alert):
+                        got = (_key(alert.handle.info_hashes()), alert.piece)
+                        if got in self._pieces and not alert.error.value():
+                            self._pieces[got] = bytes(alert.buffer)
+        data = self._pieces.get((key, piece))
+        if data is not None:  # keep only a few in memory
+            for old in list(self._pieces)[:-4]:
+                if old != (key, piece):
+                    del self._pieces[old]
+        else:
+            self._pieces.pop((key, piece), None)  # ask again next time
+        return data
 
     def _reserve(self, db, job, name: str) -> Path:
         folder = job.dest if job.dest.endswith(os.sep) else os.path.dirname(job.dest)
@@ -305,6 +469,37 @@ class Engine:
         part_path(final).mkdir(parents=True, exist_ok=True)
         db.update(job.id, path=final)
         return final
+
+
+def _is_video(path: str) -> bool:
+    return category(PurePosixPath(path).name) == "Video"
+
+
+def _count(piece_length: int) -> int:
+    return max(4, AHEAD // piece_length)
+
+
+def _ends(ti, index: int) -> list[int]:
+    """The pieces holding a file's first and last bytes, which a player reads first."""
+    layout, length = ti.layout(), ti.piece_length()
+    start, size = layout.file_offset(index), layout.file_size(index)
+    if not size:
+        return []
+    head = range(start // length, (start + min(size, HEAD) - 1) // length + 1)
+    tail = range((start + size - min(size, TAIL)) // length, (start + size - 1) // length + 1)
+    return sorted({*head, *tail})
+
+
+def _read_finished(watched: _Watched, index: int, offset: int, size: int) -> bytes | None:
+    parts = PurePosixPath(watched.ti.layout().file_path(index)).parts[1:]
+    if ".." in parts:
+        return None
+    try:
+        with watched.final.joinpath(*parts).open("rb") as file:
+            file.seek(offset)
+            return file.read(size) or None
+    except OSError:  # moved or deleted since
+        return None
 
 
 def chosen_files(text: str | None) -> set[int] | None:

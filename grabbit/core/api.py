@@ -31,7 +31,8 @@ from .settings import (
 )
 from .settings import KEY as SETTINGS_KEY
 from .streams.ytdlp import BROWSERS, usable
-from .torrent import Halted, Info, read_magnet, read_torrent
+from .torrent import Halted, Info, Video, read_magnet, read_torrent
+from .watch import Stream
 
 __all__ = [
     "CompressEvent",
@@ -282,6 +283,17 @@ class Manager:
     @property
     def underpass_connected(self) -> bool:
         return self._queue.vpn.connected
+
+    def videos(self, job_id: int) -> list[Video]:
+        """The videos of a torrent that can be watched, now or once more has arrived."""
+        job = self._db.get(job_id)
+        if job.kind != "torrent" or job.status not in ("running", "done"):
+            return []
+        return self._queue.torrents.videos(read_magnet(job.url).key)
+
+    def watch(self, job_id: int) -> Stream:
+        """A private address on this computer for a player; the caller closes it."""
+        return Stream(self._queue.torrents, read_magnet(self._db.get(job_id).url).key)
 
     def add_torrent(
         self,

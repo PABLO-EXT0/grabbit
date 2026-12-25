@@ -14,6 +14,7 @@ from functools import partial
 from html import escape
 from urllib.parse import urlsplit
 
+import shiboken6
 from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QAction,
@@ -474,6 +475,14 @@ class MainWindow(QMainWindow):
         self.toast.hide()
         self.statusBar().hide()  # it still times the messages; the toast shows them
         self.statusBar().messageChanged.connect(self._show_toast)
+        self._players: list = []
+        self._offered: int | None = None
+        self.watch_pill = QPushButton(central)
+        self.watch_pill.setObjectName("accentBtn")
+        self.watch_pill.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.watch_pill.setAutoDefault(False)
+        self.watch_pill.clicked.connect(self._watch_offered)
+        self.watch_pill.hide()
 
         now = self.now
         now.toggle.connect(self._stage_toggle)
@@ -541,6 +550,7 @@ class MainWindow(QMainWindow):
         self.palette_action = action("Commands", "Ctrl+K", self.open_palette)
         self.inspector_action = action("Inspector", "Ctrl+I", self.toggle_inspector)
         self.more = more = QMenu(self)
+        self.play_action = action("Watch now", "", self._watch_selected, more)
         self.file_action = action("Open file", "Ctrl+Shift+O", self._open_file, more)
         self.folder_action = action("Show in folder", "Ctrl+O", self._open_folder, more)
         self.rename_action = action("Rename…", "F2", self._rename, more)
@@ -707,6 +717,7 @@ class MainWindow(QMainWindow):
         self.pages.setGeometry(0, top, size.width(), size.height() - top)
         self.shore.raise_()
         self._place_toast()
+        self._place_watch()
 
     def _apply_responsive(self, width: int) -> None:
         self._compact = compact = width < COMPACT_BREAKPOINT
@@ -1262,6 +1273,71 @@ class MainWindow(QMainWindow):
 
     # --- quick-add, speed presets, disk telemetry, site priority controls
 
+    # --- watching a torrent's video while it downloads
+
+    def _watchable(self, job_id: int) -> bool:
+        return any(video.ready for video in self.service.manager.videos(job_id))
+
+    def _watch_selected(self) -> None:
+        for job_id in self._selected({"running", "done"}):
+            self.watch_job(job_id)
+            return
+
+    def _watch_offered(self) -> None:
+        if self._offered is not None:
+            self.watch_job(self._offered)
+
+    def watch_job(self, job_id: int) -> None:
+        for window in self._players:
+            if window.job_id == job_id:
+                window.show()
+                window.raise_()
+                window.activateWindow()
+                return
+        if not self._watchable(job_id):
+            return
+        try:
+            from .watch_window import WatchWindow  # Qt's media parts load only when used
+
+            player = WatchWindow(self.service.manager, job_id, self)
+        except (ImportError, OSError):
+            log.warning("the player could not start", exc_info=True)
+            self.statusBar().showMessage("The player could not start on this computer.", 10000)
+            return
+        self._players.append(player)
+        player.destroyed.connect(self._player_gone)
+        player.show()
+
+    def _player_gone(self, *_) -> None:
+        self._players = [window for window in self._players if shiboken6.isValid(window)]
+
+    def _offer_watch(self, jobs: list[Job]) -> None:
+        """The button that appears once a downloading video can be started."""
+        ready = [
+            job
+            for job in jobs
+            if job.kind == "torrent" and job.status == "running" and self._watchable(job.id)
+        ]
+        self._offered = ready[0].id if ready else None
+        if ready:
+            title = joblist.name(ready[0])
+            title = title if len(title) <= 34 else title[:33] + "…"
+            self.watch_pill.setText(f"▶  Watch {printable(title).replace('&', '&&')}")
+        self.watch_pill.setVisible(bool(ready))
+        self._place_watch()
+
+    def _place_watch(self) -> None:
+        if self._offered is None:
+            return
+        size = self.watch_pill.sizeHint()
+        self.watch_pill.setGeometry(
+            (self.backdrop.width() - size.width()) // 2,
+            self.backdrop.height() - size.height() - 24,
+            size.width(),
+            size.height(),
+        )
+        self.watch_pill.raise_()
+
     def open_torrent(self, source: str | bytes) -> None:
         try:
             dialog = TorrentDialog(self.service, source, self)
@@ -1443,6 +1519,8 @@ class MainWindow(QMainWindow):
         if self._lookup:
             self._lookup.cancel()
         self.pictures.stop()
+        for player in list(self._players):
+            player.close()
         self.now.shut()
         if self.saved_card:
             self.saved_card.close()
@@ -1523,6 +1601,7 @@ class MainWindow(QMainWindow):
         # else a long list that nobody sees: show_list() brings it up to date
         self._jobs = jobs
         self._update_actions()
+        self._offer_watch(jobs)
         self._summarize(jobs)
         self._announce(jobs)
         self._log_events(jobs)
@@ -2060,6 +2139,9 @@ class MainWindow(QMainWindow):
         )
         self.edit_settings_action.setEnabled(bool(self._editable_settings()))
         self.folder_action.setEnabled(len(selected) == 1)
+        playable = len(selected) == 1 and self._watchable(selected[0])
+        self.play_action.setEnabled(playable)
+        self.play_action.setVisible(playable)
         everything = set(self.statuses.values())
         self.pause_all_action.setEnabled(bool(everything & PAUSABLE))
         self.resume_all_action.setEnabled("paused" in everything)
@@ -2228,6 +2310,7 @@ class MainWindow(QMainWindow):
         menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         menu.addActions(
             [
+                self.play_action,
                 self.file_action,
                 self.folder_action,
                 self.rename_action,
@@ -2399,6 +2482,8 @@ class MainWindow(QMainWindow):
             self._open_job(job_id)
 
     def _double_clicked(self, row: int, column: int) -> None:
+        if self.statuses.get(self._id(row)) == "running" and self._watchable(self._id(row)):
+            self.watch_job(self._id(row))
         if self.statuses.get(self._id(row)) == "done":
             self._open_job(self._id(row))
 
