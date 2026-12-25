@@ -272,6 +272,11 @@ class Course:
             site = printable(joblist.site_of(job)) or "The site"
             left = f"{ceil(wait / 60)} min" if wait > 90 else f"{ceil(wait)} s"
             return f"{site} is turning downloads away. Grabbit tries again in {left}."
+        paced = [(max(wait, manager.pace_wait(job)), job) for wait, job in resting]
+        if all(wait > 0 for wait, _ in paced):
+            wait, job = min(paced, key=itemgetter(0))
+            site = printable(joblist.site_of(job)) or "The site"
+            return f"Going gently so {site} keeps answering. Next one in {ceil(wait)} s."
         unlinked = all(job.link_state in ("need", "asked") for job in self.line)
         if unlinked and manager.browser_silence() > BROWSER_QUIET:
             return "Your browser has stopped sending links. Open it and check Grabbit is on."

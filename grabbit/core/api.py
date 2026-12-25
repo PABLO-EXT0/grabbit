@@ -458,6 +458,10 @@ class Manager:
             return 0.0
         return self._queue.cooldown_left(site_of(job))
 
+    def pace_wait(self, job: Job) -> float:
+        """Seconds a queued job waits for the gap its site has shown it needs (0 if none)."""
+        return self._queue.pace_wait(site_of(job)) if job.status == "queued" else 0.0
+
     def already_have(self, page_url: str | None) -> bool:
         """True if the video on this page was downloaded before or is queued or running now."""
         return self._db.is_finished(page_url) or self._db.has_page(page_url)
