@@ -29,6 +29,8 @@ import com.grabbit.android.core.VideoBridge
 import com.grabbit.android.core.Categories
 import com.grabbit.android.core.KvsPage
 import com.grabbit.android.data.model.JobKind
+import com.grabbit.android.browser.GeckoEngine
+import com.grabbit.android.engine.PageListing
 import com.grabbit.android.data.prefs.GrabbitSettings
 import com.grabbit.android.engine.LinkLook
 import com.grabbit.android.engine.LinkLooker
@@ -416,7 +418,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _playlistState.value = PlaylistUiState(isLoading = true)
             try {
                 val existing = downloadManager.knownUrls()
-                val res = PlaylistExtractor.extract(
+                val listed = if (fromBrowser) {
+                    GeckoEngine.activePage?.let { PageListing.fetch(it, url.trim(), limit, existing) }
+                } else null
+                val res = listed ?: PlaylistExtractor.extract(
                     url = url.trim(),
                     limit = limit,
                     existingUrls = existing,
@@ -502,6 +507,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 url = entry.url,
                 title = prefix + entry.title,
                 kind = entry.kind,
+                // A video page the Browser tab opens itself when its turn comes.
+                pageUrl = entry.url.takeIf { entry.kind == JobKind.WEBVIEW },
                 headersJson = if (fromBrowser) sessionHeaders(entry.url) else "{}",
                 maxHeight = maxHeight
             )

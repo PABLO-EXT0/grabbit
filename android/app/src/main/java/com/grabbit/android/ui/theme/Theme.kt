@@ -193,8 +193,9 @@ private fun schemeFor(p: GrabbitPalette) = (if (p.dark) darkColorScheme() else l
     error = p.danger, onError = p.onAccent
 )
 
-/** Whether [mode] means the night look: the system's own setting has no say, only a chosen Light. */
-internal fun isNight(mode: ThemeMode): Boolean = mode != ThemeMode.LIGHT
+/** The app is dark only: not the system's setting, nor a Light choice saved by an older version, changes it. */
+@Suppress("UNUSED_PARAMETER")
+internal fun isNight(mode: ThemeMode): Boolean = true
 
 /** Draws [content] in the colours of [palette], whatever the look around it. */
 @Composable

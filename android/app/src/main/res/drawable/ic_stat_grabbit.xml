@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="70"
+    android:viewportHeight="70">
+    <!-- The launcher icon's shape, filling the status bar's square. -->
+    <group android:translateX="-19" android:translateY="-19">
+        <path
+            android:fillColor="#FF000000"
+            android:pathData="M33 24C36 36 43 38 43 50V62L48.500 67V50C48.500 38 43 36 41 24ZM75 24C72 36 65 38 65 50V62L59.500 67V50C59.500 38 65 36 67 24ZM50 24C50 36 51.500 40 51.500 50V68H56.500V50C56.500 40 58 36 58 24Z" />
+        <path
+            android:strokeColor="#FF000000"
+            android:strokeWidth="8"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M34 62L54 81L74 62" />
+    </group>
+</vector>

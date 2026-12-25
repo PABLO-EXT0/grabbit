@@ -14,15 +14,12 @@ class LookMemory(private val context: Context) {
     fun last(): ThemeMode = storedTheme(prefs.getString(KEY, null))
 
     fun remember(mode: ThemeMode) {
-        if (mode == last()) return
+        if (mode == last() && prefs.contains(KEY)) return
         prefs.edit().putString(KEY, mode.name).apply()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         // Kept by the system.
         context.getSystemService(UiModeManager::class.java)?.setApplicationNightMode(
-            when (mode) {
-                ThemeMode.LIGHT -> UiModeManager.MODE_NIGHT_NO
-                ThemeMode.AUTO, ThemeMode.DARK -> UiModeManager.MODE_NIGHT_YES
-            }
+            UiModeManager.MODE_NIGHT_YES
         )
     }
 
