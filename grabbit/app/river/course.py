@@ -8,6 +8,7 @@ import os
 import time
 from collections import deque
 from collections.abc import Iterable, Mapping
+from math import ceil
 from operator import itemgetter
 
 from grabbit.core.__main__ import human, percent, printable, size_text
@@ -21,6 +22,7 @@ from .. import art, joblist, theme
 FLOOR = 512 * 1024  # bytes per second: a slower line than this still makes a whole river
 SHELF, HELD, SPRINGS = 8, 8, 8  # how many of each the page can ever have room for
 WINDOW = 2.0  # seconds over which a connection's own speed is measured
+BROWSER_QUIET = 150.0  # seconds; a working extension asks every few while links are wanted
 GONE = 20.0  # how long the page is told where a download went
 COLUMNS = 16  # the most parts the closer look can draw side by side
 
@@ -255,9 +257,25 @@ class Course:
         settings = self.service.manager.settings
         if waiting and settings.schedule and not self._on_schedule(settings):
             return "Outside your schedule. Downloads wait until it opens."
+        if waiting and (stuck := self._stuck()):
+            return stuck
         if self.held or waiting:
             return ""
         return "Paste a link, and it becomes a stream."
+
+    def _stuck(self) -> str:
+        """Why none of the waiting downloads can start, where that is not plain to see."""
+        manager = self.service.manager
+        resting = [(manager.rate_limit_wait(job), job) for job in self.line]
+        if all(wait > 0 for wait, _ in resting):
+            wait, job = min(resting, key=itemgetter(0))
+            site = printable(joblist.site_of(job)) or "The site"
+            left = f"{ceil(wait / 60)} min" if wait > 90 else f"{ceil(wait)} s"
+            return f"{site} is turning downloads away. Grabbit tries again in {left}."
+        unlinked = all(job.link_state in ("need", "asked") for job in self.line)
+        if unlinked and manager.browser_silence() > BROWSER_QUIET:
+            return "Your browser has stopped sending links. Open it and check Grabbit is on."
+        return ""
 
     @staticmethod
     def _on_schedule(settings) -> bool:
