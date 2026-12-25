@@ -36,17 +36,14 @@ def test_tokens_are_the_colours_of_the_app():
     assert [(n, t["ink"]) for n, t in tokens["ink"].items()] == list(theme.INKS)
 
 
-def test_the_theme_is_chosen_in_settings_and_kept(qapp, service):
+@pytest.mark.parametrize("saved", ["auto", "light", "dark"])
+def test_the_app_is_dark_whatever_was_saved_or_the_system_says(qapp, service, saved):
+    service.manager.save_settings(replace(service.manager.settings, theme=saved))
     w = MainWindow(service)
-    form = w.settings_page.general
-    assert form.theme.currentData() == "auto"
-    for mode, palette in (("dark", theme.NIGHT), ("light", theme.DAY), ("auto", None)):
-        form.theme.setCurrentIndex(form.theme.findData(mode))
-        w.settings_page._save_general()
-        w.refresh()
-        assert service.manager.settings.theme == mode
-        assert CoreSettings.from_json(service.manager.settings.to_json()).theme == mode
-        assert palette is None or theme.current() is palette
+    w.refresh()
+    assert theme.current() is theme.NIGHT
+    assert qapp.styleSheet() == theme.stylesheet(theme.NIGHT)
+    assert not hasattr(w.settings_page.general, "theme")
     w.quit()
 
 
@@ -58,26 +55,12 @@ def test_an_old_dark_only_setting_follows_the_system(qapp, service):
     assert CoreSettings.from_json(chosen.to_json()).theme == "dark"
 
 
-def test_both_settings_forms_show_a_theme_saved_by_the_other(qapp, service):
-    w = MainWindow(service)
-    dialog = SettingsDialog(service, w)
-    dialog.theme.setCurrentIndex(dialog.theme.findData("dark"))
-    dialog.accept()
-    w.show_page("settings")
-    w.settings_page.show()
-    w.show()
-    assert w.settings_page.general.theme.currentData() == "dark"
-    w.settings_page._save_general()  # must not undo it
-    assert service.manager.settings.theme == "dark"
-    w.quit()
-
-
 def test_words_with_a_meaning_change_colour_with_the_theme(qapp, service):
     w = MainWindow(service)
     label = w.settings_page.rules.message
     theme.set_tone(label, "danger")
     w.sites_page.append_log("a.test: failed (403)")
-    for mode, palette in (("light", theme.DAY), ("dark", theme.NIGHT)):
+    for mode, palette in (("light", theme.NIGHT), ("dark", theme.NIGHT)):
         service.manager.save_settings(replace(service.manager.settings, theme=mode))
         w.refresh()
         label.ensurePolished()

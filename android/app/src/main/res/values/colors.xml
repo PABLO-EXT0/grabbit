@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#FFFFFF</color>
-    <!-- The ground of River by day; values-night has the night one. -->
-    <color name="grabbit_bg">#FFFFFF</color>
+    <!-- The launch screen is dark whatever the phone is set to. -->
+    <color name="grabbit_bg">#0B0B1C</color>
 </resources>

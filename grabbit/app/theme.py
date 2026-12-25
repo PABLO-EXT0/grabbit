@@ -1,7 +1,7 @@
 """The desktop app's look: River.
 
-Ink on white paper by day, lit water on deep ink by night. `stylesheet(palette)` styles every
-widget from a palette. `set_mode()` picks the palette (auto follows the system), `current()` is the
+Lit water on deep ink: the app is always dark. `stylesheet(palette)` styles every
+widget from a palette. `set_mode()` applies the dark palette, `current()` is the
 active one, and the module-level colour names (`theme.TEXT`, `theme.BG`, ...) always read it.
 """
 
@@ -208,15 +208,8 @@ def current() -> Palette:
 
 
 def resolve(mode: str) -> Palette:
-    """The palette of a theme setting; "auto" (and anything unknown) asks the system."""
-    if mode in ("light", "dark"):
-        return DAY if mode == "light" else NIGHT
-    from PySide6.QtCore import Qt
-    from PySide6.QtGui import QGuiApplication
-
-    app = QGuiApplication.instance()
-    dark = app is not None and app.styleHints().colorScheme() == Qt.ColorScheme.Dark
-    return NIGHT if dark else DAY
+    """The app is always dark, whatever the saved setting or the system says."""
+    return NIGHT
 
 
 def set_mode(mode: str) -> Palette:
@@ -226,12 +219,10 @@ def set_mode(mode: str) -> Palette:
     from PySide6.QtGui import QGuiApplication
 
     app = QGuiApplication.instance()
-    if app is not None and app.property("_grabbit_mode") != mode:
-        app.setProperty("_grabbit_mode", mode)
-        Scheme = Qt.ColorScheme  # the title bar and the system's own dialogs follow too
-        app.styleHints().setColorScheme(
-            {"light": Scheme.Light, "dark": Scheme.Dark}.get(mode, Scheme.Unknown)
-        )
+    if app is not None and not app.property("_grabbit_dark"):
+        app.setProperty("_grabbit_dark", True)
+        # The title bar and the system's own dialogs stay dark too.
+        app.styleHints().setColorScheme(Qt.ColorScheme.Dark)
     _active = resolve(mode)
     return _active
 

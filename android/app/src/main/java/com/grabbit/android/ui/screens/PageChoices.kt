@@ -49,6 +49,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.grabbit.android.browser.GeckoEngine
 import com.grabbit.android.browser.HiddenPage
+import com.grabbit.android.browser.ReadablePage
 import com.grabbit.android.core.BrowserCompat
 import com.grabbit.android.core.KvsPage
 import com.grabbit.android.core.KvsResolver
@@ -69,8 +70,15 @@ class PagePick(val queue: (KvsPage.Item, String, String?) -> Unit)
 val LocalPagePick = staticCompositionLocalOf<PagePick?> { null }
 
 /** One link's page being read: what the dialog shows. */
-internal class PageRead(private val link: String, val quiet: Boolean, private val quality: Int, private val scope: CoroutineScope) {
-    var page by mutableStateOf<HiddenPage?>(null)
+internal class PageRead(
+    private val link: String,
+    val quiet: Boolean,
+    private val quality: Int,
+    private val scope: CoroutineScope,
+    private val newPage: (String) -> ReadablePage = ::HiddenPage,
+    private val tick: suspend () -> Unit = { delay(1000) },
+) {
+    var page by mutableStateOf<ReadablePage?>(null)
         private set
     var step by mutableStateOf(PageProbe.Step.READING)
         private set
@@ -100,7 +108,7 @@ internal class PageRead(private val link: String, val quiet: Boolean, private va
     /** Loads the page and watches it until it has a video, fails or has had long enough. */
     suspend fun run() {
         if (found != null) return
-        val current = HiddenPage(link)
+        val current = newPage(link)
         page = current
         current.open()
         var total = 0
@@ -109,7 +117,7 @@ internal class PageRead(private val link: String, val quiet: Boolean, private va
         var asking = 0
         var showed = false
         while (true) {
-            delay(1000)
+            tick()
             total++
             if (!current.loaded) sinceLoad = null
             if (!shown) {
@@ -216,7 +224,7 @@ internal fun PageChoices(read: PageRead, ink: Ink) {
     if (ended) InkButton(ink, "Try again", read::again)
     else if (!read.quiet) InkButton(ink, "Show the page", { read.shown = true })
     Spacer(Modifier.height(18.dp))
-    val page = read.page
+    val page = read.page as? HiddenPage
     if (read.shown && page != null) ShownPage(page) { read.shown = false }
 }
 
