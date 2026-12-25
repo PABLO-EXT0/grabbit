@@ -203,7 +203,7 @@ internal fun VideoSheet(
     videos: List<FoundVideo>,
     site: String,
     onDownload: (SniffedMedia) -> Unit,
-    onDownloadPage: () -> Unit,
+    onDownloadPage: (() -> Unit)?,
     onPlaylist: () -> Unit,
     onClear: () -> Unit,
     onClose: () -> Unit
@@ -252,7 +252,7 @@ internal fun VideoSheet(
         item(key = "page") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
                 FlatButton("Choose from this playlist", onClick = onPlaylist, modifier = Modifier.fillMaxWidth())
-                FlatButton("Download this page", onClick = onDownloadPage, modifier = Modifier.fillMaxWidth())
+                onDownloadPage?.let { FlatButton("Download this page", onClick = it, modifier = Modifier.fillMaxWidth()) }
             }
         }
     }

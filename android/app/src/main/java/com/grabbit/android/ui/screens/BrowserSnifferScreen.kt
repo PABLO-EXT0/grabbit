@@ -59,6 +59,7 @@ import com.grabbit.android.core.PageLinks
 import com.grabbit.android.core.VideoBridge
 import com.grabbit.android.core.KvsPage
 import com.grabbit.android.core.Page
+import com.grabbit.android.core.PageVideos
 import com.grabbit.android.core.SniffFilter
 import com.grabbit.android.data.model.JobKind
 import com.grabbit.android.data.prefs.BrowserState
@@ -188,6 +189,8 @@ fun BrowserSnifferScreen(
     val activeUrl = active?.url.orEmpty()
     val activeTitle = active?.title.orEmpty()
     val fullscreen = GeckoEngine.fullscreenTab != null
+    val pageButtons = GeckoEngine.pageButtons[tabs.activeId]
+    val videos = PageVideos.onPage(sniffedMedia, activeUrl, SniffedMedia::url, SniffedMedia::pageUrl)
 
     var addressInput by remember(tabs.activeId, activeUrl) {
         mutableStateOf(activeUrl.takeUnless { it == GeckoEngine.BLANK }.orEmpty())
@@ -209,7 +212,6 @@ fun BrowserSnifferScreen(
     val kvsQueued = remember { HashMap<Long, Int>() }
     var videoButtonsOn by remember { mutableStateOf(BrowserOptions.videoButtons) }
     var desktopSite by remember { mutableStateOf(BrowserOptions.desktopSite) }
-    var darkTheme by remember { mutableStateOf(BrowserOptions.darkPageTheme) }
     var sniffer by remember { mutableStateOf(BrowserOptions.requestSniffer) }
     var autoplayTap by remember { mutableStateOf(BrowserOptions.autoplayNeedsTap) }
     val bookmarked = browser.bookmarks.any { it.url == activeUrl }
@@ -450,7 +452,7 @@ fun BrowserSnifferScreen(
                         expanded = showMenu,
                         onExpand = { showMenu = it },
                         page = listOf(
-                            "Videos on this page (${sniffedMedia.size})" to { showSniffedSheet = true },
+                            "Videos on this page (${videos.size})" to { showSniffedSheet = true },
                             "Choose from this playlist" to { onGetPlaylistFromPage(activeUrl) }
                         ),
                         places = listOf(
@@ -476,10 +478,6 @@ fun BrowserSnifferScreen(
                                 desktopSite = !desktopSite
                                 toggle("desktopSite", desktopSite) { BrowserOptions.desktopSite = desktopSite }
                             },
-                            "Page theme: ${if (darkTheme) "Dark" else "Light"}" to {
-                                darkTheme = !darkTheme
-                                toggle("darkPageTheme", darkTheme) { BrowserOptions.darkPageTheme = darkTheme }
-                            },
                             "Request sniffer: ${BrowserOptions.onOff(sniffer)}" to {
                                 sniffer = !sniffer
                                 toggle("requestSniffer", sniffer) { BrowserOptions.requestSniffer = sniffer }
@@ -500,8 +498,9 @@ fun BrowserSnifferScreen(
                     onRelease = { it.show(null) }
                 )
             }
-            if (sniffedMedia.isNotEmpty() && !fullscreen) {
-                VideosButton(sniffedMedia.size) { showSniffedSheet = true }
+            // One download button per page: where the page draws its own, the app adds none.
+            if (videos.isNotEmpty() && pageButtons == null && !fullscreen) {
+                VideosButton(videos.size) { showSniffedSheet = true }
             }
         }
     }
@@ -674,7 +673,7 @@ fun BrowserSnifferScreen(
             dragHandle = null
         ) {
             VideoSheet(
-                videos = sniffedMedia.map { item ->
+                videos = videos.map { item ->
                     FoundVideo(
                         media = item,
                         title = item.title.ifBlank { BrowserCompat.hostOf(item.url).orEmpty().ifBlank { "Detected video" } },
@@ -688,9 +687,12 @@ fun BrowserSnifferScreen(
                     onDownloadSniffed(it)
                     showSniffedSheet = false
                 },
-                onDownloadPage = {
-                    onDownloadCurrentPage(activeUrl, activeTitle)
-                    showSniffedSheet = false
+                // A list of videos is not one video: only "Choose from this playlist" fits it.
+                onDownloadPage = if (pageButtons?.contains("listing") == true) null else {
+                    {
+                        onDownloadCurrentPage(activeUrl, activeTitle)
+                        showSniffedSheet = false
+                    }
                 },
                 onPlaylist = {
                     showSniffedSheet = false

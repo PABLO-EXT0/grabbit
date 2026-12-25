@@ -257,7 +257,8 @@ object BrowserOptions {
 
     /** True asks sites for their desktop layout, the default. */
     var desktopSite: Boolean = true
-    var darkPageTheme: Boolean = false
+    /** Pages are asked for their dark look; there is no switch. */
+    val darkPageTheme: Boolean = true
 
     /** false = the WebView is forced onto the software layer (LAYER_TYPE_SOFTWARE). */
     var hardwareAcceleration: Boolean = true
