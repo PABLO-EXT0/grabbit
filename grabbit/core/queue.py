@@ -34,6 +34,7 @@ from .rules import find_rule
 from .schedule import is_active
 from .segmenter import download, part_path, parts_dir, unique_path
 from .settings import KEY, Settings, normalize_host
+from .sitepace import SitePaces
 from .streams.base import StreamError
 from .streams.download import download_stream
 from .streams.ytdlp import download_link, download_ytdlp, usable
@@ -59,6 +60,10 @@ COOL_MAX = 600.0
 GENTLE_FOR = 120.0  # after a cooldown, starts are spaced this long...
 GENTLE_GAP = 5.0  # ...by at least this many seconds
 LIMIT_CAP = 200  # a job given up on only after this many limits in a row
+REFUSED_TRIES = 60  # refused links that don't count against a video while its site refuses all
+STAND_IN_SIZE = 697_654  # bytes of a short clip a site sends in place of the video asked for
+STAND_IN_TRIES = 6
+STAND_IN = "The site kept sending a placeholder clip instead of the video: press Resume later."
 
 
 _host = lru_cache(maxsize=65536)(host_name)  # asked for every job, many times a second
@@ -174,6 +179,11 @@ class JobQueue:
         )
         self.site_gap = site_gap
         self.pacer = pacer or HostPacer()  # per-host gap, jitter and backoff
+        self.paces = SitePaces(db)  # the gap each refusing site has put up with, kept
+        self._asked_last: dict[str, float] = {}  # site -> loop time a link was last asked for
+        self._refusals: dict[str, int] = {}  # site -> 403s in a row
+        self._refused_tries: dict[int, int] = {}  # job -> refusals not counted against it
+        self._stand_ins: dict[int, int] = {}  # job -> placeholder clips received for it
         self.cookie_jar = CookieJar()
         self.held = False
         self.now = datetime.now  # replaceable in tests
@@ -588,6 +598,8 @@ class JobQueue:
         return {}
 
     def _forget_trouble(self, job_id: int) -> None:
+        self._refused_tries.pop(job_id, None)
+        self._stand_ins.pop(job_id, None)
         self._retry_at.pop(job_id, None)
         self._troubled.discard(job_id)
 
@@ -597,10 +609,10 @@ class JobQueue:
         if tries > 1:
             self._retry_at[job_id] = self._time() + LINK_RETRY_GAP * 2 ** (tries - 2)
 
-    def _strike(self, strikes: dict[str, int], site: str) -> None:
+    def _strike(self, strikes: dict[str, int], site: str, most: int = LINK_STRIKES) -> None:
         """Link after link from one site going wrong: stop asking it for a while."""
         strikes[site] = strikes.get(site, 0) + 1
-        if strikes[site] >= LINK_STRIKES:
+        if strikes[site] >= most:
             del strikes[site]
             self.site_limited(site)
 
@@ -923,7 +935,18 @@ class JobQueue:
         self._gentle_until[site] = self._cool_until[site] + GENTLE_FOR
         self.pacer.limited(site, now, retry_after)
         log.warning("site %s is rate-limiting: pausing %.0f s", site, wait)
+        self._slow_down(site)
         return wait
+
+    def _slow_down(self, site: str) -> None:
+        if (gap := self.paces.refused(site)) is not None:
+            log.info("site %s: from now on %.0f s between downloads", site, gap)
+
+    def pace_wait(self, site: str) -> float:
+        """Seconds until the learned gap lets this site's next download start."""
+        gap = self.paces.gap(site)
+        last = self._site_last.get(site)
+        return max(0.0, last + gap - self._time()) if gap and last is not None else 0.0
 
     def site_ok(self, site: str) -> None:
         """A download from this site worked: the next limit starts from the short wait again."""
@@ -931,6 +954,8 @@ class JobQueue:
 
     def _site_ready(self, site: str, now: float) -> bool:
         if now < self._cool_until.get(site, 0.0):
+            return False
+        if now - self._site_last.get(site, float("-inf")) < self.paces.gap(site):
             return False
         if not self.pacer.ready(site, now):
             return False
@@ -996,6 +1021,8 @@ class JobQueue:
                 if owner != browser and now - self._seen.get(owner, float("-inf")) < BROWSER_GONE:
                     continue  # its own browser is around: leave it to that one
                 host = normalize_host(site)
+                if now - self._asked_last.get(site, float("-inf")) < self.paces.gap(site):
+                    continue  # reading a page for its link counts with the site too
                 if (cap := self.pacer.cap(site)) and busy.get(host, 0) >= cap:
                     continue  # a backed-off site is asked for one link at a time
                 # a link that has to wait for its turn goes stale: ask only for what can start
@@ -1006,6 +1033,7 @@ class JobQueue:
                 self.db.update(job_id, link_state="asked")
                 self._asked_at[job_id] = now
                 self._asked_of[job_id] = browser
+                self._asked_last[site] = now
                 asked.append(self.db.get(job_id))
         asked = [job for job in asked if self._asked_of.get(job.id, browser) == browser]
         for job in asked:
@@ -1082,21 +1110,38 @@ class JobQueue:
         if status is None and isinstance(error, StreamError):  # a stream tool names it in words
             found = re.search(r"HTTP(?: Error)? (\d{3})", str(error))
             status = int(found.group(1)) if found else None
-        if status not in EXPIRED or job.link_tries >= LINK_TRIES:
+        if status not in EXPIRED:
             return False
         if job.link_state != "have" and not _has_page(job):
             return False
+        site = site_of(job)
+        refusing = False
+        if status == 403:
+            # One 403 is a stale link. Another before anything worked is the site refusing.
+            self._refusals[site] = self._refusals.get(site, 0) + 1
+            if self._refusals[site] >= 2:
+                self._slow_down(site)
+                tried = self._refused_tries.get(job.id, 0)
+                refusing = self.paces.worked_lately(site) and tried < REFUSED_TRIES
+        if not refusing and job.link_tries >= LINK_TRIES:
+            return False
+        if refusing:  # the site's doing, not this video's: it keeps its tries
+            self._refused_tries[job.id] = tried + 1
+        tries = job.link_tries if refusing else job.link_tries + 1
+        tries = max(tries, 1)
         self.db.update(
             job.id,
             only_if="running",
             status="queued",
             link_state="need",
-            link_tries=job.link_tries + 1,
+            link_tries=tries,
             error=None,
         )
         self._link_errors[job.id] = f"The download link stopped working (HTTP {status})"
-        self._held_back(job.id, job.link_tries + 1)
-        self._strike(self._expiries, site_of(job))
+        self._held_back(job.id, tries)
+        # Still refused after a break: two more are enough to take the next one.
+        again = refusing and site in self._cool_delay
+        self._strike(self._expiries, site, 2 if again else LINK_STRIKES)
         log.info("job %s: link expired (HTTP %s), asking the browser again", job.id, status)
         return True
 
@@ -1138,6 +1183,9 @@ class JobQueue:
                         report=partial(self._progress, job.id, job.kind),
                         limiters=self.limiters(job),
                     )
+            if self._stand_in(job.id):
+                self.emit(job.id)
+                return
             self._complete(job.id)
         except Exception as error:
             expected = isinstance(error, (httpx.HTTPError, FetchError, StreamError, OSError))
@@ -1152,6 +1200,30 @@ class JobQueue:
         with self._isolated(job.id):
             if self.db.get(job.id).status in ("done", "failed"):
                 lock.close()
+
+    def _stand_in(self, job_id: int) -> bool:
+        """A page's video that came as the site's placeholder clip was refused: throw it away
+        and try later. Only that exact size from a page counts; other small videos are kept."""
+        job = self.db.get(job_id)
+        if job.status != "running" or job.kind != "file" or job.size != STAND_IN_SIZE:
+            return False
+        if not job.page_url or job.page_url == job.url:  # a file the user linked to directly
+            return False
+        part = part_path(job.path)
+        if not part.is_file() or part.stat().st_size != STAND_IN_SIZE:
+            return False
+        self._discard(job_id)
+        count = self._stand_ins[job_id] = self._stand_ins.get(job_id, 0) + 1
+        fields = dict(size=None, downloaded=0, etag=None, last_modified=None)
+        if count >= STAND_IN_TRIES:
+            self.db.update(job_id, only_if="running", status="failed", error=STAND_IN, **fields)
+        else:
+            if job.link_state == "have" or _has_page(job):
+                fields["link_state"] = "need"
+            self.db.update(job_id, only_if="running", status="queued", error=None, **fields)
+        log.warning("job %s: got a placeholder clip instead of the video", job_id)
+        self.site_limited(site_of(job))
+        return True
 
     def _record_failure(self, job: Job, error: Exception) -> bool:
         """Save what became of a job that stopped with `error`; True if it waits to run again."""
@@ -1199,6 +1271,8 @@ class JobQueue:
         site = site_of(job)
         self.site_ok(site)
         self._expiries.pop(site, None)
+        self._refusals.pop(site, None)
+        self.paces.good(site)
         self._forget_trouble(job_id)
         if self._first_reply.pop(job_id, None):  # done before any progress report
             self.pacer.success(site)
