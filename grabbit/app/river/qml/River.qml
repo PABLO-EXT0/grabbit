@@ -75,7 +75,7 @@ Rectangle {
     onHeightChanged: measure()
     Connections { target: river; function onTopChanged() { root.measure(); } }
     onMotionChanged: { World.setMotion(motion && gpu); nudge(); }
-    onGpuChanged: { World.setMotion(motion && gpu); World.undress(); slow = 0.016; quick = 0; tuned = World.now(); nudge(); }
+    onGpuChanged: { World.setMotion(motion && gpu); World.undress(); if (gpu) sharpness = 1; slow = 0.016; quick = 0; tuned = World.now(); nudge(); }
     Component.onCompleted: { World.setMotion(motion && gpu); World.relook(look.night); measure(); read(); }
 
     // --- one frame, only while somebody looks and something moves
@@ -106,6 +106,7 @@ Rectangle {
     // keeps up again it gets the pixels back. A single long stop counts for no more than a slow
     // frame: it is a busy moment or a sleeping screen, and says nothing about the card.
     function pace_(t) {
+        if (!river.judged) { slow = 0.016; quick = 0; return; }
         const step = Math.min(t, 0.05);
         slow = slow * 0.96 + step * 0.04;
         quick = slow < 0.035 ? quick + step : 0;

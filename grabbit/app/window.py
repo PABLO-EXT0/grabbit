@@ -122,6 +122,8 @@ TORRENT_NOTICES = {
     "torrent_off": "Torrent mode off ✓",
     "torrent_paused": "Torrent mode paused: Underpass disconnected",
 }
+# in a narrow or low window there is only the strip along the bottom for a notice
+SMALL_TOAST = "QLabel { padding: 5px 8px; border-radius: 13px; font-size: 13px; }"
 PAUSABLE = {"queued", "running"}
 RESUMABLE = {"paused", "failed"}
 WAITING = {"queued", "paused", "failed"}  # what "Download this first" applies to
@@ -716,6 +718,9 @@ class MainWindow(QMainWindow):
         top = 0 if self._on_stage() else high
         self.pages.setGeometry(0, top, size.width(), size.height() - top)
         self.shore.raise_()
+        for sheet in self.backdrop.findChildren(TorrentDialog):
+            sheet.setGeometry(self.backdrop.rect())
+            sheet.raise_()
         self._place_toast()
         self._place_watch()
 
@@ -744,22 +749,50 @@ class MainWindow(QMainWindow):
         self._place_toast()
 
     def _place_toast(self) -> None:
+        """A notice stands where nothing else does: beside the buttons if the shore has room,
+        else in a free corner of the river or along the bottom edge."""
         if not self.toast.text():
             return
-        room = self.backdrop.width() - 2 * 24
-        self.toast.setWordWrap(False)
-        size = self.toast.sizeHint()
-        if size.width() > room:
-            self.toast.setWordWrap(True)
-            size.setWidth(room)
-            size.setHeight(self.toast.heightForWidth(room))
-        self.toast.setGeometry(
-            self.backdrop.width() - size.width() - 24,
-            self.top_bar.height() + 8,
-            size.width(),
-            size.height(),
-        )
-        self.toast.raise_()
+        shore, toast = self.top_bar, self.toast
+        width, height = self.backdrop.width(), self.backdrop.height()
+        sheet = SMALL_TOAST if shore.small else ""
+        if toast.styleSheet() != sheet:
+            toast.setStyleSheet(sheet)
+            toast.ensurePolished()
+        toast.setWordWrap(False)
+        size = toast.sizeHint()
+
+        def fit(room: int) -> None:
+            if size.width() > room:
+                toast.setWordWrap(True)
+                size.setWidth(room)
+                size.setHeight(toast.heightForWidth(room))
+
+        stage = self._on_stage()
+        if not shore.small:
+            left, right = shore.line.geometry().right() + 16, shore.all_btn.x() - 16
+            if size.width() <= right - left:
+                x = right - size.width()
+                y = shore.all_btn.geometry().center().y() - size.height() // 2
+            elif stage:  # open water under the link field, above the first spring
+                x, y = shore.link.x(), shore.height() + 4
+                fit(max(shore.link.width(), 240))
+            else:
+                fit(width - 48)
+                x, y = (width - size.width()) // 2, height - size.height() - 12
+        else:
+            # on the river, between "N waiting" at the left and the column of downloads
+            column = min(420, max(228, round(width * 0.44)))
+            if self.now.state.get("closer"):
+                column = min(420, round(width * 0.5))
+            left, right = 136, width - 12 - column - 4
+            if not stage or right - left < 110:
+                left, right = 12, width - 12
+            fit(right - left)
+            x = left + (right - left - size.width()) // 2
+            y = height - size.height() - 4
+        toast.setGeometry(x, y, size.width(), size.height())
+        toast.raise_()
 
     def toggle_inspector(self) -> None:
         self.set_inspector_visible(not self.inspector.isVisible())
@@ -1340,11 +1373,16 @@ class MainWindow(QMainWindow):
 
     def open_torrent(self, source: str | bytes) -> None:
         try:
-            dialog = TorrentDialog(self.service, source, self)
+            dialog = TorrentDialog(self.service, source, self.backdrop)
         except (TorrentError, ValueError) as error:
             self.statusBar().showMessage(printable(str(error)), 10000)
             return
+        self.now.cover(True)
+        dialog.finished.connect(self._uncovered)
         self._present(dialog)
+
+    def _uncovered(self, *_) -> None:
+        self.now.cover(False)
 
     def _quick_add(self) -> None:
         """Download the links in the field, or paste into it when it is empty."""

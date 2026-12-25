@@ -80,7 +80,7 @@ Item {
             y: file.small ? -3 : -2 * file.u
             width: parent.width
             Label {
-                width: parent.width; text: file.job.title; wrapMode: Text.Wrap; maximumLineCount: file.small ? 1 : 2; elide: Text.ElideRight
+                width: parent.width; text: file.job.title; wrapMode: Text.Wrap; maximumLineCount: file.small && file.rowH < 96 ? 1 : 2; elide: Text.ElideRight
                 font { weight: Font.DemiBold; pixelSize: file.small ? 14.5 : Math.max(14.5, 17.5 * file.u); letterSpacing: -0.2 }
                 lineHeight: 1.0
             }
@@ -106,6 +106,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     Label { text: file.job.speedText; font.pixelSize: file.small ? 13 : Math.max(13, 14.5 * file.u) }
                     Label { text: file.job.leftText; font.pixelSize: file.small ? 13 : Math.max(13, 14.5 * file.u); visible: text }
+                    Label { text: file.job.swarm || ""; font.pixelSize: file.small ? 13 : Math.max(13, 14.5 * file.u); visible: text }
                 }
                 Pill { visible: file.small && !file.finished && file.room > 190; implicitHeight: 32; icon: file.actIcon; says: file.act + ", " + file.job.title; onClicked: file.act_() }
                 Round { visible: file.small && file.room > 230; implicitHeight: 32; implicitWidth: 32; size: 18; icon: "more"; says: "Look closer at " + file.job.title; onClicked: root.closer(file.job.id) }
@@ -127,7 +128,7 @@ Item {
                 anchors { left: parent.left; right: doIt.left; rightMargin: 12; verticalCenter: parent.verticalCenter }
                 Label {
                     width: parent.width; text: file.job.title; wrapMode: Text.Wrap; elide: Text.ElideRight
-                    maximumLineCount: file.role === "mini" || root.compact || (file.failed && file.rowH < 100 * file.u) ? 1 : 2
+                    maximumLineCount: file.role === "mini" || (root.compact ? file.rowH < 66 : file.failed && file.rowH < 100 * file.u) ? 1 : 2
                     font { weight: Font.DemiBold; pixelSize: Math.max(14, 16 * file.u); letterSpacing: -0.15 }
                 }
                 Label {
