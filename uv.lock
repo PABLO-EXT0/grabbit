@@ -421,6 +421,7 @@ source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
     { name = "httpx" },
+    { name = "libtorrent", marker = "sys_platform == 'linux'" },
     { name = "pyside6-essentials" },
     { name = "qasync" },
     { name = "yt-dlp", extra = ["default"] },
@@ -440,6 +441,7 @@ package = [
 requires-dist = [
     { name = "cryptography", specifier = ">=50.0.2" },
     { name = "httpx", specifier = ">=0.29.0" },
+    { name = "libtorrent", marker = "sys_platform == 'linux'", specifier = ">=2.1.3" },
     { name = "pyside6-essentials", specifier = ">=6.12.1" },
     { name = "qasync", specifier = ">=0.28.0" },
     { name = "yt-dlp", extras = ["default"], specifier = ">=2026.12.12" },
@@ -506,6 +508,21 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/01/e1/2069291243c926a2ff1cd706c7f3eeb9b62144bf60f77c9fb9ff2fb26bd3/iniconfig-2.3.1.tar.gz", hash = "sha256:67f4b9c50da0dedf52af349e7749a80a9057a5031199791b906c3bb3ae878960", size = 21209, upload-time = "2026-10-06T22:48:38.076Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/56/43/4ca9e49d27a1fcf6bece6f6aec0ea46bb9112489b93d4b688fb415457bdb/iniconfig-2.3.1-py3-none-any.whl", hash = "sha256:9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7", size = 7552, upload-time = "2026-10-06T22:48:36.959Z" },
+]
+
+[[package]]
+name = "libtorrent"
+version = "2.1.3"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/79/21/48a87a92fd8c6992bdd6c216c9134544496c78193afb5745c6ff4809b456/libtorrent-2.1.3-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:3eeafc54293c392027b4764326d5ffbc48578669948038c6a293670fb42d8531", size = 8487468, upload-time = "2026-11-23T20:51:35.683Z" },
+    { url = "https://files.pythonhosted.org/packages/7a/e0/1bd6a396c2aabd7e46b0178f796677aa1063dab20427dc4c384e94268a9a/libtorrent-2.1.3-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:ab98faefe0d2be0517767264099dec2baeee3814e2c87fa81bc9da510f0a7fc7", size = 8312623, upload-time = "2026-11-23T20:51:37.984Z" },
+    { url = "https://files.pythonhosted.org/packages/b5/f1/0b52d16e8e74ab769c3e6b54a8e94a32ae0876461642585eb08968d15c30/libtorrent-2.1.3-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:84425926d0bed72eb31870638d6ef771e55e3a08ead1fd0d8c11104e6e02e9e5", size = 14241273, upload-time = "2026-11-23T20:51:40.186Z" },
+    { url = "https://files.pythonhosted.org/packages/44/55/a1fa8453d52f877b15af6c8f8cb0c5a69b08ef420683f09df25602a9c131/libtorrent-2.1.3-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:c8b7e44c797b98365d3c9e8a2d381110e59c900dc72f6d9a24b070a214fb6cb0", size = 14384129, upload-time = "2026-11-23T20:51:42.697Z" },
+    { url = "https://files.pythonhosted.org/packages/40/69/2354eddc3268ec5eb662c11b9386000a3338c570a31b715a4261818543b0/libtorrent-2.1.3-cp313-cp313-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:ecd19fac37f3c21f81e0afb50d712db8f995ac901006f958a6f53c0b172c76c9", size = 8487344, upload-time = "2026-11-23T20:51:53.529Z" },
+    { url = "https://files.pythonhosted.org/packages/f3/4f/64c0e3bd3f03bb48bef8d6f1f0b0a8447ca8f9b20edb6a5a1a2df917a85d/libtorrent-2.1.3-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:eabedd26b6b340c72fb14d8dbad27a3b45bfc4abdb44a35d4f70455e28222fa7", size = 8312481, upload-time = "2026-11-23T20:51:55.685Z" },
+    { url = "https://files.pythonhosted.org/packages/a4/87/0bb4aa09dcc5f0d28e46a900e9b79236e1965418972b35a4bf5e84530e54/libtorrent-2.1.3-cp313-cp313-musllinux_1_2_aarch64.whl", hash = "sha256:066c397131cff370e41ef03dbd11483fc56bcd2a5083a2449db54209ddb08bd4", size = 14241883, upload-time = "2026-11-23T20:51:57.747Z" },
+    { url = "https://files.pythonhosted.org/packages/d5/9d/f3b07fbc272f72df484869e707c59075a10dc8c00dec266a787b19a01f62/libtorrent-2.1.3-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:f3b01d2cc668a4a75b837f6e546932063a0d4a753e81ca10e9fc5bcd269c1342", size = 14384222, upload-time = "2026-11-23T20:52:00.822Z" },
 ]
 
 [[package]]
