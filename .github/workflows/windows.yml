@@ -10,6 +10,21 @@ env:
   QT_QPA_PLATFORM: offscreen
 
 jobs:
+  # Whether this run ends in a release: a v* tag, or a push to main whose version has none yet.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: plan
+        run: python3 scripts/release.py plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   test:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -141,11 +156,12 @@ jobs:
           if-no-files-found: error
 
   android:
+    needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      # The release key is used for tags, and for a run started by hand to try it out.
-      SIGN: ${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' }}
+      # The release key is used for a release, and for a run started by hand to try it out.
+      SIGN: ${{ needs.plan.outputs.release == 'true' || github.event_name == 'workflow_dispatch' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -182,15 +198,21 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, test-linux, extension, build, linux, android]
+    if: needs.plan.outputs.release == 'true'
+    needs: [plan, test, test-linux, extension, build, linux, android]
     runs-on: ubuntu-latest
+    # One release at a time, so that two quick merges cannot publish over each other.
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: The tag must be the version
-        run: python3 scripts/check_version.py "$GITHUB_REF_NAME"
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: grabbit-windows
@@ -212,13 +234,9 @@ jobs:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           GRABBIT_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: python3 scripts/sign_sums.py out/SHA256SUMS
-      # Re-running all jobs must leave a published release alone.
-      - run: |
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::notice::$GITHUB_REF_NAME is already published; leaving its files as they are."
-          else
-            gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --generate-notes --verify-tag
-          fi
+      # A draft first, published once every file is on it. A published release is left alone.
+      - id: publish
+        run: python3 scripts/release.py publish
         env:
           GH_TOKEN: ${{ github.token }}
 
@@ -226,12 +244,15 @@ jobs:
   # If it times out, "Re-run failed jobs" carries on: it finds the submission and adds the add-on.
   firefox:
     needs: release
+    if: needs.release.outputs.published == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
