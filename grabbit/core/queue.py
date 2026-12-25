@@ -184,6 +184,7 @@ class JobQueue:
         self._unsaved: dict[int, str] = {}  # job -> a failure the database could not take
         self._db_wait = 0.0  # loop time until which nothing starts after such a failure
         self._contact = float("-inf")  # loop time the browser extension was last heard from
+        self._listening: float | None = None  # loop time its silence was first asked about
         self._waiting_since: dict[int, float] = {}  # job -> waiting for a fresh link since
         self._link_errors: dict[int, str] = {}  # job -> why its link stopped working
         # Several browsers (or profiles) can have the extension: each gets its own videos.
@@ -938,6 +939,14 @@ class JobQueue:
         return True
 
     # --- links the browser finds at download time
+
+    def browser_silence(self) -> float:
+        """Seconds since the extension last asked for or delivered a link, counted from the
+        first call when it has not been heard from yet."""
+        now = self._time()
+        if self._listening is None:
+            self._listening = now
+        return now - max(self._contact, self._listening)
 
     def queued_by(self, job_id: int, browser: str) -> None:
         """Remember which browser queued a video: it is the one signed in to see that page."""

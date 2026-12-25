@@ -157,3 +157,11 @@ async def test_jobs_hidden_by_older_versions_are_deleted(service, file_server, t
 def test_app_icon_has_its_own_small_drawings(qapp):
     sizes = {size.width() for size in app_icon().availableSizes()}
     assert {16, 24, 32, 256} <= sizes
+
+
+def test_a_notice_through_notify_send_names_the_current_icon(monkeypatch):
+    ran = []
+    monkeypatch.setattr(osutil.shutil, "which", lambda name: "/usr/bin/notify-send")
+    monkeypatch.setattr(osutil.subprocess, "Popen", lambda command, **kwargs: ran.append(command))
+    osutil.notify("Title", "text", "/opt/grabbit/icon.png")
+    assert "--icon=/opt/grabbit/icon.png" in ran[0]

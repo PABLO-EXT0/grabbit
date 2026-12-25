@@ -236,3 +236,12 @@ async def test_a_video_is_asked_of_the_browser_that_queued_it(manager, tmp_path,
     monkeypatch.setattr(queue, "BROWSER_GONE", 0.0)  # browser two is closed
     monkeypatch.setattr(queue, "LINK_ASK_TIMEOUT", -1.0)  # the Windows clock ticks coarsely
     assert [j.id for j in manager.links_wanted("one")] == [mine, theirs]
+
+
+async def test_the_browsers_silence_is_counted_until_it_asks(tmp_path):
+    async with Manager(tmp_path / "db.sqlite") as manager:
+        assert manager.browser_silence() < 1
+        await asyncio.sleep(0.2)
+        assert manager.browser_silence() >= 0.2
+        manager.links_wanted()
+        assert manager.browser_silence() < 0.1
