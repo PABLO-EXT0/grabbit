@@ -747,6 +747,7 @@ class MainWindow(QMainWindow):
         self.toast.setText(text)
         self.toast.setVisible(bool(text))
         self._place_toast()
+        self._place_watch()
 
     def _place_toast(self) -> None:
         """A notice stands where nothing else does: beside the buttons if the shore has room,
@@ -1356,20 +1357,23 @@ class MainWindow(QMainWindow):
             title = joblist.name(ready[0])
             title = title if len(title) <= 34 else title[:33] + "…"
             self.watch_pill.setText(f"▶  Watch {printable(title).replace('&', '&&')}")
-        self.watch_pill.setVisible(bool(ready))
+        downloads = self.pages.currentIndex() == self.PAGES["downloads"]
+        self.watch_pill.setVisible(bool(ready) and downloads)
         self._place_watch()
 
     def _place_watch(self) -> None:
         if self._offered is None:
             return
-        size = self.watch_pill.sizeHint()
-        self.watch_pill.setGeometry(
+        pill, size = self.watch_pill, self.watch_pill.sizeHint()
+        pill.setGeometry(
             (self.backdrop.width() - size.width()) // 2,
             self.backdrop.height() - size.height() - 24,
             size.width(),
             size.height(),
         )
-        self.watch_pill.raise_()
+        if not self.toast.isHidden() and self.toast.geometry().intersects(pill.geometry()):
+            pill.move(pill.x(), self.toast.y() - size.height() - 6)  # a notice keeps its place
+        pill.raise_()
 
     def open_torrent(self, source: str | bytes) -> None:
         try:
