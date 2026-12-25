@@ -172,8 +172,9 @@ def submit(key: str, secret: str, work: Path) -> None:
         str(source),
     ]
     command += ["--artifacts-dir", str(work / "signed"), "--approval-timeout", "0"]
-    # web-ext comes from npm: it gets no part of the signing key
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("ANDROID_", "GRABBIT_"))}
+    # web-ext comes from npm: it gets no part of the signing key, nor the token for the releases
+    secret_prefixes = ("ANDROID_", "GRABBIT_", "GH_TOKEN", "GITHUB_TOKEN")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(secret_prefixes)}
     env |= {"WEB_EXT_API_KEY": key, "WEB_EXT_API_SECRET": secret}
     subprocess.run(command, check=True, env=env)
 

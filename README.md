@@ -173,13 +173,20 @@ uv run python -m grabbit.app
 `scripts/install_host.sh` registers a checkout with the browsers; `make extension` builds the
 Chrome folder.
 
-**Release:** raise the version in `grabbit/__init__.py` and `extension/manifest.json`, then push
-the matching `v*` tag. GitHub Actions builds and publishes the Windows, Linux, Android and Chrome
-files (`Grabbit-windows-x64.zip` among them: installed copies update from it) with `SHA256SUMS` straight away. A second job, `firefox`, needs the repository secrets
+**Release:** raise the version in `grabbit/__init__.py` and `extension/manifest.json` and merge
+into `main`. Once every check of that push has passed, GitHub Actions publishes the Windows,
+Linux, Android and Chrome files (`Grabbit-windows-x64.zip` among them: installed copies update
+from it) with `SHA256SUMS`, and tags the commit `vX.Y.Z`. A push whose version is already
+released, or older than the latest release, releases nothing. Pushing the `v*` tag yourself
+still works. The files go to a draft that is published only when it holds all of them, so a run
+that failed halfway is repaired with **Re-run failed jobs**.
+
+A second job, `firefox`, needs the repository secrets
 `AMO_JWT_ISSUER` and `AMO_JWT_SECRET` (API keys from addons.mozilla.org): it submits the
 extension to Mozilla unless that version was submitted already, waits about 15 minutes for the
 approval, then adds `grabbit-firefox.xpi`, `updates.json` and their `SHA256SUMS` lines to the
-release. If Mozilla is slower, that job fails; use **Re-run failed jobs** on the run later. It
+release. If Mozilla is slower, that job fails; use **Re-run failed jobs** on the run later (not
+**Re-run all jobs**, which on `main` sees the release and skips this job). It
 finds the submission, waits again, and adds only what is missing (published files are never
 replaced, and the lines already in `SHA256SUMS` stay as they are). A version Mozilla rejected
 fails with its own message: release a new version. Without the keys, sign the extension
@@ -197,7 +204,7 @@ Until the add-on is on the release, installed copies find no Firefox update.
 cd android && gradle testDebugUnitTest assembleDebug
 ```
 
-A tag also builds the signed `Grabbit-android-arm64.apk`, from the repository secrets
+A release also builds the signed `Grabbit-android-arm64.apk`, from the repository secrets
 `ANDROID_KEYSTORE_BASE64` (the keystore, base64) and `ANDROID_KEYSTORE_PASSWORD`; the key's alias
 is `grabbit`. Android only installs an update signed with the same key: lose it, and every user has
 to uninstall and start over.
