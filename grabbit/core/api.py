@@ -420,6 +420,13 @@ class Manager:
         """Jobs the browser should send a link for now (at most `max_jobs` in flight)."""
         return self._queue.links_wanted(browser)
 
+    def browser_silence(self) -> float:
+        """Seconds the extension has been silent; 0 when that can't be told."""
+        try:
+            return self._queue.browser_silence()
+        except RuntimeError:  # no loop running
+            return 0.0
+
     def links_waiting(self) -> int:
         """How many jobs still wait for the browser's link."""
         return self._db.count("queued", ("need", "asked"))
