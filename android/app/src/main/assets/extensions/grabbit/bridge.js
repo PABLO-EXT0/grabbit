@@ -36,6 +36,7 @@
       var found = api && api.singlePayload(window, document);
       return found ? JSON.stringify(found) : null;
     }
+    if (fn === 'list') return window.__grabbitKvsList ? window.__grabbitKvsList() : null;
     if (['resolve', 'start', 'trigger', 'nudge', 'untrigger', 'abort', 'ack'].indexOf(fn) < 0 || !dl) return null;
     var out = dl[fn].apply(dl, args);
     return out === undefined ? null : out;

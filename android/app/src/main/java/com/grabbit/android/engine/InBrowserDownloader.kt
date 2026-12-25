@@ -15,6 +15,7 @@ import com.grabbit.android.core.StorageHelper
 import com.grabbit.android.data.db.JobDao
 import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.model.JobStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -40,9 +41,17 @@ interface BrowserHandle {
     fun topUrl(): String?
     /** Asks the page's content script (bridge.js names the calls); null when it has no answer. */
     suspend fun call(fn: String, vararg args: Any?): Any?
+    /**
+     * Asks the browser's own network stack where [url] leads (its cookies, no page rules in the way).
+     * Null when this handle cannot, or the request failed.
+     */
+    suspend fun follow(url: String, referer: String, userAgent: String?): Followed? = null
     /** Keeps the page's JS running while the activity is paused or the screen is off. */
     fun keepRunning() {}
 }
+
+/** Where a request ended up: the last answer's [status] and address. */
+class Followed(val status: Int, val url: String, val retryAfter: String? = null)
 
 /**
  * Runs jobs inside a Browser tab page: the page fetches the video itself (its own cookies, TLS and
@@ -177,6 +186,7 @@ object InBrowserDownloader {
         var backoff = 2_000L
         var storageTried = false
         var storageLimited = 0
+        var turnedAway = 0
         // Starts are spaced per host (jittered, wider after a 429/403): a playlist must not look like a burst.
         Pacing.pass(host, InBrowser.START_GAP_MS)
         DirectDiagnostics.recordInBrowser(job.id, "start")
@@ -229,6 +239,16 @@ object InBrowserDownloader {
                 continue
             }
             if (outcome.ok) break
+            // The page may not read a file on another server: a busy site sends it there and nothing else. Wait, start over.
+            if (InBrowser.isUnreadable(outcome.error) && turnedAway < InBrowser.TURNED_AWAY_TRIES) {
+                val wait = InBrowser.rateWaitMs(turnedAway++)
+                DirectDiagnostics.recordInBrowser(job.id, "turned-away", sessions[job.id]?.freshUrl, outcome.status, part.length(), outcome.chunks, outcome.error)
+                dao.updateStatus(job.id, JobStatus.RUNNING, InBrowser.BUSY_TEXT)
+                delay(wait)
+                dao.updateStatus(job.id, JobStatus.RUNNING, null)
+                storageTried = false
+                continue
+            }
             val message = InBrowser.failureText(outcome.status, outcome.stage, outcome.error)
             if (outcome.status == 403) {
                 DirectDiagnostics.recordFailure(
@@ -328,29 +348,41 @@ object InBrowserDownloader {
             }
             val fresh = answer.url
             DirectDiagnostics.recordInBrowser(job.id, "resolved", fresh)
+            val agent = handle.call("userAgent") as? String
 
-            val cap = StorageCapture.Capture(job.id, pageUrl, System.currentTimeMillis())
-            capture = cap
-            StorageCapture.arm(cap)
-            DirectDiagnostics.recordInBrowser(job.id, "trigger", fresh)
-            if (handle.call("trigger", job.id, fresh) != true) return Storage.Fallback("the page could not start the video request")
-            val storageUrl = withTimeoutOrNull(StorageCapture.WINDOW_MS) {
-                val nudge = withTimeoutOrNull(StorageCapture.FETCH_NUDGE_MS) { cap.result.await() }
-                if (nudge != null) nudge else {
-                    handle.call("nudge", job.id, fresh)
-                    cap.result.await()
+            // First choice: ask the browser where the signed link leads. The hidden <video> is the backup.
+            val followed = handle.follow(fresh, pageUrl, agent)
+            if (followed != null) {
+                DirectDiagnostics.recordInBrowser(job.id, "followed", followed.url, followed.status)
+                if (followed.status == 429 || followed.status == 503) {
+                    return Storage.RateLimited("HTTP ${followed.status}" + InBrowser.retryAfterSuffix(followed.retryAfter))
                 }
             }
-            runCatching { handle.call("untrigger", job.id) }
-            StorageCapture.disarm(cap)
-            capture = null
-            release() // captured (or not): the next job may resolve while this one downloads
+            var storageUrl = followed?.takeIf { InBrowser.isStorageAnswer(it.status, it.url, fresh) }?.url
+
+            if (storageUrl == null) {
+                val cap = StorageCapture.Capture(job.id, pageUrl, System.currentTimeMillis())
+                capture = cap
+                StorageCapture.arm(cap)
+                DirectDiagnostics.recordInBrowser(job.id, "trigger", fresh)
+                if (handle.call("trigger", job.id, fresh) != true) return Storage.Fallback("the page could not start the video request")
+                storageUrl = withTimeoutOrNull(StorageCapture.WINDOW_MS) {
+                    val nudge = withTimeoutOrNull(StorageCapture.FETCH_NUDGE_MS) { cap.result.await() }
+                    if (nudge != null) nudge else {
+                        handle.call("nudge", job.id, fresh)
+                        cap.result.await()
+                    }
+                }
+                runCatching { handle.call("untrigger", job.id) }
+                StorageCapture.disarm(cap)
+                capture = null
+            }
+            release() // found (or not): the next job may resolve while this one downloads
             if (storageUrl == null) return Storage.Fallback("no storage link seen within ${StorageCapture.WINDOW_MS / 1000} s")
             DirectDiagnostics.recordInBrowser(job.id, "captured", storageUrl)
 
-            val ua = handle.call("userAgent") as? String
             val headers = JSONObject().put("Referer", pageUrl)
-            ua?.let { headers.put("User-Agent", it) }
+            agent?.let { headers.put("User-Agent", it) }
             val storageJob = job.copy(url = storageUrl, headersJson = headers.toString())
             return try {
                 val file = SegmentedDownloader.fetch(httpClient, dao, storageJob, workDir, cookieFor, forceSingle = true, onProgress = onProgress)
@@ -363,6 +395,8 @@ object InBrowserDownloader {
                     return Storage.RateLimited(e.message)
                 }
                 throw e
+            } catch (e: CancellationException) {
+                throw e // paused or cancelled, not a failed download (it is an IllegalStateException too)
             } catch (e: IllegalStateException) {
                 val msg = e.message.orEmpty()
                 if (msg == KvsResolver.LINK_EXPIRED || msg.contains("403")) {

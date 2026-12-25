@@ -24,6 +24,18 @@ object InBrowser {
         return "/get_video/" in "/$path"
     }
 
+    /** Whether following [fresh] ended on a file at another address: the storage link to download. */
+    fun isStorageAnswer(status: Int, url: String, fresh: String): Boolean =
+        (status == 200 || status == 206) && NavigationPolicy.isWebUrl(url) &&
+            url.substringBefore('?').substringBefore('#') != fresh.substringBefore('?').substringBefore('#')
+
+    /** The page's fetch was stopped before it could read anything (a redirect to another server, or no connection). */
+    fun isUnreadable(error: String?): Boolean = error.orEmpty().contains("NetworkError when attempting to fetch")
+
+    const val TURNED_AWAY_TRIES = 3
+    const val BUSY_TEXT = "The site is busy, trying again shortly..."
+    const val TURNED_AWAY = "The video server did not hand over the file. The site may be busy: try again in a few minutes."
+
     /** Waits before asking a rate-limiting site again (30 s, 60 s, 120 s, then 5 min); after the last one the job fails. */
     val RATE_BACKOFF_MS = listOf(30_000L, 60_000L, 120_000L, 300_000L, 300_000L, 300_000L)
     /** Rate-limit waits never give up (a limited video waits, it isn't dropped): the last wait repeats, to this many tries. */
@@ -72,6 +84,7 @@ object InBrowser {
     /** The message for a failed in-page download. */
     fun failureText(status: Int, stage: String, error: String): String = when {
         stage == "write" -> WRITE_FAILED
+        isUnreadable(error) -> TURNED_AWAY
         stage == "stalled" -> error
         stage == "page" && error.isNotBlank() && !error.contains("bot check") && status !in 400..599 ->
             "Couldn't get the video link from the page: ${DirectDiagnostics.redact(error)}"

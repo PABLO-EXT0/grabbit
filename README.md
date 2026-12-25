@@ -124,8 +124,8 @@ the video links on it, which is a guess: check the selection.
 which fills as the file arrives. Swipe across a stream to pause it, pull the two banks together to
 limit the speed, or pull the pebble on a stream to limit that download. Every gesture also has a
 button. **Waiting** lies upstream and **Library** downstream; Playlists, Compress, Sites, Schedule
-and Settings are in the menu at the top right. `Ctrl+K` searches every command. The look follows
-the system's light or dark mode; Settings can fix it to one.
+and Settings are in the menu at the top right. `Ctrl+K` searches every command. Grabbit is always
+dark.
 
 The pictures are the site's own preview picture (asked for, without cookies, only while the
 download runs and never on a metered connection you are waiting out) or a frame of the finished
