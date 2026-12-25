@@ -6,15 +6,17 @@ import os
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from grabbit.app import opened
+from grabbit.app.river import course
 from grabbit.app.service import AppService, Settings
-from grabbit.app.torrent_dialog import TorrentDialog
+from grabbit.app.torrent_dialog import TorrentDialog, is_extra, readable
+from grabbit.app.window import MainWindow
 from grabbit.core import torrent
 from grabbit.core.api import Manager
 from grabbit.core.torrent import Engine, Store, TorrentError
+from grabbit.core.torrent import Swarm as Swarm_
 
 lt = pytest.importorskip("libtorrent")
 
@@ -103,6 +105,7 @@ async def test_downloads_from_a_magnet_and_stops(tmp_path):
         await until(lambda: m.get(job_id).status in ("done", "failed"))
         job = m.get(job_id)
         assert (job.status, job.error) == ("done", None)
+        assert m.swarm(job_id) is None  # no longer downloading
         assert job.path == out / "Show"
         for name in FILES:
             assert (out / name).read_bytes() == (swarm.root / name).read_bytes()
@@ -205,9 +208,78 @@ async def test_the_dialog_adds_the_ticked_files(qapp, tmp_path, by_magnet):
         settings = Settings(tmp_path / "gui.ini")
         settings.folder = tmp_path / "out"
         dialog = TorrentDialog(AppService(m, settings), swarm.magnet if by_magnet else swarm.data)
-        await until(lambda: dialog.files.topLevelItemCount() == 2)
-        dialog.files.topLevelItem(0).setCheckState(0, Qt.CheckState.Unchecked)
+        await until(lambda: len(dialog.rows) == 2)
+        dialog.rows[0].box.setChecked(False)
         dialog.accept()
         (job,) = m.list()
         assert job.kind == "torrent" and len(job.files.split(",")) == 1
         await m.cancel(job.id)
+
+
+def test_seeders_and_speed_in_plain_words():
+    assert course.seeders_text(None) == ""
+    assert course.seeders_text(Swarm_()) == "Looking for seeders"
+    assert course.seeders_text(Swarm_(1, 2, 1)) == "1 seeder"
+    assert course.seeders_text(Swarm_(8, 20, 120)) == "8 of 120 seeders"
+    assert "more seeders" in course.speed_hint(Swarm_(), 0, 0)
+    assert "Few seeders" in course.speed_hint(Swarm_(2, 3, 2), 100_000, 0)
+    assert "speed limit" in course.speed_hint(Swarm_(30, 40, 90), 1_000_000, 1_048_576)
+    assert "as the seeders send" in course.speed_hint(Swarm_(30, 40, 90), 1_000_000, 0)
+
+
+@pytest.mark.parametrize("size", [(1880, 998), (1280, 800), (940, 998), (620, 998), (560, 420)])
+def test_a_notice_covers_neither_the_link_field_nor_the_buttons(qapp, tmp_path, size):
+    service = AppService(Manager(tmp_path / "db"), Settings(tmp_path / "gui.ini"))
+    window = MainWindow(service)
+    window.resize(*size)
+    window.show()
+    qapp.processEvents()
+    window.statusBar().showMessage("Torrent mode on ✓")
+    qapp.processEvents()
+    notice, shore = window.toast.geometry(), window.top_bar
+    assert window.backdrop.rect().contains(notice)
+    for part in (shore.link, shore.line, shore.all_btn, shore.tune):
+        assert not notice.intersects(part.geometry())
+    window.close()
+
+
+def test_names_in_words_and_extras_folded_away():
+    assert readable("Old.Sailing.Film.2160p.mp4") == "Old Sailing Film 2160p"
+    assert readable("Some Show (2001)") == "Some Show (2001)"
+    total = 3_000_000_034
+    assert is_extra("a/readme.txt", 34, 3_000_000_000, total)
+    assert not is_extra("a/film.mp4", 3_000_000_000, 3_000_000_000, total)
+    assert not is_extra("a/film.srt", 900, 3_000_000_000, total)
+    assert not is_extra("a/two.txt", 40_000, 300_000, 340_000)
+
+
+async def test_seeders_are_counted_before_the_download_and_nothing_is_kept(tmp_path):
+    swarm, out = Swarm(tmp_path, FILES), tmp_path / "out"
+    heard = []
+    async with manager(tmp_path, Tunnel()) as m:
+        await m.torrent_metadata(swarm.magnet)
+        task = asyncio.ensure_future(m.watch_swarm(swarm.magnet, heard.append))
+        await until(lambda: heard and heard[-1].seeds == 1)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await until(lambda: not m._queue.torrents.busy)
+        assert m.list() == [] and not out.exists()
+        assert not list((tmp_path / "torrents").glob("*.look"))
+
+
+async def test_the_picker_lies_over_the_window_and_fits_it(qapp, tmp_path):
+    swarm = Swarm(tmp_path, FILES)
+    async with manager(tmp_path, Tunnel(on=False)) as m:
+        window = MainWindow(AppService(m, Settings(tmp_path / "gui.ini")))
+        for size in ((1280, 800), (560, 420)):
+            window.resize(*size)
+            window.show()
+            window.open_torrent(swarm.data)
+            qapp.processEvents()
+            (sheet,) = window.backdrop.findChildren(TorrentDialog)
+            assert not sheet.isWindow() and sheet.geometry() == window.backdrop.rect()
+            for part in (sheet.ok, sheet.folder):
+                assert sheet.rect().contains(part.mapTo(sheet, part.rect().bottomRight()))
+            sheet.reject()
+            sheet.setParent(None)
+        window.close()
