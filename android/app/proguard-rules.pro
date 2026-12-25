@@ -1,4 +1,6 @@
 -keep class com.yausername.** { *; }
+# The torrent engine's native side calls these by name.
+-keep class org.libtorrent4j.** { *; }
 -keep class com.fasterxml.jackson.** { *; }
 -keep class com.google.gson.** { *; }
 -keep class org.apache.commons.** { *; }

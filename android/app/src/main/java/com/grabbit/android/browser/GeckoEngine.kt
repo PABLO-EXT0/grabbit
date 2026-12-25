@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.grabbit.android.BuildConfig
+import com.grabbit.android.core.Torrents
 import com.grabbit.android.core.BrowserCookies
 import com.grabbit.android.core.BrowserDiagnostics
 import com.grabbit.android.core.BrowserOptions
@@ -98,6 +99,8 @@ object GeckoEngine {
     var held by mutableStateOf<HeldElement?>(null)
 
     var events: BrowserEvents? = null
+    /** A magnet link or a .torrent file's content, met in the browser. */
+    var onTorrent: ((magnet: String?, data: ByteArray?) -> Unit)? = null
 
     /** Tabs whose page draws its own download buttons, and which ("video listing"): the app adds none of its own. */
     var pageButtons by mutableStateOf<Map<Long, String>>(emptyMap())
@@ -528,6 +531,11 @@ object GeckoEngine {
             ): GeckoResult<AllowOrDeny>? {
                 // An add-on's own pages.
                 if (request.uri.startsWith("moz-extension:")) return GeckoResult.allow()
+                if (request.uri.startsWith("magnet:", ignoreCase = true)) {
+                    // A page must not start this by itself.
+                    if (request.hasUserGesture || request.isRedirect) onTorrent?.invoke(request.uri, null)
+                    return GeckoResult.deny()
+                }
                 return when (val decision = NavigationPolicy.decide(request.uri)) {
                     NavDecision.Allow -> GeckoResult.allow()
                     NavDecision.Block -> GeckoResult.deny()
@@ -563,6 +571,19 @@ object GeckoEngine {
 
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                 fun header(name: String) = response.headers.entries.firstOrNull { it.key.equals(name, true) }?.value
+                val kind = header("content-type").orEmpty().substringBefore(';').trim()
+                val torrent = onTorrent
+                if (torrent != null && (kind.equals(Torrents.MIME, ignoreCase = true) ||
+                        PageLinks.fileName(response.uri, header("content-disposition")).endsWith(".torrent", ignoreCase = true))
+                ) {
+                    val body = response.body ?: return
+                    // The page's own request is the one that has the file, so it is read here.
+                    Thread {
+                        val data = runCatching { body.use { Torrents.readCapped(it) } }.getOrNull()
+                        main.post { if (data != null) torrent(null, data) else toast("That .torrent file can't be read.") }
+                    }.start()
+                    return
+                }
                 // The queue fetches the address itself, with the same cookies, so this copy is dropped.
                 runCatching { response.body?.close() }
                 external(id, response.uri, header("content-type").orEmpty(), header("content-disposition"))

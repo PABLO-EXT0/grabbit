@@ -14,6 +14,14 @@ import com.grabbit.android.core.Progress
 import com.grabbit.android.core.Quality
 import com.grabbit.android.core.RetryPolicy
 import com.grabbit.android.core.StorageHelper
+import com.grabbit.android.core.Torrents
+import com.grabbit.android.core.Underpass
+import com.grabbit.android.engine.TorrentContents
+import com.grabbit.android.engine.TorrentEngine
+import com.grabbit.android.engine.TorrentException
+import com.grabbit.android.engine.TorrentStore
+import com.grabbit.android.engine.TunnelGone
+import android.net.NetworkRequest
 import com.grabbit.android.data.db.JobDao
 import com.grabbit.android.data.model.DownloadJob
 import com.grabbit.android.data.model.JobKind
@@ -66,6 +74,14 @@ class DownloadManager(
     val jobs: Flow<List<DownloadJob>> = dao.observeAll()
 
     private val tasks = TaskBook(scope)
+    private val torrentStore = TorrentStore(File(context.filesDir, "torrents"))
+    private val torrents = TorrentEngine(torrentStore, File(context.cacheDir, "torrents"))
+    private val torrentTasks = ConcurrentHashMap.newKeySet<Long>()
+    private val _torrentNotice = MutableStateFlow<TorrentNotice?>(null)
+
+    /** "Torrent mode on" and "off", said by itself as torrents start and stop. */
+    val torrentNotice: StateFlow<TorrentNotice?> = _torrentNotice.asStateFlow()
+    private var tunnelWatch: Job? = null
     private val retries = ConcurrentHashMap<Long, Int>()
     private var recovered = false
     @Volatile
@@ -142,6 +158,18 @@ class DownloadManager(
             if (back) pumpQueue()
             else if (changed) scope.launch { if (settingsRepository.settings.first().wifiOnly) pumpQueue() }
         }
+        val vpn = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        manager.registerNetworkCallback(vpn, object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = pumpQueue()
+            override fun onLost(network: Network) {
+                // At once, without waiting for the queue.
+                torrents.halt()
+                pumpQueue()
+            }
+        })
         manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = check(true)
             override fun onLost(network: Network) = check(false)
@@ -220,6 +248,89 @@ class DownloadManager(
             dao.insert(job)
         }
         pumpQueue()
+    }
+
+    fun underpass(): Underpass.State = Underpass.ask(context)
+
+    fun readTorrent(data: ByteArray): TorrentContents = torrents.read(data)
+
+    /** What a magnet link holds, asked of the swarm through Underpass. */
+    suspend fun torrentContents(magnet: String): TorrentContents {
+        val on = withContext(Dispatchers.IO) { underpass() } as? Underpass.State.On ?: throw TunnelGone()
+        return torrents.metadata(on.address, magnet)
+    }
+
+    /**
+     * Puts a torrent in the list: [data] is its .torrent file when there is one, [chosen] the numbers of
+     * the files to fetch (null: all). Returns false when it is in the list already.
+     */
+    suspend fun enqueueTorrent(magnet: String, data: ByteArray?, chosen: Set<Int>?): Boolean {
+        val hash = data?.let { torrents.read(it).hash } ?: Torrents.hashOf(magnet)
+            ?: throw TorrentException("That magnet link can't be read.")
+        val same = dao.getAll().filter { it.kind == JobKind.TORRENT && Torrents.hashOf(it.url) == hash }
+        if (same.any { it.status != JobStatus.DONE }) return false
+        withContext(Dispatchers.IO) {
+            data?.let { torrentStore.save(hash, it) }
+            torrentStore.choose(hash, chosen)
+        }
+        val contents = torrentStore.load(hash)?.let { torrents.read(it) }
+        val settings = settingsRepository.settings.first()
+        dao.insert(
+            DownloadJob(
+                url = magnet,
+                title = contents?.name ?: Torrents.nameOf(magnet),
+                destDir = "Downloads/Grabbit",
+                kind = JobKind.TORRENT,
+                totalBytes = contents?.files?.filter { chosen == null || it.index in chosen }?.sumOf { it.size } ?: -1L,
+                categorize = settings.categorizeByType
+            )
+        )
+        pumpQueue()
+        return true
+    }
+
+    /** Looks once a second while torrents wait or run: the tunnel can go without Android saying so. */
+    private fun watchTunnel(seen: Underpass.State) {
+        if (tunnelWatch?.isActive == true) return
+        tunnelWatch = scope.launch(Dispatchers.IO) {
+            var last = seen
+            while (true) {
+                if (dao.getPendingJobs().none { it.kind == JobKind.TORRENT }) break
+                val now = underpass()
+                if (now != last) {
+                    if (now !is Underpass.State.On) torrents.halt()
+                    pumpQueue()
+                }
+                last = now
+                delay(1000)
+            }
+        }
+    }
+
+    /** Stops running torrents while the tunnel is away, and says which of [pending] may start. Holds the mutex. */
+    private suspend fun gateTorrents(pending: List<DownloadJob>): List<DownloadJob> {
+        if (pending.none { it.kind == JobKind.TORRENT }) return pending
+        val state = withContext(Dispatchers.IO) { underpass() }
+        watchTunnel(state)
+        if (state !is Underpass.State.Off) return pending
+        torrents.halt()
+        val waiting = "$WAITING_FOR_UNDERPASS: ${state.why}"
+        for (job in pending.filter { it.kind == JobKind.TORRENT }) {
+            if (tasks.isActive(job.id)) {
+                tasks.stop(job.id)
+                if (torrentTasks.remove(job.id)) _torrentNotice.value = TorrentNotice("Torrent mode paused: Underpass disconnected")
+                dao.updateStatus(job.id, JobStatus.QUEUED, waiting)
+            } else if (job.error != waiting) {
+                dao.updateStatus(job.id, JobStatus.QUEUED, waiting)
+            }
+        }
+        return pending.filter { it.kind != JobKind.TORRENT }
+    }
+
+    private fun torrentEnded(jobId: Long, why: String? = null) {
+        if (torrentTasks.remove(jobId) && torrentTasks.isEmpty()) {
+            _torrentNotice.value = TorrentNotice(why ?: "Torrent mode off ✓")
+        }
     }
 
     /** Call with [tasks]' mutex held. */
@@ -363,8 +474,13 @@ class DownloadManager(
                 for (jobId in jobIds) {
                     tasks.stop(jobId)
                     YtDlpEngine.cancel(jobId)
-                    dao.getById(jobId)?.takeIf { it.status == JobStatus.DONE }?.let { memory.addFinished(it.url, it.filePath) }
+                    val job = dao.getById(jobId)
+                    job?.takeIf { it.status == JobStatus.DONE }?.let { memory.addFinished(it.url, it.filePath) }
                     dao.deleteById(jobId)
+                    val hash = job?.takeIf { it.kind == JobKind.TORRENT }?.let { Torrents.hashOf(it.url) }
+                    if (hash != null && dao.getAll().none { it.kind == JobKind.TORRENT && Torrents.hashOf(it.url) == hash }) {
+                        torrentStore.forget(hash)
+                    }
                 }
             }
             for (jobId in jobIds) {
@@ -612,7 +728,8 @@ class DownloadManager(
                 }
                 val offline = !online
                 val pending = dao.getPendingJobs()
-                val orderedPending = SiteQueueOps.queueOrder(pending, siteOrder, memory.goFirst.value)
+                val startable = if (held) pending else gateTorrents(pending)
+                val orderedPending = SiteQueueOps.queueOrder(startable, siteOrder, memory.goFirst.value)
                 _heldForWifi.value = held && pending.isNotEmpty()
                 val availableSlots = if (held || offline) 0 else (settings.maxConcurrent - tasks.size).coerceAtLeast(0)
 
@@ -632,7 +749,8 @@ class DownloadManager(
                 }
 
                 val compressing = _compressStatus.value.values.any { it in BUSY }
-                if (!needsService(pending, tasks.ids, held, offline, compressing, tabWaitExpired)) {
+                // Waiting for Underpass is not work: it must not use up the service's background time.
+                if (!needsService(startable, tasks.ids, held, offline, compressing, tabWaitExpired)) {
                     runCatching { DownloadService.stop(context) }
                 } else {
                     val first = toStart.firstOrNull() ?: pending.firstOrNull()
@@ -658,6 +776,7 @@ class DownloadManager(
             // ... and that earlier task may have saved the file after all.
             if (dao.getById(job.id)?.status == JobStatus.DONE) return
             var streamSize: Long? = null
+            var extras = emptyList<Pair<String, Long>>()
             val exportedPath = when (job.kind) {
                 JobKind.FILE -> {
                     // No extra spacing normally; waits out a host that is being backed off (429/403, Retry-After).
@@ -684,6 +803,12 @@ class DownloadManager(
                             maybeNotify(job.title, percent.toInt())
                         }
                     )
+                }
+                JobKind.TORRENT -> {
+                    val saved = runTorrent(job)
+                    extras = saved.drop(1)
+                    streamSize = saved.first().second
+                    saved.first().first
                 }
                 JobKind.STREAM, JobKind.YTDLP -> {
                     awaitEngine()
@@ -721,13 +846,25 @@ class DownloadManager(
             }
             // The file is saved: record it even if a pause arrived just now, or resuming would fetch a second copy.
             withContext(NonCancellable) {
-                tasks.mutex.withLock { recordDone(job, exportedPath, streamSize) }
+                tasks.mutex.withLock {
+                    recordDone(job, exportedPath, streamSize)
+                    for ((path, size) in extras) recordExtra(job, path, size)
+                }
             }
         } catch (_: CancellationException) {
             // Pause or cancel already updated status
+        } catch (_: TunnelGone) {
+            torrentEnded(job.id, "Torrent mode paused: Underpass disconnected")
+            record { dao.updateStatus(job.id, JobStatus.QUEUED, "$WAITING_FOR_UNDERPASS: ${Underpass.NOT_CONNECTED}") }
         } catch (e: Throwable) {
             // Pause/cancel kills yt-dlp, which throws its own exception: that is not a failure.
             currentCoroutineContext().ensureActive()
+            if (job.kind == JobKind.TORRENT) {
+                val reason = (e as? TorrentException)?.message ?: e.message ?: "Download failed"
+                record { dao.updateStatus(job.id, JobStatus.FAILED, reason) }
+                runCatching { Alerts.failed(context, job.id, job.title, reason) }
+                return
+            }
             // Interrupted (screen off, network dropped): wait and queue it again instead of failing it.
             Pacing.report(Pacing.hostFor(job.url, job.pageUrl), e.message)
             val tried = retries[job.id] ?: 0
@@ -746,8 +883,62 @@ class DownloadManager(
                 }
             }
         } finally {
+            torrentEnded(job.id)
             currentCoroutineContext()[Job]?.let { tasks.done(job.id, it) }
             pumpQueue()
+        }
+    }
+
+    /** Returns what was saved, largest file first, as saved path and size. */
+    private suspend fun runTorrent(job: DownloadJob): List<Pair<String, Long>> {
+        val on = withContext(Dispatchers.IO) { underpass() } as? Underpass.State.On ?: throw TunnelGone()
+        StorageHelper.requireDownloadsAccess(context)
+        val staging = File(StorageHelper.stagingDir(context), "job_${job.id}")
+        // A resumed or earlier task of this job may still be listed: its notice is this one's now.
+        if (torrentTasks.isEmpty()) _torrentNotice.value = TorrentNotice("Torrent mode on ✓")
+        torrentTasks.add(job.id)
+        var written = 0L
+        val (name, files) = torrents.download(
+            address = on.address,
+            magnet = job.url,
+            into = staging,
+            limit = { SpeedLimit.shared.current },
+            alive = { Underpass.ask(context) == on },
+        ) { done, total, speed ->
+            val now = System.currentTimeMillis()
+            if (now - written >= 500L) {
+                written = now
+                val percent = if (total > 0) done * 100f / total else 0f
+                dao.updateProgress(job.id, done, total, percent, speed)
+                maybeNotify("Torrent mode on · ${job.title}", percent.toInt())
+            }
+        }
+        // Every byte is here: moving it to Downloads is not to be cut in half.
+        return withContext(NonCancellable + Dispatchers.IO) {
+            dao.updateFileInfo(job.id, staging.path, name)
+            val folder = if (files.size > 1) TorrentEngine.folderName(name) else null
+            val saved = files.map { file ->
+                val size = file.length()
+                StorageHelper.exportToDownloads(context, file, folder, job.categorize) to size
+            }.sortedByDescending { it.second }
+            staging.deleteRecursively()
+            saved
+        }
+    }
+
+    /** A torrent's other files get entries of their own, so each can be opened, sent and deleted. */
+    private suspend fun recordExtra(job: DownloadJob, path: String, size: Long) {
+        val name = path.substringAfterLast('/')
+        val id = dao.insert(
+            job.copy(
+                id = 0, title = name, filePath = path, status = JobStatus.DONE, error = null,
+                totalBytes = size, downloadedBytes = size, progressPercent = 100f, speedBytesPerSec = 0,
+                createdAt = System.currentTimeMillis()
+            )
+        )
+        val mode = settingsRepository.settings.first().compress
+        if (DownloadRules.shouldCompressAfterDownload(mode) && VideoCompressor.isVideo(path)) {
+            queueCompress(listOfNotNull(dao.getById(id)), mode, auto = true)
         }
     }
 
@@ -794,6 +985,7 @@ class DownloadManager(
         // shortcut: fixed limits for every site; make them settings if one still refuses.
         private val BUSY = setOf("Waiting…", "Compressing…")
         internal const val WAITING_FOR_NETWORK = "Waiting for a connection"
+        internal const val WAITING_FOR_UNDERPASS = "Waiting for Underpass"
         private const val TAB_WAIT_MS = 10 * 60_000L
         private val TAB_WAIT_PREFIX = InBrowser.waitingText("")
 
@@ -895,7 +1087,7 @@ class DownloadManager(
         }
 
         internal fun supportsQuality(job: DownloadJob): Boolean = when (job.kind) {
-            JobKind.FILE, JobKind.WEBVIEW -> false
+            JobKind.FILE, JobKind.WEBVIEW, JobKind.TORRENT -> false
             // Direct video files can enter STREAM for audio extraction only.
             JobKind.STREAM -> inferKind(job.url) == JobKind.STREAM
             JobKind.YTDLP -> inferKind(job.url) == JobKind.YTDLP
@@ -962,7 +1154,7 @@ object SiteQueueOps {
     }
 
     internal fun hostOf(job: DownloadJob): String =
-        normalizeSiteHost(job.pageUrl?.takeIf { it.isNotBlank() } ?: job.url)
+        if (job.kind == JobKind.TORRENT) "" else normalizeSiteHost(job.pageUrl?.takeIf { it.isNotBlank() } ?: job.url)
 
     fun siteRank(host: String, siteOrder: List<String>): Int {
         val normalized = normalizeSiteHost(host)
@@ -982,6 +1174,9 @@ object SiteQueueOps {
             .sortedWith(compareBy({ it.second }, { it.third }, { it.first.id })).map { it.first }
     }
 }
+
+/** A short word over the screen about torrent mode; [at] makes a repeated one show again. */
+data class TorrentNotice(val text: String, val at: Long = System.nanoTime())
 
 data class BatchItem(
     val url: String,

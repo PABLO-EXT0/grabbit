@@ -13,6 +13,7 @@ object Words {
     /** The short word on a stand-in: the file's extension, or VIDEO or AUDIO for a page. */
     fun label(job: DownloadJob): String {
         val path = job.filePath?.takeIf { it.isNotBlank() }
+        if (job.kind == JobKind.TORRENT && path == null) return "TORRENT"
         if (job.kind != JobKind.FILE && path == null) return if (job.maxHeight == Quality.AUDIO) "AUDIO" else "VIDEO"
         val name = (path ?: job.url.substringBefore('?').substringBefore('#').trimEnd('/')).substringAfterLast('/')
         val ext = name.substringAfterLast('.', "").uppercase()

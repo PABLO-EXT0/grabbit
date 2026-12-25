@@ -16,6 +16,8 @@
 
     <!-- The apps "Send to" hands finished downloads to; without this Android hides whether they are there. -->
     <queries>
+        <!-- Torrents run only through Underpass, which Grabbit asks whether it is connected. -->
+        <package android:name="space.vortexmc.underpass" />
         <package android:name="com.vidsize.app" />
         <package android:name="com.boxcar.app" />
         <package android:name="com.cueform" />
@@ -52,6 +54,24 @@
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
+            </intent-filter>
+
+            <!-- A tapped magnet link. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="magnet" />
+            </intent-filter>
+
+            <!-- A .torrent file, tapped or shared. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/x-bittorrent" />
             </intent-filter>
         </activity>
 

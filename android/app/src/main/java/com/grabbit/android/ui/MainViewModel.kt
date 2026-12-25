@@ -7,6 +7,10 @@ import android.widget.Toast
 import android.os.Environment
 import android.os.StatFs
 import com.grabbit.android.GrabbitApp
+import com.grabbit.android.core.Torrents
+import com.grabbit.android.core.Underpass
+import com.grabbit.android.engine.TorrentException
+import com.grabbit.android.engine.TunnelGone
 import com.grabbit.android.core.PageLinks
 import com.grabbit.android.core.BrowserCompat
 import com.grabbit.android.core.BrowserSession
@@ -16,6 +20,7 @@ import com.grabbit.android.core.PlaylistEstimateCalculator
 import com.grabbit.android.core.Page
 import com.grabbit.android.data.prefs.BrowserRepository
 import com.grabbit.android.data.prefs.BrowserState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.withTimeoutOrNull
@@ -135,6 +140,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _pendingIncomingUrl = MutableStateFlow<String?>(null)
     val pendingIncomingUrl: StateFlow<String?> = _pendingIncomingUrl.asStateFlow()
+
+    private val _torrentDraft = MutableStateFlow<TorrentDraft?>(null)
+    val torrentDraft: StateFlow<TorrentDraft?> = _torrentDraft.asStateFlow()
+    private var torrentLook: kotlinx.coroutines.Job? = null
+    val torrentNotice = app.downloadManager.torrentNotice
+
+    /** A magnet link asked to be opened: its files are listed once Underpass is connected. */
+    fun openMagnet(magnet: String) {
+        if (Torrents.hashOf(magnet) == null) return toast("That magnet link can't be read.")
+        torrentLook?.cancel()
+        _torrentDraft.value = TorrentDraft(magnet, null, Torrents.nameOf(magnet))
+        torrentLook = viewModelScope.launch {
+            while (true) {
+                val state = withContext(Dispatchers.IO) { downloadManager.underpass() }
+                if (state is Underpass.State.Off) {
+                    update(magnet) { it.copy(message = "${state.why} to see the files. You can also add it now: it starts once you connect.") }
+                    delay(1000)
+                    continue
+                }
+                update(magnet) { it.copy(message = "Asking who has it, to list the files…") }
+                try {
+                    val found = downloadManager.torrentContents(magnet)
+                    update(magnet) { it.copy(name = found.name, contents = found, message = null) }
+                    return@launch
+                } catch (e: TunnelGone) {
+                    delay(1000)
+                } catch (e: TorrentException) {
+                    update(magnet) { it.copy(message = "${e.message} You can add it anyway.") }
+                    return@launch
+                }
+            }
+        }
+    }
+
+    private fun update(magnet: String, change: (TorrentDraft) -> TorrentDraft) =
+        _torrentDraft.update { draft -> if (draft?.magnet == magnet) change(draft) else draft }
+
+    /** A .torrent file's content, from the browser, another app or a tap on the file. */
+    fun openTorrentFile(read: () -> ByteArray?) {
+        torrentLook?.cancel()
+        torrentLook = viewModelScope.launch {
+            try {
+                val (data, contents) = withContext(Dispatchers.IO) {
+                    val data = read() ?: throw TorrentException("That .torrent file can't be read.")
+                    data to downloadManager.readTorrent(data)
+                }
+                _torrentDraft.value = TorrentDraft(contents.magnet, data, contents.name, contents)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: TorrentException) {
+                toast(e.message.orEmpty())
+            } catch (e: Exception) {
+                toast("That .torrent file can't be read.")
+            }
+        }
+    }
+
+    fun dismissTorrent() {
+        torrentLook?.cancel()
+        _torrentDraft.value = null
+    }
+
+    /** [chosen]: the numbers of the files to fetch; null means all of them. */
+    fun addTorrent(chosen: Set<Int>?) {
+        val draft = _torrentDraft.value ?: return
+        dismissTorrent()
+        viewModelScope.launch {
+            try {
+                if (!downloadManager.enqueueTorrent(draft.magnet, draft.data, chosen)) toast("That torrent is in the list already.")
+            } catch (e: TorrentException) {
+                toast(e.message.orEmpty())
+            }
+        }
+    }
 
     private val _clipboardBannerUrl = MutableStateFlow<String?>(null)
     val clipboardBannerUrl: StateFlow<String?> = _clipboardBannerUrl.asStateFlow()

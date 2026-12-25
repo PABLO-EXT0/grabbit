@@ -20,6 +20,7 @@ sqliteJdbc = "3.41.2.2"
 coroutines = "1.9.0"
 # The same media3 GeckoView brings.
 media3 = "1.11.1"
+libtorrent4j = "2.1.0-39"
 geckoview = "162.0.20261218144139"
 
 [libraries]
@@ -50,6 +51,9 @@ youtubedl-ffmpeg = { group = "io.github.junkfood02.youtubedl-android", name = "f
 media3-transformer = { group = "androidx.media3", name = "media3-transformer", version.ref = "media3" }
 media3-effect = { group = "androidx.media3", name = "media3-effect", version.ref = "media3" }
 media3-common = { group = "androidx.media3", name = "media3-common", version.ref = "media3" }
+libtorrent4j = { group = "org.libtorrent4j", name = "libtorrent4j", version.ref = "libtorrent4j" }
+libtorrent4j-arm64 = { group = "org.libtorrent4j", name = "libtorrent4j-android-arm64", version.ref = "libtorrent4j" }
+libtorrent4j-emulator = { group = "org.libtorrent4j", name = "libtorrent4j-android-x86_64", version.ref = "libtorrent4j" }
 geckoview-arm64 = { group = "org.mozilla.geckoview", name = "geckoview-arm64-v8a", version.ref = "geckoview" }
 geckoview-emulator = { group = "org.mozilla.geckoview", name = "geckoview-x86_64", version.ref = "geckoview" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }

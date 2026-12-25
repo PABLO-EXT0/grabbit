@@ -9,7 +9,8 @@ enum class JobKind {
     FILE,   // Direct HTTP(S) file via multi-segment OkHttp downloader
     STREAM, // HLS (.m3u8) / DASH (.mpd) via yt-dlp + FFmpeg
     YTDLP,  // Page URL / playlist entry extracted & downloaded via yt-dlp
-    WEBVIEW // Player-signed file fetched by the Browser tab's own WebView (pageUrl = the video page)
+    WEBVIEW, // Player-signed file fetched by the Browser tab's own WebView (pageUrl = the video page)
+    TORRENT // A magnet link, fetched only through Underpass
 }
 
 enum class JobStatus {
