@@ -57,6 +57,33 @@ def left_text(seconds: float | None) -> str:
     return f"{days} days left" if days < 100 else ""  # a crawl is not an estimate
 
 
+def seeders_text(swarm) -> str:
+    if swarm is None:
+        return ""
+    total = max(swarm.known, swarm.seeds)
+    if not total:
+        return "Looking for seeders"
+    if total > swarm.seeds:
+        return f"{swarm.seeds} of {total} seeders"
+    return f"{total} seeder" if total == 1 else f"{total} seeders"
+
+
+def speed_hint(swarm, speed: float, limit: int) -> str:
+    """In plain words, what decides how fast this torrent goes."""
+    if swarm is None:
+        return ""
+    if limit and speed >= 0.8 * limit:
+        return f"Held back by your speed limit of {speed_text(limit)}."
+    if not swarm.peers:
+        return "Nobody sharing it has answered yet. If this stays, try a torrent with more seeders."
+    if max(swarm.known, swarm.seeds) < 5:
+        return (
+            "Few seeders, so it only goes as fast as they send. "
+            "A torrent with more seeders would be faster."
+        )
+    return "As fast as the seeders send through Underpass."
+
+
 def headline(job: Job) -> str:
     """A title to read, not a file name: no extension, no underscores."""
     if not job.path and job.title:
@@ -104,6 +131,10 @@ class Course:
         speed = live.speed if live and self.online else 0.0
         cap = manager.job_limit(job.id)
         host = joblist.site_of(job)
+        swarm = manager.swarm(job.id) if job.kind == "torrent" and live else None
+        why = self._why(job, downloaded, share, wait, speed, live)
+        if swarm is not None:
+            why = ", ".join((why, seeders_text(swarm)))
         return {
             "id": job.id,
             "site": printable(host) or "this computer",
@@ -115,7 +146,11 @@ class Course:
             "speed": speed,
             "speedText": self._rate(speed),
             "leftText": left_text(live.eta) if speed > 0 else "",
-            "why": self._why(job, downloaded, share, wait, speed, live),
+            "why": why,
+            "swarm": seeders_text(swarm),
+            "hint": speed_hint(
+                swarm, speed, min((v for v in (cap, manager.speed_limit) if v), default=0)
+            ),
             "rests": wait > 0,
             "cap": cap,
             "capText": f"max {speed_text(cap)}" if cap else "",
@@ -232,6 +267,8 @@ class Course:
             rows.append(("Parts", f"{busy}{done} of {len(parts)} done"))
         if job.max_height is not None:
             rows.append(("Quality", f"{job.max_height}p" if job.max_height else "Audio only"))
+        if found["swarm"]:
+            rows.append(("From", found["swarm"]))
         rows.append(("Site", found["site"]))
         rows.append(("File", printable(joblist.name(job))))
         rows.append(("Address", printable(job.page_url or job.url)))

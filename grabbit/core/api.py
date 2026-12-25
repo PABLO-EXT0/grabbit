@@ -275,6 +275,21 @@ class Manager:
                     pass
             await asyncio.sleep(1)
 
+    async def watch_swarm(self, source: str | bytes, report) -> None:
+        """Before a torrent is added: tell `report` who has it, until cancelled. A magnet link
+        needs `torrent_metadata` first; only through Underpass, like everything of a torrent."""
+        data, magnet = source, ""
+        if not isinstance(data, bytes):
+            magnet = source.strip()
+            data = self._queue.torrents.store.load(read_magnet(source).key)
+        while data:
+            if await self.underpass():
+                try:
+                    return await self._queue.torrents.look(data, magnet, report)
+                except Halted:
+                    pass
+            await asyncio.sleep(1)
+
     async def underpass(self) -> bool:
         """Ask whether Underpass is connected now."""
         await self._queue.vpn.refresh()
@@ -424,6 +439,10 @@ class Manager:
     def line_up(self, job_ids: list[int]) -> None:
         """Make these waiting downloads the next ones, in this order."""
         self._queue.line_up(job_ids)
+
+    def swarm(self, job_id: int):
+        """Who a torrent running here is getting from (`torrent.Swarm`), else None."""
+        return self._queue.torrents.swarms.get(job_id)
 
     def can_limit(self, job: Job) -> bool:
         """Whether this download's own speed cap works at once. yt-dlp takes its limit only

@@ -32,7 +32,8 @@ more. On Linux, streams also need `ffmpeg`, and playlists and video pages `yt-dl
 
 Click a magnet link or a `.torrent` file, pick the files, and it joins the list. Torrents
 download only while [Underpass](https://github.com/PABLO-EXT0/Underpass) is connected, pause
-when it disconnects, and stop sharing as soon as they are done.
+when it disconnects, and stop sharing as soon as they are done. Before and
+while it downloads, Grabbit shows how many seeders a torrent has and what is holding its speed.
 
 A torrent with a video in it downloads in playing order. **Watch** appears once its start and end
 are here and opens Grabbit's own player; jumping ahead fetches from there. The player reads from a

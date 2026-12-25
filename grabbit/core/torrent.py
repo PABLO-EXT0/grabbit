@@ -48,6 +48,30 @@ class TorrentError(Exception):
     """A torrent that can't be read or downloaded; the message is for the user."""
 
 
+@dataclass(frozen=True)
+class Swarm:
+    """Who a running torrent is getting from."""
+
+    seeds: int = 0  # connected, with all of it
+    peers: int = 0  # connected, seeders among them
+    known: int = 0  # seeders heard of, from trackers or other peers
+
+
+# libtorrent's own values are made for a small machine that shares for weeks. A torrent here
+# leaves as soon as it is complete, so it finds its peers quickly and keeps them busy.
+FAST = {
+    "connection_speed": 100,  # peers tried each second
+    "torrent_connect_boost": 100,  # tried at once when a torrent starts
+    "peer_connect_timeout": 7,
+    "max_out_request_queue": 1500,  # blocks asked of one peer ahead of time
+    "request_queue_time": 5,
+    "max_peer_recv_buffer_size": 5 << 20,
+    "recv_socket_buffer_size": 1 << 20,
+    "mixed_mode_algorithm": 0,  # TCP keeps its pace next to uTP inside a tunnel
+    "strict_end_game_mode": False,  # the last pieces don't wait for one slow peer
+}
+
+
 class Halted(TorrentError):
     """The tunnel went away."""
 
@@ -188,6 +212,8 @@ class Engine:
         self._lock = threading.Lock()
         self._watched: dict[str, _Watched] = {}
         self._pieces: dict[tuple[str, int], bytes | None] = {}  # asked for, then arrived
+        self.swarms: dict[int, Swarm] = {}  # by job, while it downloads
+        self._downloading: set[str] = set()  # their info hashes
 
     @property
     def busy(self) -> bool:
@@ -217,6 +243,7 @@ class Engine:
                     "announce_to_all_trackers": True,
                     "stop_tracker_timeout": 1,
                     "alert_mask": 0,
+                    **FAST,
                     **self.settings,
                 }
             )
@@ -281,6 +308,37 @@ class Engine:
             self._leave()
             shutil.rmtree(folder, ignore_errors=True)
 
+    async def look(self, data: bytes, magnet: str, report) -> None:
+        """Say who has a torrent, keeping none of it, until cancelled."""
+        lt = _lt()
+        info = read_torrent(data)
+        if info.key in self._downloading:
+            return
+        session = self._join()
+        folder = self.store.folder / f"{info.key}.look"
+        handle = None
+        try:
+            # the link as it was given keeps its trackers and peers; the kept file doesn't
+            params = lt.parse_magnet_uri(magnet or info.magnet)
+            params.ti = _load(data)
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            params.save_path = str(folder)
+            params.flags &= ~(lt.torrent_flags.auto_managed | lt.torrent_flags.paused)
+            # A peer that wants nothing is dropped by the others, so this one wants it, but
+            # slowly (room for the greetings), into a folder that is deleted.
+            params.download_limit = 4096
+            handle = session.add_torrent(params)
+            while info.key not in self._downloading:
+                report(_swarm(self._check(handle)))
+                await asyncio.sleep(POLL)
+        finally:
+            # a download that began meanwhile holds the same handle: leave it alone
+            if handle is not None and info.key not in self._downloading:
+                session.remove_torrent(handle)
+            session = handle = None
+            self._leave()
+            shutil.rmtree(folder, ignore_errors=True)
+
     async def download(
         self, db, job, client, *, retries, backoff, interval, report, limiters=()
     ) -> None:
@@ -290,6 +348,8 @@ class Engine:
         session = self._join()
         handle = None
         try:
+            self._downloading.add(wanted.key)
+            self.swarms[job.id] = Swarm()
             if self.store.load(wanted.key) is None:  # a magnet link added without its files
                 await self.metadata(job.url)
             data = self.store.load(wanted.key)
@@ -325,6 +385,7 @@ class Engine:
                 )
                 rates = [bucket.rate for bucket in limiters if bucket.rate]
                 handle.set_download_limit(min(rates, default=0))
+                self.swarms[job.id] = _swarm(status)
                 report(done, size, float(status.download_payload_rate))
                 if loop.time() - saved >= interval:
                     saved = loop.time()
@@ -341,6 +402,8 @@ class Engine:
                         watched.handle, watched.stopped = None, True
                 session.remove_torrent(handle)
             session = handle = None  # `_leave` lets go of them, away from this thread
+            self.swarms.pop(job.id, None)
+            self._downloading.discard(wanted.key)
             self._leave()
         db.update(job.id, size=size, downloaded=size)
         _move_out(part_path(final), final, _load(data))
@@ -469,6 +532,11 @@ class Engine:
         part_path(final).mkdir(parents=True, exist_ok=True)
         db.update(job.id, path=final)
         return final
+
+
+def _swarm(status) -> Swarm:
+    known = max(status.num_complete, status.list_seeds, status.num_seeds)
+    return Swarm(status.num_seeds, status.num_peers, known)
 
 
 def _is_video(path: str) -> bool:
