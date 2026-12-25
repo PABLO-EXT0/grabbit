@@ -40,8 +40,9 @@ def test_no_file_means_not_installed(registry):
     assert handoff.launcher(app("vidsize")) is None
 
 
-def test_send_passes_whole_paths_as_arguments(monkeypatch):
+def test_send_passes_whole_paths_as_arguments(tmp_path, monkeypatch):
     started = []
     monkeypatch.setattr(handoff, "start_detached", started.append)
-    handoff.send(Path("/opt/boxcar"), [Path("/tmp/a b.mp4"), Path("/tmp/--x")])
-    assert started == [["/opt/boxcar", "/tmp/a b.mp4", "/tmp/--x"]]
+    program, files = tmp_path / "boxcar", [tmp_path / "a b.mp4", tmp_path / "--x"]
+    handoff.send(program, files)
+    assert started == [[str(program), str(files[0]), str(files[1])]]
