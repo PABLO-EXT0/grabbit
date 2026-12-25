@@ -154,6 +154,8 @@ class Course:
                 return f"The site asked for a break, back in {int(wait + 0.99)} s"
             if job.link_state in ("need", "asked"):
                 return "Waiting for the browser to send its link"
+            if job.kind == "torrent" and not self.service.manager.underpass_connected:
+                return "Needs Underpass"
             return size_text(job) if job.size else joblist.type_of(job)
         return ""
 
@@ -219,7 +221,8 @@ class Course:
             state = "Paused"
         elif job.status == "queued" and not found["rests"]:
             place = next((n for n, each in enumerate(self.line, 1) if each.id == job.id), 1)
-            state = found["why"] if job.link_state in ("need", "asked") else ""
+            own = job.link_state in ("need", "asked") or found["why"] == "Needs Underpass"
+            state = found["why"] if own else ""
             state = state or ("Next in line" if place == 1 else f"Waiting, number {place} in line")
         rows = [("So far", self._amount(job, downloaded) or "Nothing yet")]
         parts = [] if job.kind == "stream" else self.service.manager.segments(job.id)

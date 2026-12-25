@@ -47,11 +47,18 @@ cat >"$share/applications/grabbit.desktop" <<DESKTOP
 Type=Application
 Name=Grabbit
 Comment=Download manager with video detection
-Exec="$exec"
+Exec="$exec" %U
+MimeType=x-scheme-handler/magnet;application/x-bittorrent;
 Icon=grabbit
 Categories=Network;FileTransfer;
 StartupWMClass=grabbit
 DESKTOP
+
+# Magnet links and .torrent files clicked anywhere open Grabbit.
+if command -v xdg-mime >/dev/null; then
+  xdg-mime default grabbit.desktop x-scheme-handler/magnet application/x-bittorrent ||
+    echo "install: warning: could not make Grabbit the app for torrent links" >&2
+fi
 
 # Chrome's ID for the extension folder installed here comes from its path. The second ID is the
 # fixed one of the folder that scripts/build_extension.py makes.

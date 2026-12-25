@@ -6,12 +6,22 @@ import os
 from pathlib import Path
 
 import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication
 
+from grabbit.app import opened
+from grabbit.app.service import AppService, Settings
+from grabbit.app.torrent_dialog import TorrentDialog
 from grabbit.core import torrent
 from grabbit.core.api import Manager
 from grabbit.core.torrent import Engine, Store, TorrentError
 
 lt = pytest.importorskip("libtorrent")
+
+
+@pytest.fixture(scope="session")
+def qapp():
+    return QApplication.instance() or QApplication([])
 
 
 class Tunnel:
@@ -171,3 +181,33 @@ def test_bad_input_is_refused(bad):
     read = torrent.read_torrent if isinstance(bad, bytes) else torrent.read_magnet
     with pytest.raises(TorrentError):
         read(bad)
+
+
+def test_what_the_desktop_hands_over(tmp_path):
+    file = tmp_path / "a b.torrent"
+    file.write_bytes(b"d4:spam4:eggse")
+    assert opened.request("magnet:?xt=urn:btih:1") == {
+        "type": "torrent",
+        "magnet": "magnet:?xt=urn:btih:1",
+    }
+    assert opened.request("--background") is None
+    message = opened.request(file.as_uri())
+    assert opened.source(message) == b"d4:spam4:eggse"
+    assert opened.source({"data": "ZGU="}) == b"de"
+    with pytest.raises(TorrentError):
+        opened.source({"path": "/etc/passwd"})
+
+
+@pytest.mark.parametrize("by_magnet", [False, True])
+async def test_the_dialog_adds_the_ticked_files(qapp, tmp_path, by_magnet):
+    swarm = Swarm(tmp_path, FILES)
+    async with manager(tmp_path, Tunnel()) as m:
+        settings = Settings(tmp_path / "gui.ini")
+        settings.folder = tmp_path / "out"
+        dialog = TorrentDialog(AppService(m, settings), swarm.magnet if by_magnet else swarm.data)
+        await until(lambda: dialog.files.topLevelItemCount() == 2)
+        dialog.files.topLevelItem(0).setCheckState(0, Qt.CheckState.Unchecked)
+        dialog.accept()
+        (job,) = m.list()
+        assert job.kind == "torrent" and len(job.files.split(",")) == 1
+        await m.cancel(job.id)

@@ -274,6 +274,11 @@ class Manager:
                     pass
             await asyncio.sleep(1)
 
+    async def underpass(self) -> bool:
+        """Ask whether Underpass is connected now."""
+        await self._queue.vpn.refresh()
+        return self._queue.vpn.connected
+
     @property
     def underpass_connected(self) -> bool:
         return self._queue.vpn.connected
