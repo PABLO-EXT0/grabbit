@@ -233,6 +233,7 @@ internal fun JobMenu(
             if (job.status == JobStatus.DONE) {
                 item("Open") { actions.open(job) }
                 item("Share") { actions.share(listOf(job)) }
+                item("Send to\u2026") { prompts.sending = listOf(job) }
                 item("Rename") { prompts.renaming = job }
             }
             if (active || job.status == JobStatus.PAUSED) item("Cancel download") { actions.cancel(job) }

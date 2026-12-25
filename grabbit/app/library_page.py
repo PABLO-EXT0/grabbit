@@ -4,15 +4,23 @@ from __future__ import annotations
 
 import os
 from collections import Counter
+from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, Qt, QUrl, Signal
-from PySide6.QtGui import QAction, QDesktopServices
-from PySide6.QtWidgets import QBoxLayout, QComboBox, QHBoxLayout, QLineEdit, QWidget
+from PySide6.QtGui import QAction, QCursor, QDesktopServices
+from PySide6.QtWidgets import (
+    QApplication,
+    QBoxLayout,
+    QComboBox,
+    QHBoxLayout,
+    QLineEdit,
+    QWidget,
+)
 
 from grabbit.core.__main__ import human, printable, size_text
 from grabbit.core.api import Job
 
-from . import art, joblist, pictures
+from . import art, joblist, pictures, sendto
 from .afloat import Afloat
 from .look import Look
 from .pageui import NARROW, Page, Segmented, Tile, button, label, margin_for
@@ -88,6 +96,12 @@ class HistoryPage(Page):
             self.sort.addItem(text, value)
         self.clear_btn = button("Clear list", "ghostBtn")
         self.clear_btn.setToolTip("Take finished downloads off the list")
+        self.pick_btn = button("Select", "ghostBtn")
+        self.pick_btn.setCheckable(True)
+        self.pick_btn.setMinimumWidth(80)  # "Select" must fit where "Done" was
+        self.pick_btn.setToolTip("Pick several files (or Ctrl+click them)")
+        self.send_btn = button("Send to", "accentBtn")
+        self.send_btn.hide()
         self.title.hide()  # the river's course above already says Library
         self.head.setSpacing(6)
         self.top = QHBoxLayout()
@@ -102,7 +116,15 @@ class HistoryPage(Page):
         row = FlowLayout(tools, spacing=16)
         self.summary.setContentsMargins(0, 0, 0, 0)
         self.summary.setWordWrap(False)
-        for widget in (self.status, self.site, self.sort, self.clear_btn, self.summary):
+        for widget in (
+            self.status,
+            self.site,
+            self.sort,
+            self.pick_btn,
+            self.send_btn,
+            self.clear_btn,
+            self.summary,
+        ):
             row.addWidget(widget)
         self.head.addWidget(tools)
 
@@ -119,7 +141,10 @@ class HistoryPage(Page):
         self.site.currentIndexChanged.connect(self._filtered)
         self.sort.currentIndexChanged.connect(self._filtered)
         self.clear_btn.clicked.connect(self.clear_requested)
-        self.wall.chosen.connect(self.show_look)
+        self.wall.chosen.connect(self._chosen)
+        self.wall.picked_changed.connect(self._picked)
+        self.pick_btn.toggled.connect(self._picking)
+        self.send_btn.clicked.connect(lambda: self.send_menu(QCursor.pos()))
         self.wall.menu.connect(self.menu)
         self.wall.opened.connect(self._open)
         self.area.verticalScrollBar().valueChanged.connect(self._scrolled)
@@ -284,6 +309,7 @@ class HistoryPage(Page):
 
     def _show(self) -> None:
         self.wall.set_tiles([self._tile(job) for job in self.jobs])
+        self._picked()  # what is no longer shown is no longer picked
         self.empty.setVisible(not self.jobs)
         filtered = (
             self.search.text().strip()
@@ -302,6 +328,41 @@ class HistoryPage(Page):
                 self.look.close_soon()
             else:
                 self.look.set_job(tile.job, self._size_of(tile.job))
+
+    # --- picking several
+
+    def _chosen(self, job_id: int) -> None:
+        held = QApplication.keyboardModifiers() & Qt.KeyboardModifier.ControlModifier
+        if held or self.pick_btn.isChecked() or self.wall.picked:
+            tile = self.wall.tile(job_id)
+            if tile is not None and tile.job.status == "done":
+                self.wall.toggle(job_id)
+                return
+        self.show_look(job_id)
+
+    def _picking(self, on: bool) -> None:
+        self.pick_btn.setText("Done" if on else "Select")
+        if not on:
+            self.wall.set_picked(set())
+
+    def _picked(self) -> None:
+        count = len(self.wall.picked)
+        if count and not self.pick_btn.isChecked():
+            self.pick_btn.setChecked(True)
+        self.send_btn.setText(f"Send to ({count})")
+        self.send_btn.setVisible(bool(count))
+
+    def picked_paths(self) -> list[Path]:
+        return [
+            Path(job.path)
+            for job in self.jobs
+            if job.id in self.wall.picked and job.status == "done" and job.path
+        ]
+
+    def send_menu(self, where: QPoint) -> None:
+        menu = sendto.menu_for(self.picked_paths(), self)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        menu.popup(where)
 
     # --- a closer look
 
@@ -333,7 +394,7 @@ class HistoryPage(Page):
 
     def _open(self, job_id: int) -> None:
         tile = self.wall.tile(job_id)
-        if tile is None:
+        if tile is None or self.pick_btn.isChecked():
             return
         job = tile.job
         if job.status == "done" and job.path and os.path.isfile(job.path):
@@ -369,11 +430,14 @@ class HistoryPage(Page):
 
     def hideEvent(self, event) -> None:
         super().hideEvent(event)
+        self.pick_btn.setChecked(False)
         if self.look is not None:
             self.look.shut()
 
     def keyPressEvent(self, event) -> None:
-        if event.key() == Qt.Key.Key_Escape:
+        if event.key() == Qt.Key.Key_Escape and self.pick_btn.isChecked():
+            self.pick_btn.setChecked(False)
+        elif event.key() == Qt.Key.Key_Escape:
             self.search.clear()
         else:
             super().keyPressEvent(event)

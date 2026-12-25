@@ -236,8 +236,16 @@ object Files {
 
     fun share(context: Context, paths: List<String>): String? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "Share it from your file manager."
+        val send = sendIntent(context, paths) ?: return NOT_FOUND
+        val chooser = Intent.createChooser(send, "Share").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching { context.startActivity(chooser) }.exceptionOrNull()?.let { "Nothing can take this file." }
+    }
+
+    /** The files as content addresses with leave to read them, or null when none can be handed over. */
+    fun sendIntent(context: Context, paths: List<String>): Intent? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         val uris = ArrayList(paths.mapNotNull { usableUri(context, it) })
-        if (uris.isEmpty()) return NOT_FOUND
+        if (uris.isEmpty()) return null
         val types = uris.map { context.contentResolver.getType(it) ?: "*/*" }.distinct()
         val send = if (uris.size == 1) {
             Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
@@ -248,9 +256,7 @@ object Files {
         send.clipData = ClipData.newRawUri(null, uris[0]).also { clip ->
             uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
         }
-        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        val chooser = Intent.createChooser(send, "Share").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return runCatching { context.startActivity(chooser) }.exceptionOrNull()?.let { "Nothing can take this file." }
+        return send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 
     /** True when the file is gone afterwards. */
