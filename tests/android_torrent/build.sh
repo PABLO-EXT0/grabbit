@@ -1,0 +1,23 @@
+set -euo pipefail
+SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1)
+yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+"$SDKMANAGER" "platforms;android-37.2" "platforms;android-37.0" "platforms;android-36" "build-tools;36.0.0" \
+  "ndk;28.2.13676358" emulator platform-tools "system-images;android-33;default;x86_64" >/dev/null
+keytool -genkeypair -keystore test.jks -storepass android -keypass android -alias t -keyalg RSA -validity 2 -dname CN=test
+DIGEST=$(keytool -list -v -keystore test.jks -storepass android | sed -n 's/.*SHA256: //p' | tr -d ':' | tr A-F a-f)
+# The two apps trust each other's release certificate: here, the throwaway one.
+sed -i "s/const val CERTIFICATE = \"329f4f9a[0-9a-f]*\"/const val CERTIFICATE = \"$DIGEST\"/" underpass/app/src/main/java/space/vortexmc/underpass/Pause.kt
+sed -i "s/const val CERTIFICATE = \"c2c31d96[0-9a-f]*\"/const val CERTIFICATE = \"$DIGEST\"/" android/app/src/main/java/com/grabbit/android/core/Underpass.kt
+# A way to add the test server without typing it.
+sed -i 's|^        store = Store(this)$|        store = Store(this)\n        intent.getStringExtra("testlink")?.let { store.add(it) }|' underpass/app/src/main/java/space/vortexmc/underpass/MainActivity.kt
+grep -q testlink underpass/app/src/main/java/space/vortexmc/underpass/MainActivity.kt
+for v in 9.9.4 8.14.3; do
+  curl -sSfL -o g.zip "https://services.gradle.org/distributions/gradle-$v-bin.zip" && unzip -q g.zip -d "$HOME"
+done
+(cd underpass && ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358" ABI=amd64 engine/build.sh >../engine.log 2>&1 \
+  || { tail -30 ../engine.log; exit 1; })
+(cd underpass && "$HOME/gradle-9.9.4/bin/gradle" -q :app:assembleRelease -Pabi=x86_64)
+(cd android && "$HOME/gradle-8.14.3/bin/gradle" -q assembleRelease -PtestAbi=x86_64)
+SIGN="$ANDROID_HOME/build-tools/36.0.0/apksigner sign --ks test.jks --ks-pass pass:android"
+$SIGN --out u.apk underpass/app/build/outputs/apk/release/app-release-unsigned.apk
+$SIGN --out g.apk android/app/build/outputs/apk/release/app-release-unsigned.apk

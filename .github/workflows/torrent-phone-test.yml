@@ -1,0 +1,45 @@
+# Temporary: taken out before the merge. Real Underpass and Grabbit on an emulator.
+name: Phone torrent test
+
+on:
+  push:
+    branches: [claude/project-thread-fdu02d]
+    paths: [tests/android_torrent/**, .github/workflows/torrent-phone-test.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: PABLO-EXT0/Underpass
+          ref: claude/project-thread-fdu02d
+          path: underpass
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: 1.27.5
+          cache: false
+      - name: Build both apps, signed with a throwaway key
+        run: bash tests/android_torrent/build.sh
+      - name: Run it
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          bash tests/android_torrent/run.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: phone-torrent-test
+          path: out/
