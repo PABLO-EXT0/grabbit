@@ -242,6 +242,6 @@ async def test_the_browsers_silence_is_counted_until_it_asks(tmp_path):
     async with Manager(tmp_path / "db.sqlite") as manager:
         assert manager.browser_silence() < 1
         await asyncio.sleep(0.2)
-        assert manager.browser_silence() >= 0.2
+        assert manager.browser_silence() >= 0.15  # the Windows clock ticks coarsely
         manager.links_wanted()
         assert manager.browser_silence() < 0.1

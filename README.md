@@ -35,6 +35,10 @@ download only while [Underpass](https://github.com/PABLO-EXT0/Underpass) is conn
 when it disconnects, and stop sharing as soon as they are done. Before and
 while it downloads, Grabbit shows how many seeders a torrent has and what is holding its speed.
 
+A torrent with a video in it downloads in playing order. **Watch** appears once its start and end
+are here and opens Grabbit's own player; jumping ahead fetches from there. The player reads from a
+private address on this computer only.
+
 ## Windows
 
 Open `Grabbit-Setup.exe`. It needs no administrator and nothing else to install: when Grabbit first
