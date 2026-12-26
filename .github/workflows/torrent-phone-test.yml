@@ -4,7 +4,6 @@ name: Phone torrent test
 on:
   push:
     branches: [claude/project-thread-fdu02d]
-    paths: [tests/android_torrent/**, .github/workflows/torrent-phone-test.yml]
 
 permissions:
   contents: read
