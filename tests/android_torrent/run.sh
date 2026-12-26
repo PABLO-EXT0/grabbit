@@ -56,7 +56,15 @@ check "without Underpass nothing reaches the seeder" '[ "$(packets)" -eq "$contr
 vpn() { adb shell "am $1 -n space.vortexmc.underpass/.Vpn $2" >/dev/null; }
 vpn start-foreground-service ""
 sleep 15
+adb shell 'ip addr; ip rule; ip route show table all' >"$OUT/net.txt" 2>&1
+adb shell "nohup tcpdump -i tun0 -n -U -w /data/local/tmp/tun0.pcap host 203.0.113.5 >/dev/null 2>&1 &"
 check "the file list arrives through the tunnel" 'ui has "3 of 3 files.*"'
+if [ $failed -ne 0 ]; then
+  adb shell 'tcpdump -n -r /data/local/tmp/tun0.pcap 2>/dev/null | head -n 80' >"$OUT/tun0.txt"
+  adb logcat -d -s LT | grep -vE "stats|picker_log" | head -n 600 >"$OUT/lt.txt"
+  head -n 120 "$OUT/lt.txt"; head -n 40 "$OUT/tun0.txt"
+  exit 1
+fi
 shot 2-files
 check "nothing went outside the tunnel so far" '[ "$(packets)" -eq "$control" ]'
 ui tap "Download"
@@ -115,6 +123,7 @@ check "no seeding: the seeder has no peer left" 'tail -n 1 "$OUT/seed.log" | gre
 check "no packet ever left outside the tunnel" '[ "$(packets)" -eq "$control" ]'
 
 for i in $IFACES; do adb pull "/data/local/tmp/$i.pcap" "$OUT/" >/dev/null 2>&1; done
+adb logcat -d -s LT | grep -vE "stats|picker_log" | head -n 2000 >"$OUT/lt.txt"
 adb logcat -d | grep -iE "grabbit|libtorrent|AndroidRuntime|underpass" | tail -n 1500 >"$OUT/logcat.txt"
 cat "$OUT/result.txt"
 exit $failed
