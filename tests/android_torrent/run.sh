@@ -12,16 +12,19 @@ sent() { tail -n 1 "$OUT/seed.log" | sed 's/.*sent=\([0-9]*\).*/\1/'; }
 
 sudo ip addr add 203.0.113.5/32 dev lo
 sudo ip addr add 203.0.113.80/32 dev lo
-python3 -m venv venv && venv/bin/pip install -q libtorrent
+sudo apt-get install -y -q python3-libtorrent >/dev/null || { sudo apt-get update -q >/dev/null && sudo apt-get install -y -q python3-libtorrent >/dev/null; }
+/usr/bin/python3 -c "import libtorrent" || exit 1
 GOBIN=$PWD/bin CGO_ENABLED=0 go install -tags with_utls github.com/sagernet/sing-box/cmd/sing-box@v1.14.11
 ./bin/sing-box run -c "$HERE/server.json" >"$OUT/server.log" 2>&1 &
 sudo python3 -I "$HERE/server.py" >"$OUT/probe.log" 2>&1 &
-venv/bin/python -I "$HERE/seed.py" >"$OUT/seed.log" 2>&1 &
+/usr/bin/python3 -I "$HERE/seed.py" >"$OUT/seed.log" 2>&1 &
 
+export ANDROID_AVD_HOME=$PWD/avd
+mkdir -p "$ANDROID_AVD_HOME"
 echo no | "$(find "$ANDROID_HOME/cmdline-tools" -name avdmanager | sort -V | tail -n 1)" create avd -n t -k "system-images;android-33;default;x86_64" -d pixel_4 --force >/dev/null
 "$ANDROID_HOME/emulator/emulator" -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
   -memory 4096 -partition-size 6000 >"$OUT/emulator.log" 2>&1 &
-adb wait-for-device
+timeout 300 adb wait-for-device || { echo "the emulator did not start"; cat "$OUT/emulator.log"; exit 1; }
 timeout 600 sh -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 3; done'
 adb root && sleep 3 && adb wait-for-device
 adb shell 'settings put global hide_error_dialogs 1; settings put system screen_off_timeout 1800000; svc power stayon true; wm dismiss-keyguard'
