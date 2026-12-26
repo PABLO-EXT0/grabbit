@@ -25,6 +25,14 @@ log = """        opened.addListener(object : AlertListener {
 s = s.replace("        opened.start(SessionParams(settings))", log)
 s = s.replace(".connectionsLimit(100)", ".connectionsLimit(100)\n            .setInteger(settings_pack.int_types.alert_mask.swigValue(), 0x7ff7bfff)")
 open(p, "w").write(s)
+p = "android/app/src/main/java/com/grabbit/android/ui/MainViewModel.kt"
+s = open(p).read()
+old = "val state = withContext(Dispatchers.IO) { downloadManager.underpass() }"
+assert old in s
+s = s.replace(old, old + '\n                android.util.Log.i("VM", "underpass $state")', 1)
+s = s.replace("} catch (e: TunnelGone) {", '} catch (e: TunnelGone) {\n                    android.util.Log.i("VM", "gone", e)')
+s = s.replace("val found = downloadManager.torrentContents(magnet)", 'val found = downloadManager.torrentContents(magnet)\n                    android.util.Log.i("VM", "found ${found.files.size}")')
+open(p, "w").write(s)
 PY
 for v in 9.9.4 8.14.3; do
   curl -sSfL -o g.zip "https://services.gradle.org/distributions/gradle-$v-bin.zip" && unzip -q g.zip -d "$HOME"

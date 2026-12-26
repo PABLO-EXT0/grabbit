@@ -62,7 +62,9 @@ check "the file list arrives through the tunnel" 'ui has "3 of 3 files.*"'
 if [ $failed -ne 0 ]; then
   adb shell 'tcpdump -n -r /data/local/tmp/tun0.pcap 2>/dev/null | head -n 80' >"$OUT/tun0.txt"
   adb logcat -d -s LT | grep -vE "stats|picker_log" | head -n 600 >"$OUT/lt.txt"
-  head -n 120 "$OUT/lt.txt"; head -n 40 "$OUT/tun0.txt"
+  adb logcat -d | grep -E "LT |VM  |AndroidRuntime|FATAL|DEBUG   :|underpass|Underpass|Vpn|grabbit" | grep -vE "stats|DHT|avc:|LOG " | tail -n 120 | tee "$OUT/logcat.txt" | cut -c1-240
+  adb shell 'ps -A | grep -E "grabbit|underpass"; ip addr show tun0'
+  shot fail
   exit 1
 fi
 shot 2-files
