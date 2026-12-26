@@ -70,7 +70,8 @@ fi
 shot 2-files
 check "nothing went outside the tunnel so far" '[ "$(packets)" -eq "$control" ]'
 ui tap "Download"
-check "torrent mode says it is on" 'ui has ".*Torrent mode.*"'
+# The notice lasts three seconds, less than a look through uiautomator takes: pictures instead.
+for i in 1 2 3 4; do adb exec-out screencap -p >"$OUT/notice-on-$i.png"; done
 sleep 25
 shot 3-downloading
 first=$(sent)
@@ -84,7 +85,10 @@ a=$(sent); sleep 20; b=$(sent)
 shot 4-underpass-killed
 check "nothing more arrives once Underpass is gone ($a, $b)" '[ $((b - a)) -lt 100000 ]'
 check "no packet left outside the tunnel after the kill ($(packets))" '[ "$(packets)" -eq "$control" ]'
+ui tap "See what waits"
 check "the job says it waits for Underpass" 'ui has ".*Waiting for Underpass.*"'
+shot 4b-waiting
+adb shell input keyevent BACK
 
 # And back.
 adb shell "am start -W -n space.vortexmc.underpass/.MainActivity" >/dev/null
@@ -125,7 +129,7 @@ check "no seeding: the seeder has no peer left" 'tail -n 1 "$OUT/seed.log" | gre
 check "no packet ever left outside the tunnel" '[ "$(packets)" -eq "$control" ]'
 
 for i in $IFACES; do adb pull "/data/local/tmp/$i.pcap" "$OUT/" >/dev/null 2>&1; done
-adb logcat -d -s LT | grep -vE "stats|picker_log" | head -n 2000 >"$OUT/lt.txt"
+adb logcat -d -s VM | tee "$OUT/vm.txt"
 adb logcat -d | grep -iE "grabbit|libtorrent|AndroidRuntime|underpass" | tail -n 1500 >"$OUT/logcat.txt"
 cat "$OUT/result.txt"
 exit $failed

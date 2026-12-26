@@ -11,20 +11,8 @@ sed -i "s/const val CERTIFICATE = \"c2c31d96[0-9a-f]*\"/const val CERTIFICATE = 
 # A way to add the test server without typing it.
 sed -i 's|^        store = Store(this)$|        store = Store(this)\n        intent.getStringExtra("testlink")?.let { store.add(it) }|' underpass/app/src/main/java/space/vortexmc/underpass/MainActivity.kt
 grep -q testlink underpass/app/src/main/java/space/vortexmc/underpass/MainActivity.kt
-# Every word of the torrent engine goes to the log, in this test build only.
+# Says what the sheet was told, in this test build only.
 python3 - <<'PY'
-p = "android/app/src/main/java/com/grabbit/android/engine/TorrentEngine.kt"
-s = open(p).read()
-log = """        opened.addListener(object : AlertListener {
-            override fun types(): IntArray? = null
-            override fun alert(alert: Alert<*>) {
-                android.util.Log.i("LT", alert.type().toString() + " " + alert.message())
-            }
-        })
-        opened.start(SessionParams(settings))"""
-s = s.replace("        opened.start(SessionParams(settings))", log)
-s = s.replace(".connectionsLimit(100)", ".connectionsLimit(100)\n            .setInteger(settings_pack.int_types.alert_mask.swigValue(), 0x7ff7bfff)")
-open(p, "w").write(s)
 p = "android/app/src/main/java/com/grabbit/android/ui/MainViewModel.kt"
 s = open(p).read()
 old = "val state = withContext(Dispatchers.IO) { downloadManager.underpass() }"
