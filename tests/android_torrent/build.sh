@@ -17,7 +17,7 @@ done
 (cd underpass && ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358" ABI=amd64 engine/build.sh >../engine.log 2>&1 \
   || { tail -30 ../engine.log; exit 1; })
 (cd underpass && "$HOME/gradle-9.9.4/bin/gradle" -q :app:assembleRelease -Pabi=x86_64)
-(cd android && "$HOME/gradle-8.14.3/bin/gradle" -q assembleRelease -PtestAbi=x86_64)
+(cd android && "$HOME/gradle-8.14.3/bin/gradle" -q assembleRelease -PtestAbi=x86_64 -PgrabbitVersion=9.9.9)
 SIGN="$ANDROID_HOME/build-tools/36.0.0/apksigner sign --ks test.jks --ks-pass pass:android"
 $SIGN --out u.apk underpass/app/build/outputs/apk/release/app-release-unsigned.apk
 $SIGN --out g.apk android/app/build/outputs/apk/release/app-release-unsigned.apk
