@@ -4,14 +4,14 @@ import com.grabbit.android.core.Categories
 import com.grabbit.android.core.Torrents
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.libtorrent4j.AlertListener
+import org.libtorrent4j.AnnounceEntry
+import org.libtorrent4j.Sha1Hash
 import org.libtorrent4j.Priority
 import org.libtorrent4j.SessionManager
 import org.libtorrent4j.SessionParams
@@ -111,22 +111,36 @@ class TorrentEngine(private val store: TorrentStore, private val scratch: File) 
         store.load(hash)?.let { return read(it) }
         return use(address) { session ->
             val folder = File(scratch, "$hash.metadata")
+            var handle: TorrentHandle? = null
             try {
-                var data: ByteArray? = null
-                // In short turns, so that a halt or a closed dialog is noticed.
-                for (turn in 0 until METADATA_TURNS) {
-                    currentCoroutineContext().ensureActive()
-                    if (halted) throw TunnelGone()
-                    folder.mkdirs()
-                    data = session.fetchMagnet(magnet, METADATA_TURN_S, folder)
-                    if (data != null) break
-                }
-                val found = data ?: throw TorrentException("Nobody sharing this torrent answered. Try again later.")
+                folder.mkdirs()
+                // Upload mode asks for the file list and fetches none of the files.
+                session.download(magnet, folder, TorrentFlags.APPLY_IP_FILTER.or_(TorrentFlags.UPLOAD_MODE))
+                val key = Sha1Hash.parseHex(hash)
+                val found = withTimeoutOrNull(METADATA_MS) {
+                    while (true) {
+                        if (halted) throw TunnelGone()
+                        handle = handle ?: session.find(key)
+                        handle?.takeIf { it.status().hasMetadata() }?.let { break }
+                        delay(POLL_MS)
+                    }
+                    torrentFileOf(handle!!)
+                } ?: throw TorrentException("Nobody sharing this torrent answered. Try again later.")
                 read(found).also { store.save(it.hash, found) }
             } finally {
+                handle?.let { runCatching { session.remove(it) } }
                 folder.deleteRecursively()
             }
         }
+    }
+
+    /** A .torrent file made of what the swarm sent: the info section, as it came. */
+    private fun torrentFileOf(handle: TorrentHandle): ByteArray {
+        val section = handle.torrentFile().swig().get_info_section()
+        val size = section.size().toInt()
+        if (size > Torrents.MAX_FILE) throw TorrentException("That torrent's file list is too large.")
+        val info = ByteArray(size) { section.at(it.toLong()) }
+        return "d4:info".toByteArray() + info + "e".toByteArray()
     }
 
     /**
@@ -158,7 +172,11 @@ class TorrentEngine(private val store: TorrentStore, private val scratch: File) 
             try {
                 while (true) {
                     if (halted || !alive()) throw TunnelGone()
-                    handle = handle ?: session.find(info.infoHash())
+                    if (handle == null) {
+                        handle = session.find(info.infoHash())
+                        // The file list from the swarm names no trackers; the magnet link does.
+                        handle?.let { added -> trackers(magnet).forEach { added.addTracker(AnnounceEntry(it)) } }
+                    }
                     val status = handle?.status()
                     if (status != null) {
                         if (status.errorCode().value != 0) {
@@ -267,6 +285,11 @@ class TorrentEngine(private val store: TorrentStore, private val scratch: File) 
         return (0 until found.size).map { TcpEndpoint(found[it]) }
     }
 
+    private fun trackers(magnet: String): List<String> {
+        val found = libtorrent.parse_magnet_uri(magnet, error_code()).trackers
+        return (0 until found.size).map { found[it] }
+    }
+
     private fun load(data: ByteArray): TorrentInfo = try {
         TorrentInfo.bdecode(data).also { require(it.isValid) }
     } catch (e: Exception) {
@@ -282,8 +305,7 @@ class TorrentEngine(private val store: TorrentStore, private val scratch: File) 
     companion object {
         private const val POLL_MS = 500L
         private const val FLUSH_MS = 20_000L
-        private const val METADATA_TURN_S = 20
-        private const val METADATA_TURNS = 9
+        private const val METADATA_MS = 180_000L
 
         /** Home and carrier networks: Underpass sends these around the tunnel, so no peer may be there. */
         val LOCAL = listOf(
