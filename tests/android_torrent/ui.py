@@ -9,6 +9,8 @@ import xml.etree.ElementTree as ET
 
 def nodes():
     for _ in range(5):
+        # A dump that fails leaves the last one behind, which would read as the screen still showing it.
+        subprocess.run(["adb", "shell", "rm", "-f", "/sdcard/ui.xml"], capture_output=True)
         subprocess.run(["adb", "shell", "uiautomator", "dump", "/sdcard/ui.xml"], capture_output=True)
         xml = subprocess.run(["adb", "exec-out", "cat", "/sdcard/ui.xml"], capture_output=True).stdout
         try:
