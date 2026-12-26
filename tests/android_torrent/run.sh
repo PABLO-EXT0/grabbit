@@ -125,6 +125,8 @@ for f in "episode 1.mp4" "episode 2.mp4" "notes.txt"; do
   check "$f arrived whole" '[ -n "$got" ] && [ "$want" = "$got" ]'
 done
 sleep 10
+adb pull "$folder" "$OUT/got" >/dev/null 2>&1
+python3 -I "$HERE/compare.py" "data/Test show" "$OUT/got" | tee "$OUT/compare.txt"
 check "no seeding: the seeder has no peer left" 'tail -n 1 "$OUT/seed.log" | grep -q "peers=0"'
 check "no packet ever left outside the tunnel" '[ "$(packets)" -eq "$control" ]'
 
