@@ -14,6 +14,7 @@ export function createLinkLoop({ ask, resolve, deliver, sleep, onIdle, pollMs = 
   const inflight = new Set();
   const cool = new Map(); // site -> { until (ms), delay (s) }: sites that said slow down
   let running = false;
+  let turn = Promise.resolve(); // one page is read at a time: a job's time limit starts at its turn
 
   const siteOf = (job) => {
     try {
@@ -31,7 +32,11 @@ export function createLinkLoop({ ask, resolve, deliver, sleep, onIdle, pollMs = 
     return wait;
   }
 
-  async function work(job) {
+  function work(job) {
+    turn = turn.then(() => handle(job)).catch((error) => console.warn("[grabbit]", error));
+  }
+
+  async function handle(job) {
     const site = siteOf(job);
     try {
       const left = (cool.get(site)?.until ?? 0) - now();
