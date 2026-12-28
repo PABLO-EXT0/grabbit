@@ -15,6 +15,7 @@ PENALTY_FACTOR = 2.0  # a limit multiplies the gap by this...
 SLOW_FACTOR = 1.5  # ...a slow reply by this
 MIN_PENALTY = 2.0  # seconds: the gap a host gets when the base is 0
 GAP_MAX = 60.0
+SLOW_GAP_MAX = 5.0  # slow replies alone never space starts further than this
 DECAY_AFTER = 5  # consecutive good replies before the gap shrinks one step
 DECAY_STEP = 0.5  # each step removes this fraction of the excess over the base
 SLOW_RATIO = 4.0  # a reply this many times the recent average is "slow"...
@@ -37,6 +38,7 @@ class _Host:
     samples: int = 0
     next_start: float = float("-inf")
     retry_until: float = float("-inf")
+    refused: bool = False  # widened by a refusal, not only by slow replies
 
 
 @dataclass
@@ -58,8 +60,10 @@ class HostPacer:
         return self.gap(host) > self.base_gap
 
     def cap(self, host: str) -> int | None:
-        """How many transfers the host may have at once: 1 while it is being backed off."""
-        return 1 if self.widened(host) else None
+        """How many transfers the host may have at once: 1 while it is backed off after a
+        refusal. A slow reply is no refusal: a busy connection answers slowly by itself."""
+        state = self.hosts.get(host)
+        return 1 if state and state.refused and self.widened(host) else None
 
     def started(self, host: str, now: float) -> None:
         """A request to the host starts now: the next one waits a jittered gap."""
@@ -78,6 +82,7 @@ class HostPacer:
         """The host said 429/403: widen the gap and keep away for Retry-After."""
         state = self._host(host)
         state.streak = 0
+        state.refused = True
         widened = max(self.gap(host) * PENALTY_FACTOR, MIN_PENALTY, self.base_gap)
         if retry_after:
             widened = max(widened, min(retry_after, GAP_MAX))
@@ -101,7 +106,8 @@ class HostPacer:
         state.samples += 1
         if slow:
             state.streak = 0
-            state.gap = min(max(self.gap(host) * SLOW_FACTOR, MIN_PENALTY, self.base_gap), GAP_MAX)
+            wider = max(self.gap(host) * SLOW_FACTOR, MIN_PENALTY, self.base_gap)
+            state.gap = min(wider, max(self.gap(host), self.base_gap, SLOW_GAP_MAX))
         else:
             self.success(host)
         return slow
@@ -115,3 +121,4 @@ class HostPacer:
         state.streak = 0
         excess = (state.gap - self.base_gap) * (1 - DECAY_STEP)
         state.gap = None if excess < 0.25 else self.base_gap + excess
+        state.refused = state.refused and state.gap is not None

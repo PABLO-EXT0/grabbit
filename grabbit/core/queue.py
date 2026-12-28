@@ -978,11 +978,6 @@ class JobQueue:
     def site_limited(self, site: str, retry_after: float | None = None) -> float:
         """The site said to slow down: wait Retry-After, else 30 s doubling to 10 min."""
         now = self._time()
-        if (left := self._cool_until.get(site, 0.0) - now) > 0:
-            # an answer to something asked before the break began: the same refusal, not a new one
-            if retry_after:
-                self._cool_until[site] = max(now + left, now + min(retry_after, COOL_MAX * 6))
-            return self._cool_until[site] - now
         delay = self._cool_delay.get(site, COOL_START)
         wait = min(max(retry_after, 1.0), COOL_MAX * 6) if retry_after else delay
         self._cool_until[site] = max(self._cool_until.get(site, 0.0), now + wait)
@@ -1138,7 +1133,9 @@ class JobQueue:
                 return
             if rate_limited:  # the site is busy, not the link bad: wait, don't count a failure
                 self._asked_at.pop(job_id, None)
-                self.site_limited(site_of(job), retry_after)
+                # an answer about something asked before the break began is the same refusal
+                if retry_after or not self.cooldown_left(site_of(job)):
+                    self.site_limited(site_of(job), retry_after)
                 self.db.update(job_id, link_state="need")
                 self.emit(job_id)
                 return
@@ -1214,7 +1211,8 @@ class JobQueue:
         if count > LIMIT_CAP:
             return False
         self._limited[job.id] = count
-        self.site_limited(site_of(job), retry)
+        if retry or not self.cooldown_left(site_of(job)):  # else counted already
+            self.site_limited(site_of(job), retry)
         fields = {"link_state": "need"} if job.link_state == "have" else {}
         self.db.update(job.id, only_if="running", status="queued", error=None, **fields)
         return True
