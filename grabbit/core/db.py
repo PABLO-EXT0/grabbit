@@ -483,6 +483,7 @@ def host_name(url: str | None) -> str:
 
 def _job(row: sqlite3.Row | dict) -> Job:
     fields = dict(row)
+    fields.pop("size_hint", None)  # Keep databases opened by 1.7.3–1.7.5 readable.
     try:
         fields["headers"] = dict(json.loads(fields["headers"]))
     except (ValueError, TypeError):  # one damaged row must not take the whole list with it
