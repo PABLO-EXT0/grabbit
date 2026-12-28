@@ -48,7 +48,8 @@ export function toMessage(item) {
     referer: kvs ? pageAddress(item.pageUrl ?? "") : referer(item.pageUrl ?? "", item.url),
     dedupe: kvs && item.pageUrl ? true : undefined, // the app skips a video it already has
     takeover: item.takeover, // moved over from the browser's own downloads
-    page_url: stream || kvs ? pageAddress(item.pageUrl ?? "") : "",
+    page_url: stream || kvs || item.kind === "video" ? pageAddress(item.pageUrl ?? "") : "",
+    size_hint: !stream && Number.isSafeInteger(item.size) && item.size > 0 ? item.size : undefined,
     user_agent: item.userAgent?.replace(UNSENDABLE, ""),
     cookies: item.cookies
       .map((c) => (c.name ? `${c.name}=${c.value}` : c.value))

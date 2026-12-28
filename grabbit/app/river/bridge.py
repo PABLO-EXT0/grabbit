@@ -48,6 +48,7 @@ class River(QObject):
     stateChanged = Signal()  # noqa: N815
     foundChanged = Signal()  # noqa: N815
     topChanged = Signal()  # noqa: N815
+    embeddedChanged = Signal()  # noqa: N815
     placeChanged = Signal()  # noqa: N815
     placeAsked = Signal(int)  # noqa: N815
     closerAsked = Signal(int)  # noqa: N815
@@ -65,6 +66,7 @@ class River(QObject):
         self._judged = True
         self._state = self._found = "{}"
         self._place = 1
+        self._embedded = False
 
     def _set(self, name: str, value) -> None:
         if getattr(self, f"_{name}") != value:
@@ -122,6 +124,12 @@ class River(QObject):
     state = Property(str, lambda self: self._state, notify=stateChanged)
     found = Property(str, lambda self: self._found, notify=foundChanged)
     place = Property(int, _get_place, _set_place, notify=placeChanged)
+    embedded = Property(
+        bool,
+        lambda self: self._embedded,
+        lambda self, v: self._set("embedded", v),
+        notify=embeddedChanged,
+    )
     tones = Property("QVariantList", lambda self: [list(t) for t in theme.TONES], constant=True)
     line = Property(QObject, lambda self: self._line, constant=True)
 

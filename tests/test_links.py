@@ -40,6 +40,36 @@ async def test_a_job_without_a_link_never_starts(manager, tmp_path):
     assert manager.get(job).link_state == "need"
 
 
+async def test_paused_site_does_not_get_browser_link_requests_and_resumes(manager, tmp_path):
+    job = waiting(manager, tmp_path)
+    await manager.pause_site("site.test")
+    assert manager.links_wanted() == []
+    assert manager.get(job).link_state == "need"
+    manager.resume_site("site.test")
+    assert [item.id for item in manager.links_wanted()] == [job]
+
+
+async def test_only_site_gate_blocks_unseen_future_sites_and_link_requests(manager, tmp_path):
+    alpha = waiting(manager, tmp_path, "alpha")
+    beta = manager.add(
+        "https://new-site.test/video/",
+        None,
+        tmp_path,
+        segments=1,
+        page_url="https://new-site.test/video/",
+        dedupe=True,
+        needs_link=True,
+    )
+    manager.set_only_site("site.test")
+    # Existing entries from another host are blocked too; this gate also applies to hosts
+    # that were not present when it was enabled.
+    assert [item.id for item in manager.links_wanted()] == [alpha]
+    assert manager.get(alpha).link_state == "asked"
+    assert manager.get(beta).link_state == "need"
+    manager.set_only_site(None)
+    assert {item.id for item in manager.links_wanted()} == {alpha, beta}
+
+
 async def test_the_link_starts_the_job_and_it_finishes(manager, file_server, tmp_path):
     job = waiting(manager, tmp_path)
     assert [j.id for j in manager.links_wanted()] == [job]
@@ -173,12 +203,38 @@ async def test_a_second_retry_is_held_back(manager, tmp_path):
     assert [j.id for j in manager.links_wanted()] == [job]
 
 
-async def test_a_site_whose_links_keep_failing_gets_a_break(manager, tmp_path):
+async def test_missing_browser_links_do_not_claim_site_rate_limiting(manager, tmp_path):
     jobs = [waiting(manager, tmp_path, str(n)) for n in range(8)]
     for job in jobs[:5]:
         manager.link_failed(job, "No video found on the page.")
+    assert manager._queue.cooldown_left("site.test") == 0
+    assert manager.links_wanted()
+
+
+async def test_retry_now_skips_only_local_missing_link_backoff(manager, tmp_path):
+    job = waiting(manager, tmp_path)
+    for _ in range(2):
+        manager.links_wanted()
+        manager.link_failed(job, "No video link found on the page.")
     assert manager.links_wanted() == []
+    assert manager.retry_link_now(job)
+    assert not manager.retry_link_now(job)
+    assert [j.id for j in manager.links_wanted()] == [job]
+
+
+async def test_retry_now_does_not_override_real_rate_limit(manager, tmp_path):
+    job = waiting(manager, tmp_path)
+    manager.links_wanted()
+    manager.link_failed(job, "http 429", rate_limited=True, retry_after=60)
+    assert not manager.retry_link_now(job)
     assert manager._queue.cooldown_left("site.test") > 0
+
+
+async def test_retry_now_does_not_override_auth_challenge(manager, tmp_path):
+    job = waiting(manager, tmp_path)
+    manager.links_wanted()
+    manager.link_failed(job, "Please sign in to confirm you're not a bot.")
+    assert not manager.retry_link_now(job)
 
 
 async def test_try_again_asks_for_a_new_link_instead_of_the_dead_one(manager, tmp_path):
@@ -245,3 +301,25 @@ async def test_the_browsers_silence_is_counted_until_it_asks(tmp_path):
         assert manager.browser_silence() >= 0.15  # the Windows clock ticks coarsely
         manager.links_wanted()
         assert manager.browser_silence() < 0.1
+
+
+async def test_user_supplied_direct_redirect_is_requested_only_at_start(
+    manager, make_server, tmp_path
+):
+    server = make_server({"clip.mp4": b"synthetic authorized file" * 1000})
+    direct = server.url("download?ticket=example")
+    server.redirects["download"] = server.url("clip.mp4")
+    manager._queue.hold(True)
+    job = manager.add(direct, None, tmp_path, segments=1, page_url=PAGE, size_hint=123456)
+    assert manager.get(job).url == direct
+    assert manager.get(job).page_url == PAGE
+    assert manager.get(job).size_hint == 123456
+    assert manager.get(job).size is None  # transfer still verifies size itself
+    assert manager.links_wanted() == []
+    await asyncio.sleep(0.1)
+    assert not server.requests
+    manager._queue.hold(False)
+    await until(lambda: manager.get(job).status == "done")
+    assert manager.get(job).size == len(server.files["clip.mp4"])
+    assert manager.get(job).page_url == PAGE
+    assert any(path.startswith("/download?") for _, path, _ in server.requests)

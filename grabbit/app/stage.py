@@ -304,7 +304,7 @@ class NowPage(QWidget):
         """Run the water only while somebody can see it."""
         Active = Qt.ApplicationState.ApplicationActive
         awake = (
-            self.isVisible()
+            (self.isVisible() or (self.glass is not None and self.glass.isVisible()))
             and not self.window().isMinimized()
             and QGuiApplication.applicationState() == Active
         )
@@ -610,6 +610,14 @@ class RiverLine(QWidget):
             for at, stop in enumerate(self.stops.values()):
                 stop.setChecked(along is not None and round(along) == at)
             self.update()
+
+    def snap(self, along: float | None) -> None:
+        """Stop an in-flight transition and synchronously select one place."""
+        self._way.stop()
+        self.along = None if along is None else float(along)
+        for at, stop in enumerate(self.stops.values()):
+            stop.setChecked(along is not None and round(along) == at)
+        self.update()
 
     def travel(self, to: float) -> None:
         """Float there by itself."""

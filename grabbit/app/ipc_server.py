@@ -325,6 +325,7 @@ def _add(service: AppService, message: dict) -> int:
         page_url=_text(message, "page_url") or None,
         dedupe=message.get("dedupe") is True,
         max_height=quality,
+        size_hint=message.get("size_hint") if not stream else None,
     )
 
 

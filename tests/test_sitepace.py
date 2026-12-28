@@ -132,7 +132,8 @@ async def test_a_site_refusing_everything_does_not_use_up_a_videos_tries(manager
     got = manager.get(job)
     assert got.status == "queued" and got.link_tries == 1
     assert q.paces.gap("site.test") == sitepace.FIRST_GAP
-    assert q.cooldown_left("site.test") > 0
+    # Learned conservative pacing is separate from an explicit HTTP rate limit.
+    assert q.cooldown_left("site.test") == 0
 
 
 async def test_a_dead_link_on_a_site_that_never_worked_still_fails(manager, tmp_path):

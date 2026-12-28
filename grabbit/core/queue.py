@@ -43,6 +43,8 @@ from .underpass import Underpass
 
 DEFAULT_MAX_JOBS = 3
 MAX_CONNECTIONS = 32  # the most segments one file is split into
+# The transport queues excess requests without changing the configured segment count.
+HTTP_CONNECTIONS_PER_JOB = 6
 POLL = 0.25  # how quickly changes made by other processes are noticed
 SITE_JOBS = 2  # page downloads (yt-dlp) at once: more soon meets a site's request limit
 FINISHED = {"done", "cancelled"}
@@ -53,7 +55,6 @@ LINK_TRIES = 3
 LINK_SILENCE = 300.0  # seconds without the extension before an expired link is given up on
 LINK_RETRY_GAP = 30.0  # before a video's second retry, doubling; the first goes behind the others
 BROWSER_GONE = 90.0  # a browser not heard from this long leaves its videos to another
-LINK_STRIKES = 5  # this many dead or unfound links from a site in a row: give it a break
 DB_WAIT = 30.0  # seconds nothing starts after the database could not be written
 EXPIRED = (401, 403, 404, 410)  # a signed link that stopped working
 LIMITED = (429, 503)  # the site asks us to slow down
@@ -205,14 +206,13 @@ class JobQueue:
         self._listening: float | None = None  # loop time its silence was first asked about
         self._waiting_since: dict[int, float] = {}  # job -> waiting for a fresh link since
         self._link_errors: dict[int, str] = {}  # job -> why its link stopped working
+        self._missing_link_jobs: set[int] = set()  # link miss may skip this job's local backoff
         # Several browsers (or profiles) can have the extension: each gets its own videos.
         self._queued_by: dict[int, str] = {}  # job -> the browser that queued it
         self._asked_of: dict[int, str] = {}  # job -> the browser now finding its link
         self._seen: dict[str, float] = {}  # browser -> loop time it last asked for work
         self._retry_at: dict[int, float] = {}  # job -> loop time before which it isn't asked again
         self._troubled: set[int] = set()  # asked for in vain: the others are asked for first
-        self._misses: dict[str, int] = {}  # site -> links in a row the browser could not find
-        self._expiries: dict[str, int] = {}  # site -> links in a row that did not work
         self._raw: str | None = None
         self.bucket = TokenBucket()  # the active profile's cap, for every job
         self.profile_buckets: dict[str, TokenBucket] = {}  # caps a site rule gave some jobs
@@ -613,19 +613,13 @@ class JobQueue:
         self._stand_ins.pop(job_id, None)
         self._retry_at.pop(job_id, None)
         self._troubled.discard(job_id)
+        self._missing_link_jobs.discard(job_id)
 
     def _held_back(self, job_id: int, tries: int) -> None:
         """Ask for the others first, and leave a longer gap each time this one fails again."""
         self._troubled.add(job_id)
         if tries > 1:
             self._retry_at[job_id] = self._time() + LINK_RETRY_GAP * 2 ** (tries - 2)
-
-    def _strike(self, strikes: dict[str, int], site: str, most: int = LINK_STRIKES) -> None:
-        """Link after link from one site going wrong: stop asking it for a while."""
-        strikes[site] = strikes.get(site, 0) + 1
-        if strikes[site] >= most:
-            del strikes[site]
-            self.site_limited(site)
 
     def rename(self, job_id: int, name: str) -> None:
         """Give a finished download's file a new name in the same folder, keeping its type."""
@@ -773,7 +767,8 @@ class JobQueue:
             self.torrents.halt()  # before anything else: no more traffic
         for job_id, task in self.tasks.items():
             with self._isolated(job_id):
-                stop = self.blocked or self.db.get(job_id).status != "running"
+                job = self.db.get(job_id)
+                stop = self.blocked or job.status != "running" or self._site_held(site_of(job))
                 if (stop or (cut and job_id in self._torrent_jobs)) and not task.cancelling():
                     task.cancel()
         if not self._save_failures():
@@ -816,6 +811,12 @@ class JobQueue:
         except Exception:
             log.warning("job %s: the queue could not handle it", job_id, exc_info=True)
 
+    def _site_held(self, site: str) -> bool:
+        host = normalize_host(site)
+        return host in self.settings.paused_sites or bool(
+            self.settings.only_site and host != self.settings.only_site
+        )
+
     def _claim(self):
         if self.blocked:
             return None
@@ -845,6 +846,8 @@ class JobQueue:
             while waiting:
                 priority, _, job_id, site, kind = heapq.heappop(waiting)
                 priority = -priority
+                if self._site_held(site):
+                    continue
                 if kind == "torrent" and not self.vpn.connected:
                     continue
                 if (limit := self.site_limit(site)) is not None and per_host.get(
@@ -893,7 +896,11 @@ class JobQueue:
         waiting = self.db.stale_links()
         self._waiting_since = {i: self._waiting_since.get(i, now) for i in waiting}
         for job_id, since in self._waiting_since.items():
-            if self.blocked or now - max(since, self._contact) < LINK_SILENCE:
+            if (
+                self.blocked
+                or self._site_held(site_of(self.db.get(job_id)))
+                or now - max(since, self._contact) < LINK_SILENCE
+            ):
                 continue
             reason = self._link_errors.pop(job_id, "The download link stopped working")
             message = (
@@ -1032,7 +1039,18 @@ class JobQueue:
         with self.db.transaction():
             running = self.db.list("running")
             asked = []
+            settings = self.settings
             for job in self.db.linking("asked"):
+                host = normalize_host(site_of(job))
+                if host in settings.paused_sites or (
+                    settings.only_site and host != settings.only_site
+                ):
+                    # The site gate changed while this browser request was outstanding.
+                    # Release it back to the queue; don't issue or keep stale page work.
+                    self.db.update(job.id, link_state="need")
+                    self._asked_at.pop(job.id, None)
+                    self._asked_of.pop(job.id, None)
+                    continue
                 if self.cooldown_left(site_of(job)):  # leave the site alone; ask again later
                     self.db.update(job.id, link_state="need")
                     self._asked_at.pop(job.id, None)
@@ -1056,12 +1074,16 @@ class JobQueue:
             for job_id, site in wanted:
                 if free <= 0:
                     break
+                host = normalize_host(site)
+                if host in settings.paused_sites or (
+                    settings.only_site and host != settings.only_site
+                ):
+                    continue
                 if now < self._retry_at.get(job_id, 0.0) or not self._site_ready(site, now):
                     continue
                 owner = self._queued_by.get(job_id, browser)
                 if owner != browser and now - self._seen.get(owner, float("-inf")) < BROWSER_GONE:
                     continue  # its own browser is around: leave it to that one
-                host = normalize_host(site)
                 if now - self._asked_last.get(site, float("-inf")) < self.paces.gap(site):
                     continue  # reading a page for its link counts with the site too
                 if (cap := self.pacer.cap(site)) and busy.get(host, 0) >= cap:
@@ -1098,7 +1120,7 @@ class JobQueue:
             # Not a measure of how fast the site answers: it is the browser reading a page, after
             # its turn behind the other videos. The extension paces those page reads itself.
             self._asked_at.pop(job_id, None)
-        self._misses.pop(site_of(job), None)
+        self._missing_link_jobs.discard(job_id)
         self._link_errors.pop(job_id, None)
         self.emit(job_id)
         self._wake.set()
@@ -1121,6 +1143,7 @@ class JobQueue:
                 return
             if rate_limited:  # the site is busy, not the link bad: wait, don't count a failure
                 self._asked_at.pop(job_id, None)
+                self._missing_link_jobs.discard(job_id)
                 self.site_limited(site_of(job), retry_after)
                 self.db.update(job_id, link_state="need")
                 self.emit(job_id)
@@ -1128,7 +1151,16 @@ class JobQueue:
             tries = job.link_tries + 1
             self._asked_at.pop(job_id, None)
             self._held_back(job_id, tries)
-            self._strike(self._misses, site_of(job))
+            # A missing browser link is a per-job failure, not a server rate limit.
+            # Only the explicit no-link error is eligible for the manual local retry.
+            if error.strip().lower() in (
+                "no video link found on the page.",
+                "no video found on the page.",
+                "no video found.",
+            ):
+                self._missing_link_jobs.add(job_id)
+            else:
+                self._missing_link_jobs.discard(job_id)
             if tries >= LINK_TRIES:
                 message = describe_link(error)
                 self.db.update(
@@ -1137,6 +1169,23 @@ class JobQueue:
             else:
                 self.db.update(job_id, link_state="need", link_tries=tries)
         self.emit(job_id)
+
+    def retry_link_now(self, job_id: int) -> bool:
+        """Skip a local missing-link delay without clearing any site pacing."""
+        job = self.db.get(job_id)
+        if (
+            job.status != "queued"
+            or job.link_state != "need"
+            or job_id not in self._missing_link_jobs
+            or not job.page_url
+        ):
+            return False
+        self._missing_link_jobs.discard(job_id)
+        self._retry_at.pop(job_id, None)
+        self._troubled.discard(job_id)
+        self._wake.set()
+        self.emit(job_id)
+        return True
 
     def _link_expired(self, job: Job, error: Exception) -> bool:
         """Put a browser-linked job back to waiting when its link stopped working."""
@@ -1180,9 +1229,7 @@ class JobQueue:
         )
         self._link_errors[job.id] = f"The download link stopped working (HTTP {status})"
         self._held_back(job.id, tries)
-        # Still refused after a break: two more are enough to take the next one.
-        again = refusing and site in self._cool_delay
-        self._strike(self._expiries, site, 2 if again else LINK_STRIKES)
+        # A stale link is a per-job failure, not an explicit site rate limit.
         log.info("job %s: link expired (HTTP %s), asking the browser again", job.id, status)
         return True
 
@@ -1202,12 +1249,18 @@ class JobQueue:
 
     async def _run(self, job: Job, lock) -> None:
         log.info("job %s started (%s)", job.id, job.kind)
-        limits = httpx.Limits(max_connections=None, max_keepalive_connections=None)
+        limits = httpx.Limits(
+            max_connections=HTTP_CONNECTIONS_PER_JOB,
+            max_keepalive_connections=HTTP_CONNECTIONS_PER_JOB,
+        )
         try:
             job = self._with_cookies(job)
             if not _saved(job):  # else a crash hit between the last rename and saying so
                 _check_folder(job)
-                async with httpx.AsyncClient(timeout=self.timeout, limits=limits) as client:
+                # Pool waiting is deliberate backpressure, not a connection failure. Keep
+                # connect/read/write timeouts, and let cancellation interrupt pool waiters.
+                timeout = httpx.Timeout(self.timeout, pool=None)
+                async with httpx.AsyncClient(timeout=timeout, limits=limits) as client:
                     engines = {
                         "file": download,
                         "stream": download_stream,
@@ -1319,7 +1372,6 @@ class JobQueue:
         log.info("job %s done: %s", job_id, path)
         site = site_of(job)
         self.site_ok(site)
-        self._expiries.pop(site, None)
         self._refusals.pop(site, None)
         self.paces.good(site)
         self._forget_trouble(job_id)
