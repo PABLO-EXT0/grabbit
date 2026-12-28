@@ -22,7 +22,7 @@ from grabbit.core.toolbox import toolbox
 from grabbit.core.torrent import TorrentError
 from grabbit.host.host import request
 
-from . import ipc_server, opened, theme
+from . import ipc_server, opened, stability, theme
 from .service import AppService, Settings
 from .tray import ICON, Tray, app_icon
 from .updates import Updater
@@ -138,6 +138,7 @@ def _log_to_file() -> None:
         logging.basicConfig(level=logging.INFO)  # to the terminal too
     try:
         setup_logging(data_dir() / "logs" / "grabbit.log")
+        stability.record_crashes(data_dir() / "logs" / "crash.log")
     except OSError:  # a full or read-only disk must not keep the app from starting
         log.warning("cannot write the log file", exc_info=True)
     sys.excepthook = lambda *error: log.critical("unhandled error", exc_info=error)
@@ -157,6 +158,8 @@ def main() -> int:
     first_theme(app)
     loop = qasync.QEventLoop(app)
     asyncio.set_event_loop(loop)
+    stability.close_abandoned_responses(loop)
+    collector = stability.MainThreadCollector()
     with loop:
         stop = asyncio.Event()
         with suppress(NotImplementedError):  # not available on Windows
@@ -167,6 +170,8 @@ def main() -> int:
         torrents = [m for m in map(opened.request, sys.argv[1:]) if m]
         app_run = run(Manager(), settings, stop, background=background, torrents=torrents)
         loop.run_until_complete(app_run)
+        loop.run_until_complete(loop.shutdown_asyncgens())
+    collector.close()
     return 0
 
 

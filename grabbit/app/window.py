@@ -1589,16 +1589,21 @@ class MainWindow(QMainWindow):
                 if time.monotonic() - last_check >= files_every:
                     last_check = time.monotonic()
                     await self.check_files()
+                shown = time.monotonic()
                 try:
                     self.refresh()
                 except sqlite3.OperationalError:  # e.g. database busy; try again shortly
                     log.warning("refresh failed", exc_info=True)
+                cost = time.monotonic() - shown
                 # Polling as well: other processes change jobs without sending us events.
                 while not queue_events.empty():
                     self.queue_event(queue_events.get_nowait())
                 try:
                     event = await asyncio.wait_for(events.get(), interval)
                     self.events[event.job_id] = event
+                    # Every download reports twice a second. Redrawing for each report kept a
+                    # long list's window busy all the time from about seven downloads on.
+                    await asyncio.sleep(shown + max(interval, 4 * cost) - time.monotonic())
                     while not events.empty():
                         event = events.get_nowait()
                         self.events[event.job_id] = event
@@ -2154,7 +2159,9 @@ class MainWindow(QMainWindow):
     def _selected(self, allowed: set[str] | None = None) -> list[int]:
         rows = sorted(index.row() for index in self.table.selectionModel().selectedRows())
         ids = [self._id(row) for row in rows if not self.table.isRowHidden(row)]
-        return [i for i in ids if allowed is None or self.statuses.get(i) in allowed]
+        # a removed job's row is still selected while the table catches up
+        ids = [i for i in ids if i in self.statuses]
+        return [i for i in ids if allowed is None or self.statuses[i] in allowed]
 
     def _update_actions(self) -> None:
         if not hasattr(self, "settings_action"):  # selection signals during construction
