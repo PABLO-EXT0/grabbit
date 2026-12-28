@@ -383,6 +383,49 @@ class JobQueue:
                 continue
         return resumed
 
+    def move(self, job_ids: list[int], where: str, among: list[int] | None = None) -> None:
+        """Change when waiting and paused downloads get their turn.
+
+        `where` is "up", "down", "top" or "bottom". `among` is what the user sees: the moved
+        ones change places only with those, so a list filtered to one site reorders that site."""
+        if where not in ("up", "down", "top", "bottom"):
+            raise ValueError(f"can't move {where!r}")
+        self.refresh_settings()
+        order = self.settings.site_order
+
+        def turn(job: Job) -> tuple[int, int]:  # among equal priorities
+            return site_rank(site_of(job), order), job.id
+
+        picked = set(job_ids)
+        with self.db.transaction():
+            line = [j for j in self.db.list() if j.status in ("queued", "paused")]
+            line.sort(key=lambda j: (-j.priority, *turn(j)))
+            seen = None if among is None else set(among)
+            slots = [i for i, j in enumerate(line) if seen is None or j.id in seen]
+            part = [line[i] for i in slots]
+            if where in ("top", "bottom"):
+                part.sort(key=lambda j: (j.id in picked) == (where == "bottom"))
+            else:
+                step = 1 if where == "up" else -1
+                for i in range(len(part))[::step]:
+                    other = i - step
+                    if not 0 <= other < len(part):
+                        continue
+                    if part[i].id in picked and part[other].id not in picked:
+                        part[i], part[other] = part[other], part[i]
+            for slot, job in zip(slots, part, strict=True):
+                line[slot] = job
+            # As few different priorities as give this order: the queue looks at the first
+            # job of each priority and site, and new downloads (priority 0) stay at the end.
+            priority, later = 0, None
+            for job in reversed(line):
+                if later is not None and turn(job) > later:
+                    priority += 1
+                later = turn(job)
+                if job.priority != priority:
+                    self.db.update(job.id, priority=priority)
+        self._wake.set()
+
     async def resume_only_site(self, site: str) -> tuple[int, int]:
         target = normalize_host(site)
         resumed = 0

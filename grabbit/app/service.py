@@ -337,6 +337,9 @@ class AppService:
     def resume_many(self, job_ids: list[int]) -> int:
         return self.manager.resume_many(job_ids)
 
+    def move(self, job_ids: list[int], where: str, among: list[int]) -> None:
+        self.manager.move(job_ids, where, among)
+
     async def resume_only_site(self, site: str) -> tuple[int, int]:
         return await self.manager.resume_only_site(site)
 
