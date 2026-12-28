@@ -128,8 +128,8 @@ export async function askApp(message) {
 
 /** The file's link for a waiting job, as the app wants it (Referer = the video page). */
 export function linkMessage(id, item) {
-  const { url, referer, user_agent, cookies } = toMessage(item);
+  const { url, referer, user_agent, cookies, size_hint } = toMessage(item);
   return Object.fromEntries(
-    Object.entries({ type: "link", id, url, referer, user_agent, cookies }).filter(([, v]) => v),
+    Object.entries({ type: "link", id, url, referer, user_agent, cookies, size_hint }).filter(([, v]) => v),
   );
 }

@@ -1,6 +1,8 @@
 // The real background.js against a stubbed browser.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createServer } from "node:http";
+import "../kvs.js";
 
 const listeners = {};
 const event = (name) => ({ addListener: (fn) => (listeners[name] ??= []).push(fn), removeListener() {} });
@@ -143,4 +145,199 @@ test("videos that start waiting later are picked up, without opening a closed ap
   emit("alarm", { name: "links-watch" });
   for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
   assert.ok(native.some((m) => m.type === "links_wanted" && !m.peek), "the loop asked for jobs");
+});
+
+test("playlist capture uses a same-page response from one inactive localhost tab and preserves size", async (t) => {
+  const body = Buffer.alloc(64, 0x41);
+  let pageStatus = 200;
+  let mediaStatus = 206;
+  let includeMedia = true;
+  const server = createServer((req, res) => {
+    if (req.url === "/remote_control.php?sample=1") {
+      res.writeHead(mediaStatus, {
+        "content-type": "video/mp4",
+        "content-range": "bytes 0-63/131072",
+        "content-length": body.length,
+        ...(mediaStatus === 429 ? { "retry-after": "4" } : {}),
+      });
+      res.end(body);
+      return;
+    }
+    res.writeHead(pageStatus, { "content-type": "text/html" });
+    res.end(pageStatus === 200 ? "<html>synthetic sample page</html>" : "<html>synthetic restriction</html>");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const listingUrl = `${origin}/videos/`;
+  const pageUrl = `${origin}/video/1`;
+  const mediaUrl = `${origin}/remote_control.php?sample=1`;
+  const tabStates = new Map([
+    [1, { id: 1, url: pageUrl, title: "Synthetic sample", status: "complete", active: true, windowId: 7, incognito: false }],
+  ]);
+  const created = [];
+  const createdTabs = [];
+  const tabMessages = [];
+  const checkPages = [];
+  const cookieLookups = [];
+  chrome.extension = { inIncognitoContext: false };
+  chrome.cookies = {
+    getAllCookieStores: async () => [{ id: "normal-store", tabIds: [1] }, { id: "private-container", tabIds: [2, 90] }],
+    getAll: async (filter) => (cookieLookups.push(filter), []),
+  };
+  chrome.tabs.get = async (id) => tabStates.get(id) ?? null;
+  chrome.tabs.create = async (options) => {
+    const tab = { id: 90, url: options.url, title: "Synthetic sample", status: "complete", active: options.active, windowId: options.windowId ?? 7, incognito: !!chrome.extension.inIncognitoContext, cookieStoreId: options.cookieStoreId };
+    created.push({ ...options });
+    createdTabs.push({ ...tab });
+    tabStates.set(tab.id, tab);
+    return tab;
+  };
+  chrome.tabs.update = async (id, patch) => {
+    const tab = tabStates.get(id);
+    Object.assign(tab, patch, { status: "loading" });
+    const page = await fetch(pageUrl);
+    await page.arrayBuffer();
+    emit("headers", { url: pageUrl, tabId: id, type: "main_frame", method: "GET", statusCode: page.status, responseHeaders: [...page.headers].map(([name, value]) => ({ name, value })) });
+    tab.status = "complete";
+    if (includeMedia) {
+      const response = await fetch(mediaUrl, { headers: { range: "bytes=0-63" } });
+      await response.arrayBuffer();
+      emit("headers", { url: mediaUrl, tabId: id, documentUrl: pageUrl, type: "media", method: "GET", statusCode: response.status, responseHeaders: [...response.headers].map(([name, value]) => ({ name, value })) });
+    }
+    await settled();
+    return tab;
+  };
+  chrome.tabs.remove = async (id) => tabStates.delete(id);
+  chrome.tabs.sendMessage = async (id, message) => {
+    tabMessages.push({ id, message });
+    if (message.type === "kvsCheckPage") return (checkPages.push(message.url), { ok: true });
+    return message.type === "kvsResolveLink" ? { url: mediaUrl, title: "Synthetic sample", filename: "sample.mp4" } : undefined;
+  };
+  chrome.tabs.query = async () => [];
+
+  const capture = async (tabId) => {
+    const response = await fetch(mediaUrl, { headers: { range: "bytes=0-63" } });
+    await response.arrayBuffer();
+    emit("headers", { url: mediaUrl, tabId, documentUrl: pageUrl, type: "media", method: "GET", statusCode: response.status, responseHeaders: [...response.headers].map(([name, value]) => ({ name, value })) });
+    await settled();
+  };
+  await capture(1);
+
+  // The popup entry point downloads the already captured item through the normal native add path.
+  native.length = 0;
+  app = async () => ({ ok: true });
+  assert.deepEqual(await popup({ type: "download", tabId: 1, url: mediaUrl }), { ok: true });
+  const popupAdd = native.find((message) => message.type === "add");
+  assert.equal(popupAdd.url, mediaUrl);
+  assert.equal(popupAdd.page_url, pageUrl);
+  assert.equal(popupAdd.size_hint, 131072);
+
+  // K.queueAll is the same helper called by the content Download all videos action.
+  tabStates.delete(1);
+  delete session["tab:1"];
+  chrome.extension.inIncognitoContext = true;
+  tabStates.set(2, { id: 2, url: listingUrl, title: "Synthetic playlist", status: "complete", active: true, windowId: 7, incognito: true, cookieStoreId: "private-container" });
+  native.length = 0;
+  let waiting = true;
+  let activeJobId = 44;
+  let offered = false;
+  const nativeTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms, ...args) => nativeTimeout(fn, ms === 3000 ? 30 : ms, ...args);
+  t.after(() => { globalThis.setTimeout = nativeTimeout; });
+  t.after(() => { waiting = false; });
+  app = async (message) => {
+    if (message.type === "add_many") return { ok: true, results: [{ ok: true, id: activeJobId }] };
+    if (message.type === "links_wanted" && message.peek) return { ok: true, waiting: waiting ? 1 : 0 };
+    if (message.type === "links_wanted") {
+      const jobs = waiting && !offered ? [{ id: activeJobId, page_url: pageUrl, title: "Synthetic sample" }] : [];
+      offered ||= jobs.length > 0;
+      return { ok: true, waiting: jobs.length ? 1 : 0, jobs };
+    }
+    if (message.type === "link") return (waiting = false, { ok: true });
+    if (message.type === "link_failed") return (waiting = false, { ok: true });
+    return { ok: true };
+  };
+  const canQueue = await new Promise((resolve) => emit("message", { type: "kvsCanQueue" }, { url: listingUrl, tab: tabStates.get(2) }, resolve));
+  assert.equal(canQueue.queue, true);
+  const queued = await globalThis.GrabbitKVS.queueAll([{ id: "sample", url: pageUrl, title: "Synthetic sample" }], {
+    sendMany: (items) => new Promise((resolve) => emit("message", { type: "kvsQueueMany", items }, { url: listingUrl, tab: tabStates.get(2) }, resolve)),
+    sleep: async () => {},
+  });
+  assert.deepEqual([queued.sent, queued.failed], [1, 0]);
+  for (let i = 0; i < 30 && waiting; i++) await settled();
+
+  assert.equal(created.length, 1, "one inactive page tab was opened for the scheduled video");
+  assert.equal(created[0].active, false);
+  assert.equal(created[0].windowId, 7);
+  assert.equal(created[0].cookieStoreId, "private-container");
+  assert.equal(createdTabs[0].incognito, true);
+  assert.equal(tabStates.has(90), false, "the temporary tab was removed after capture");
+  assert.ok(cookieLookups.some((filter) => filter.storeId === "private-container"), "fresh candidate cookies use the originating private container");
+  assert.deepEqual(checkPages, [pageUrl]);
+  const jobs = native.filter((message) => message.type === "add_many");
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].items[0].page_url, pageUrl);
+  const requests = native.filter((message) => message.type === "links_wanted" && !message.peek);
+  assert.ok(requests.length > 0);
+  assert.ok(requests.every((message) => message.capture_ahead === true));
+  const link = native.find((message) => message.type === "link");
+  assert.ok(link, JSON.stringify(native));
+  assert.equal(link.url, mediaUrl);
+  assert.equal(link.referer, pageUrl);
+  assert.equal(link.size_hint, 131072);
+  assert.ok(!tabMessages.some(({ message }) => message.type === "kvsResolveLink"), "an available response candidate skipped deferred page resolution");
+
+  const queueOne = async () => {
+    waiting = true;
+    offered = false;
+    const result = await globalThis.GrabbitKVS.queueAll([{ id: String(activeJobId), url: pageUrl, title: "Synthetic sample" }], {
+      sendMany: (items) => new Promise((resolve) => emit("message", { type: "kvsQueueMany", items }, { url: listingUrl, tab: tabStates.get(2) }, resolve)),
+      sleep: async () => {},
+    });
+    assert.deepEqual([result.sent, result.failed], [1, 0]);
+    for (let i = 0; i < 50 && waiting; i++) await settled();
+  };
+
+  // A true access restriction is reported once and does not fall through to a second page read.
+  native.length = 0;
+  tabMessages.length = 0;
+  activeJobId = 45;
+  pageStatus = 403;
+  includeMedia = false;
+  await queueOne();
+  const denied = native.filter((message) => message.type === "link_failed");
+  assert.equal(denied.length, 1);
+  assert.match(denied[0].error, /403/);
+  assert.ok(!tabMessages.some(({ message }) => message.type === "kvsResolveLink"));
+
+  // A genuine miss in captured responses uses one fresh page resolver against the already loaded tab.
+  native.length = 0;
+  tabMessages.length = 0;
+  activeJobId = 47;
+  pageStatus = 200;
+  mediaStatus = 206;
+  includeMedia = false;
+  await queueOne();
+  const fallback = native.find((message) => message.type === "link");
+  assert.ok(fallback, JSON.stringify(native));
+  assert.equal(fallback.url, mediaUrl);
+  assert.equal(fallback.referer, pageUrl);
+  assert.equal(fallback.size_hint, undefined);
+  assert.equal(tabMessages.filter(({ message }) => message.type === "kvsResolveLink").length, 1);
+
+  // A server throttle carries Retry-After to the app and is not retried by this browser loop.
+  native.length = 0;
+  tabMessages.length = 0;
+  activeJobId = 46;
+  pageStatus = 200;
+  mediaStatus = 429;
+  includeMedia = true;
+  await queueOne();
+  const throttled = native.filter((message) => message.type === "link_failed");
+  assert.equal(throttled.length, 1);
+  assert.equal(throttled[0].reason, "rate_limited");
+  assert.equal(throttled[0].retry_after, 4);
+  assert.ok(!tabMessages.some(({ message }) => message.type === "kvsResolveLink"));
 });

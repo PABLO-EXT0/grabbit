@@ -17,12 +17,18 @@ function page({ href = "https://s.test/a", answers = {}, kvs } = {}) {
     style: {},
     dataset: {},
     children: [],
+    listeners: new Map(),
     isConnected: false,
     offsetWidth: 150,
     offsetHeight: 44,
-    attachShadow: () => element("shadow"),
+    attachShadow() { return (this.shadow = element("shadow")); },
+    matches: () => false,
+    addEventListener(type, fn) { this.listeners.set(type, [...(this.listeners.get(type) ?? []), fn]); },
+    async dispatch(type, event = {}) {
+      const e = { preventDefault() {}, stopPropagation() {}, isTrusted: true, ...event };
+      for (const fn of this.listeners.get(type) ?? []) await fn(e);
+    },
     setAttribute() {},
-    addEventListener() {},
     append(...nodes) {
       for (const node of nodes) node.isConnected = true;
       this.children.push(...nodes);
@@ -42,10 +48,12 @@ function page({ href = "https://s.test/a", answers = {}, kvs } = {}) {
     querySelector: () => null,
     querySelectorAll: (selector) => (selector === "video" ? videos : selector === "*" ? (walks++, []) : []),
   };
+  document.documentElement.outerHTML = "<html>synthetic listing</html>";
+  const url = new URL(href);
   const context = {
     URL,
     document,
-    location: { href, pathname: "/a", hostname: "s.test", origin: "https://s.test" },
+    location: { href, pathname: url.pathname, hostname: url.hostname, origin: url.origin },
     history: { replaceState() {} },
     GrabbitKVS: kvs,
     innerHeight: 800,
@@ -81,6 +89,7 @@ function page({ href = "https://s.test/a", answers = {}, kvs } = {}) {
     element,
     walks: () => walks,
     buttons: () => document.documentElement.children.length,
+    document,
     mutate: (node) => observer([{ type: "childList", target: document.documentElement, addedNodes: [node], removedNodes: [] }]),
     runSoon: () => timeouts.splice(0).forEach((t) => t.ms === 300 && t.fn()),
   };
@@ -134,4 +143,31 @@ test("a page the app opened sends its qualities by itself, then the chosen video
   assert.deepEqual([...p.sent.find((m) => m.type === "askQualities").heights], [1080, 480]);
   assert.equal(p.sent.find((m) => m.type === "kvsAdd").item.url, clip.url);
   assert.ok(p.sent.some((m) => m.type === "askPicked" && m.done === true));
+});
+
+test("the real listing button checks queue support then sends all pages through kvsQueueMany", async () => {
+  const sent = [];
+  const kvs = {
+    LIMITS: { videos: 500, pages: 100, pauseMs: 0 },
+    isListingPath: () => true,
+    isListing: () => true,
+    videoLinks: () => [{ id: "sample", url: "https://s.test/videos/one/", title: "Sample" }],
+    pagers: () => [],
+    queueAll: async (links, { sendMany }) => {
+      const response = await sendMany(links);
+      return { sent: response.ok ? 1 : 0, skipped: 0, failed: response.ok ? 0 : 1, error: response.error ?? "" };
+    },
+  };
+  const p = page({
+    href: "https://s.test/videos/",
+    kvs,
+    answers: { kvsCanQueue: [{ ok: true, queue: true }], kvsQueueMany: [{ ok: true }] },
+  });
+  const place = p.timeouts.filter((timeout) => timeout.ms === 500);
+  place.forEach((timeout) => timeout.fn());
+  const button = p.document.documentElement.children[0].shadow.children[0];
+  await button.dispatch("click"); // discover the listed videos
+  await button.dispatch("click"); // confirm and queue them
+  assert.deepEqual(p.sent.map((message) => message.type), ["count", "kvsCanQueue", "kvsQueueMany"]);
+  assert.equal(JSON.stringify(p.sent[2].items), JSON.stringify([{ id: "sample", url: "https://s.test/videos/one/", title: "Sample" }]));
 });

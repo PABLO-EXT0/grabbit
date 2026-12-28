@@ -142,7 +142,13 @@ def _answer(service: AppService, show, playlist, line: bytes, torrent=None) -> d
         if kind == "links_wanted":  # jobs waiting for the browser to find their file's link
             manager = service.manager
             browser = _text(message, "client")
-            jobs = [] if message.get("peek") is True else manager.links_wanted(browser)
+            jobs = (
+                []
+                if message.get("peek") is True
+                else manager.links_wanted(
+                    browser, capture_ahead=message.get("capture_ahead") is True
+                )
+            )
             return {
                 "ok": True,
                 "waiting": manager.links_waiting(),
@@ -225,7 +231,9 @@ def _link(service: AppService, message: dict) -> None:
     ):
         if value := _text(message, field):
             headers[name] = value
-    service.manager.attach_link(_job_id(message), _text(message, "url"), headers)
+    service.manager.attach_link(
+        _job_id(message), _text(message, "url"), headers, size_hint=message.get("size_hint")
+    )
 
 
 def _status(service: AppService, message: dict) -> dict:

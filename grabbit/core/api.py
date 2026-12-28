@@ -514,9 +514,9 @@ class Manager:
         """Remember which browser queued a video waiting for its link."""
         self._queue.queued_by(job_id, browser)
 
-    def links_wanted(self, browser: str = "") -> list[Job]:
-        """Jobs the browser should send a link for now (at most `max_jobs` in flight)."""
-        return self._queue.links_wanted(browser)
+    def links_wanted(self, browser: str = "", *, capture_ahead: bool = False) -> list[Job]:
+        """Jobs the browser should find links for, optionally one ahead of full transfers."""
+        return self._queue.links_wanted(browser, capture_ahead=capture_ahead)
 
     def browser_silence(self) -> float:
         """Seconds the extension has been silent; 0 when that can't be told."""
@@ -529,11 +529,20 @@ class Manager:
         """How many jobs still wait for the browser's link."""
         return self._db.count("queued", ("need", "asked"))
 
-    def attach_link(self, job_id: int, url: str, headers: Mapping[str, str] | None = None) -> None:
+    def attach_link(
+        self,
+        job_id: int,
+        url: str,
+        headers: Mapping[str, str] | None = None,
+        *,
+        size_hint: int | None = None,
+    ) -> None:
         """Give a waiting job the file's own address; it starts as soon as a slot is free."""
         if _web_url(url) is None:
             raise ValueError("only http and https URLs can be downloaded")
-        self._queue.attach_link(job_id, url, _clean_headers(headers))
+        if type(size_hint) is not int or not 0 < size_hint <= (2**53 - 1):
+            size_hint = None
+        self._queue.attach_link(job_id, url, _clean_headers(headers), size_hint=size_hint)
 
     def link_failed(
         self,
