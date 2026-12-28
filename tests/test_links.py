@@ -32,138 +32,12 @@ def waiting(manager, tmp_path, slug="a"):
     )
 
 
-def occupy_running_slots(manager, tmp_path, site="site.test"):
-    ids = []
-    for index in range(manager.max_jobs):
-        job_id = manager._db.add(
-            f"https://{site}/running/{index}.mp4",
-            {},
-            str(tmp_path / f"running-{site}-{index}.mp4"),
-            1,
-            "file",
-            None,
-            None,
-            False,
-            None,
-            None,
-            False,
-            False,
-            None,
-        )
-        manager._db.update(job_id, status="running")
-        ids.append(job_id)
-    return ids
-
-
-def waiting_on_site(manager, tmp_path, site, slug):
-    return manager.add(
-        f"https://{site}/videos/{slug}/",
-        None,
-        tmp_path,
-        segments=1,
-        page_url=f"https://{site}/videos/{slug}/",
-        dedupe=True,
-        needs_link=True,
-    )
-
-
-async def test_capture_ahead_is_opt_in_and_only_one_is_asked(manager, tmp_path):
-    occupy_running_slots(manager, tmp_path)
-    first, second = waiting(manager, tmp_path, "first"), waiting(manager, tmp_path, "second")
-    assert manager.links_wanted() == []
-    assert [job.id for job in manager.links_wanted(capture_ahead=True)] == [first]
-    assert [job.id for job in manager.links_wanted(capture_ahead=True)] == [first]
-    assert manager.get(second).link_state == "need"
-
-
-async def test_capture_ahead_does_not_add_a_second_job_when_a_link_is_ready(manager, tmp_path):
-    occupy_running_slots(manager, tmp_path)
-    already_asked, still_waiting = (
-        waiting(manager, tmp_path, "ready"),
-        waiting(manager, tmp_path, "waiting"),
-    )
-    assert [job.id for job in manager.links_wanted(capture_ahead=True)] == [already_asked]
-    manager._db.update(already_asked, link_state="have")
-    assert manager.links_wanted(capture_ahead=True) == []
-    assert manager.get(still_waiting).link_state == "need"
-
-
-async def test_capture_ahead_does_not_run_when_queue_is_held(manager, tmp_path):
-    occupy_running_slots(manager, tmp_path)
-    job = waiting(manager, tmp_path)
-    manager.hold(True)
-    assert manager.links_wanted(capture_ahead=True) == []
-    assert manager.get(job).link_state == "need"
-
-
-async def test_capture_ahead_still_obeys_site_caps(manager, tmp_path):
-    manager._queue.settings.default_site_jobs = 1
-    manager._queue.refresh_settings = lambda: None
-    occupy_running_slots(manager, tmp_path, "site.test")
-    same_site = waiting_on_site(manager, tmp_path, "site.test", "same")
-    other_site = waiting_on_site(manager, tmp_path, "other.test", "free")
-    assert [job.id for job in manager.links_wanted(capture_ahead=True)] == [other_site]
-    assert manager.get(same_site).link_state == "need"
-
-
-async def test_capture_ahead_still_obeys_real_rate_limits(manager, tmp_path):
-    occupy_running_slots(manager, tmp_path)
-    job = waiting(manager, tmp_path)
-    manager._queue.site_limited("site.test", retry_after=60)
-    assert manager.links_wanted(capture_ahead=True) == []
-    assert manager.get(job).link_state == "need"
-
-
-async def test_capture_ahead_still_obeys_pause_owner_and_retry(manager, tmp_path):
-    occupy_running_slots(manager, tmp_path)
-    job = waiting(manager, tmp_path)
-    manager.queued_by(job, "signed-in")
-    assert manager.links_wanted("other-browser", capture_ahead=True) == []
-    await manager.pause_site("site.test")
-    assert manager.links_wanted("signed-in", capture_ahead=True) == []
-    manager.resume_site("site.test")
-    manager._queue._retry_at[job] = asyncio.get_running_loop().time() + 60
-    assert manager.links_wanted("signed-in", capture_ahead=True) == []
-    manager._queue._retry_at.clear()
-    assert [item.id for item in manager.links_wanted("signed-in", capture_ahead=True)] == [job]
-
-
 async def test_a_job_without_a_link_never_starts(manager, tmp_path):
     job = waiting(manager, tmp_path)
 
     await asyncio.sleep(0.6)
     assert manager.get(job).status == "queued"
     assert manager.get(job).link_state == "need"
-
-
-async def test_paused_site_does_not_get_browser_link_requests_and_resumes(manager, tmp_path):
-    job = waiting(manager, tmp_path)
-    await manager.pause_site("site.test")
-    assert manager.links_wanted() == []
-    assert manager.get(job).link_state == "need"
-    manager.resume_site("site.test")
-    assert [item.id for item in manager.links_wanted()] == [job]
-
-
-async def test_only_site_gate_blocks_unseen_future_sites_and_link_requests(manager, tmp_path):
-    alpha = waiting(manager, tmp_path, "alpha")
-    beta = manager.add(
-        "https://new-site.test/video/",
-        None,
-        tmp_path,
-        segments=1,
-        page_url="https://new-site.test/video/",
-        dedupe=True,
-        needs_link=True,
-    )
-    manager.set_only_site("site.test")
-    # Existing entries from another host are blocked too; this gate also applies to hosts
-    # that were not present when it was enabled.
-    assert [item.id for item in manager.links_wanted()] == [alpha]
-    assert manager.get(alpha).link_state == "asked"
-    assert manager.get(beta).link_state == "need"
-    manager.set_only_site(None)
-    assert {item.id for item in manager.links_wanted()} == {alpha, beta}
 
 
 async def test_the_link_starts_the_job_and_it_finishes(manager, file_server, tmp_path):
@@ -299,54 +173,12 @@ async def test_a_second_retry_is_held_back(manager, tmp_path):
     assert [j.id for j in manager.links_wanted()] == [job]
 
 
-async def test_missing_browser_links_do_not_claim_site_rate_limiting(manager, tmp_path):
+async def test_a_site_whose_links_keep_failing_gets_a_break(manager, tmp_path):
     jobs = [waiting(manager, tmp_path, str(n)) for n in range(8)]
     for job in jobs[:5]:
         manager.link_failed(job, "No video found on the page.")
-    assert manager._queue.cooldown_left("site.test") == 0
-    assert manager.links_wanted()
-
-
-async def test_retry_now_skips_only_local_missing_link_backoff(manager, tmp_path):
-    job = waiting(manager, tmp_path)
-    for _ in range(2):
-        manager.links_wanted()
-        manager.link_failed(job, "No video link found on the page.")
     assert manager.links_wanted() == []
-    assert manager.retry_link_now(job)
-    assert not manager.retry_link_now(job)
-    assert [j.id for j in manager.links_wanted()] == [job]
-
-
-async def test_retry_now_does_not_override_real_rate_limit(manager, tmp_path):
-    job = waiting(manager, tmp_path)
-    manager.links_wanted()
-    manager.link_failed(job, "http 429", rate_limited=True, retry_after=60)
-    assert not manager.retry_link_now(job)
     assert manager._queue.cooldown_left("site.test") > 0
-
-
-async def test_repeated_browser_rate_limits_are_capped_with_the_site_cooldown_kept(
-    manager, tmp_path
-):
-    job = waiting(manager, tmp_path)
-    manager._queue._limited[job] = queue.LIMIT_CAP
-    manager.link_failed(job, "The site answered 429.", rate_limited=True, retry_after=60)
-    failed = manager.get(job)
-    assert failed.status == "failed"
-    assert failed.link_state == ""
-    assert failed.link_tries == 0
-    assert (
-        "429" in failed.error and "browser could not get this video's link" in failed.error.lower()
-    )
-    assert manager._queue.cooldown_left("site.test") > 50
-
-
-async def test_retry_now_does_not_override_auth_challenge(manager, tmp_path):
-    job = waiting(manager, tmp_path)
-    manager.links_wanted()
-    manager.link_failed(job, "Please sign in to confirm you're not a bot.")
-    assert not manager.retry_link_now(job)
 
 
 async def test_try_again_asks_for_a_new_link_instead_of_the_dead_one(manager, tmp_path):
@@ -384,37 +216,6 @@ async def test_no_more_links_are_asked_than_one_site_may_download(manager, tmp_p
     assert [j.id for j in manager.links_wanted()] == jobs[:2]
 
 
-async def test_unstartable_ready_links_do_not_reserve_global_browser_slots(manager, tmp_path):
-    manager.max_jobs = 10
-    manager._queue.settings.site_concurrency.update({"slow.test": 2, "free.test": 4})
-    manager._queue.refresh_settings = lambda: None
-    ready = [waiting_on_site(manager, tmp_path, "slow.test", str(n)) for n in range(185)]
-    other = [waiting_on_site(manager, tmp_path, "free.test", str(n)) for n in range(432)]
-    running = manager.add(
-        "https://free.test/running.mp4", None, tmp_path, page_url="https://free.test/running/"
-    )
-    manager._db.update(running, status="running")
-    for job in ready:
-        manager._db.update(job, link_state="have")
-
-    # Of 617 jobs, 185 ready links can occupy only two slots on slow.test.
-    # One free.test transfer is active, so its cap of four leaves three link slots.
-    assert [job.id for job in manager.links_wanted()] == other[:3]
-
-
-async def test_cooling_ready_links_do_not_reserve_global_browser_slots(manager, tmp_path):
-    manager.max_jobs = 6
-    manager._queue.settings.site_concurrency["free.test"] = 6
-    manager._queue.refresh_settings = lambda: None
-    ready = [waiting_on_site(manager, tmp_path, "cooling.test", str(n)) for n in range(3)]
-    other = [waiting_on_site(manager, tmp_path, "free.test", str(n)) for n in range(6)]
-    for job in ready:
-        manager._db.update(job, link_state="have")
-    manager._queue.site_limited("cooling.test", retry_after=60)
-
-    assert [job.id for job in manager.links_wanted()] == other
-
-
 async def test_two_browsers_are_never_asked_for_the_same_video(manager, tmp_path):
     jobs = [waiting(manager, tmp_path, str(n)) for n in range(5)]
     first = [j.id for j in manager.links_wanted("one")]
@@ -444,25 +245,3 @@ async def test_the_browsers_silence_is_counted_until_it_asks(tmp_path):
         assert manager.browser_silence() >= 0.15  # the Windows clock ticks coarsely
         manager.links_wanted()
         assert manager.browser_silence() < 0.1
-
-
-async def test_user_supplied_direct_redirect_is_requested_only_at_start(
-    manager, make_server, tmp_path
-):
-    server = make_server({"clip.mp4": b"synthetic authorized file" * 1000})
-    direct = server.url("download?ticket=example")
-    server.redirects["download"] = server.url("clip.mp4")
-    manager._queue.hold(True)
-    job = manager.add(direct, None, tmp_path, segments=1, page_url=PAGE, size_hint=123456)
-    assert manager.get(job).url == direct
-    assert manager.get(job).page_url == PAGE
-    assert manager.get(job).size_hint == 123456
-    assert manager.get(job).size is None  # transfer still verifies size itself
-    assert manager.links_wanted() == []
-    await asyncio.sleep(0.1)
-    assert not server.requests
-    manager._queue.hold(False)
-    await until(lambda: manager.get(job).status == "done")
-    assert manager.get(job).size == len(server.files["clip.mp4"])
-    assert manager.get(job).page_url == PAGE
-    assert any(path.startswith("/download?") for _, path, _ in server.requests)

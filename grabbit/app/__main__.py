@@ -1,7 +1,6 @@
 """Desktop app: python -m grabbit.app [--background | --version]"""
 
 import asyncio
-import gc
 import logging
 import os
 import signal
@@ -10,7 +9,6 @@ from contextlib import suppress
 from html import escape
 
 import qasync
-from PySide6.QtCore import QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtNetwork import QNetworkInformation
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
@@ -31,33 +29,6 @@ from .updates import Updater
 from .window import MainWindow, apply_palette
 
 log = logging.getLogger("grabbit.app")
-GC_INTERVAL_MS = 30_000
-
-
-def _start_main_thread_gc(app: QApplication) -> QTimer:
-    """Collect cycles on Qt's main thread, avoiding worker-thread Shiboken GC races.
-
-    Shiboken 6.12 can race while it queues Qt wrappers found in worker-thread collection.
-    Automatic collection is disabled, but cyclic garbage is reclaimed every 30 seconds.
-    """
-    gc.disable()
-    timer = QTimer(app)
-    timer.setInterval(GC_INTERVAL_MS)
-    collecting = False
-
-    def collect() -> None:
-        nonlocal collecting
-        if collecting:
-            return  # Qt can process nested events during object finalization.
-        collecting = True
-        try:
-            gc.collect()
-        finally:
-            collecting = False
-
-    timer.timeout.connect(collect)
-    timer.start()
-    return timer
 
 
 def first_theme(app: QApplication) -> None:
@@ -179,7 +150,6 @@ def main() -> int:
             print(__version__)
         return 0
     app = QApplication(sys.argv)
-    _gc_timer = _start_main_thread_gc(app)
     app.setApplicationName("Grabbit")
     app.setDesktopFileName("grabbit")
     app.setWindowIcon(app_icon())
@@ -187,20 +157,16 @@ def main() -> int:
     first_theme(app)
     loop = qasync.QEventLoop(app)
     asyncio.set_event_loop(loop)
-    try:
-        with loop:
-            stop = asyncio.Event()
-            with suppress(NotImplementedError):  # not available on Windows
-                for signum in (signal.SIGINT, signal.SIGTERM):
-                    loop.add_signal_handler(signum, stop.set)
-            settings = Settings(data_dir() / "gui.ini")
-            background = "--background" in sys.argv[1:]
-            torrents = [m for m in map(opened.request, sys.argv[1:]) if m]
-            app_run = run(Manager(), settings, stop, background=background, torrents=torrents)
-            loop.run_until_complete(app_run)
-    finally:
-        # Process exits immediately; never re-enable worker-thread collection on exit.
-        _gc_timer.stop()
+    with loop:
+        stop = asyncio.Event()
+        with suppress(NotImplementedError):  # not available on Windows
+            for signum in (signal.SIGINT, signal.SIGTERM):
+                loop.add_signal_handler(signum, stop.set)
+        settings = Settings(data_dir() / "gui.ini")
+        background = "--background" in sys.argv[1:]
+        torrents = [m for m in map(opened.request, sys.argv[1:]) if m]
+        app_run = run(Manager(), settings, stop, background=background, torrents=torrents)
+        loop.run_until_complete(app_run)
     return 0
 
 

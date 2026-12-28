@@ -12,7 +12,6 @@ Rectangle {
     readonly property real ratio: river.ratio
     readonly property bool gpu: river.gpu
     readonly property bool motion: river.motion
-    readonly property bool embedded: river.embedded
     readonly property real pixel: 1 / (ratio * sharpness)
     property real sharpness: 1 // of the water, lower on a slow graphics card
     property var world: ({ run: [], held: [], shelf: [], sites: [], breaks: {}, left: {}, online: true })
@@ -233,9 +232,7 @@ Rectangle {
             x: -root.camera; width: root.width; height: root.height
             visible: root.camera > -root.width && root.camera < root.width
 
-            // The adjacent Waiting table already contains every file. Keep the
-            // stream animation and speed controls, without overlapping duplicate cards.
-            Item { id: files; anchors.fill: parent; visible: !root.embedded }
+            Item { id: files; anchors.fill: parent }
 
             Stone { id: stoneTop; upper: true }
             Stone { id: stoneLow; upper: false }
@@ -300,13 +297,13 @@ Rectangle {
                 id: shelfHead
                 x: at.bankX; y: at.bankY - (root.compact ? 26 : 34 * root.unit)
                 spacing: 12
-                visible: !root.embedded && root.world.waiting > 0 && !(root.compact && root.world.closer && root.height < 480)
+                visible: root.world.waiting > 0 && !(root.compact && root.world.closer && root.height < 480)
                 opacity: root.shelfShow
                 Label { text: root.world.waitingText || ""; font { weight: Font.Bold; pixelSize: root.compact ? 15 : 18 * root.unit } }
                 TextLink { text: "See all"; says: "See everything that waits"; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: root.compact ? 14 : Math.max(14, 15 * root.unit); onClicked: root.go(0) }
             }
             TextLink { // the ones there is no room for
-                visible: !root.embedded && at.moreHeld + at.moreRun > 0 && !root.world.closer
+                visible: at.moreHeld + at.moreRun > 0 && !root.world.closer
                 text: [at.moreRun ? at.moreRun + " more running" : "", at.moreHeld ? at.moreHeld + " more stopped" : ""].filter(t => t).join(", ")
                 x: at.colX; y: Math.min(at.below, root.height - 30)
                 onClicked: at.moreRun ? river.openList() : root.go(0)
@@ -320,7 +317,7 @@ Rectangle {
                 font { weight: Font.Bold; pixelSize: root.compact ? 19 : 30 * root.unit; letterSpacing: -0.6 * root.unit }
                 lineHeight: 1.02
             }
-            Closer { id: closerPanel; visible: !root.embedded && opacity > 0 }
+            Closer { id: closerPanel }
         }
 
         Repeater { // the knife's trail: a slit that closes at once
@@ -365,7 +362,6 @@ Rectangle {
 
     function go(to) {
         to = Math.max(0, Math.min(2, to));
-        if (embedded && to === 0) to = 1;
         if (to !== place && addSheet.open) river.forget();
         if (to === 2) { World.travel(1); river.openLibrary(); return; }
         place = to; World.travel(to); river.place = to; wake(); nudge();

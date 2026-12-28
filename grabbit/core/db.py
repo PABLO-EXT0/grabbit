@@ -49,7 +49,6 @@ CREATE TABLE IF NOT EXISTS finished_videos (
 """
 # Columns added after the first release; databases from before get them on open.
 ADDED_COLUMNS = {
-    "size_hint": "INTEGER",  # browser-observed bytes; verified size comes from the downloader
     "kind": "TEXT NOT NULL DEFAULT 'file'",  # file, stream or ytdlp
     "max_height": "INTEGER",  # streams: best variant no taller than this
     "page_url": "TEXT",  # the web page the media was found on, for the yt-dlp fallback
@@ -111,7 +110,6 @@ class Job:
     site: str | None = None
     page_key: str | None = None
     files: str | None = None
-    size_hint: int | None = None
 
 
 @dataclass
@@ -196,12 +194,11 @@ class Database:
         speed_profile: str | None = None,
         dedupe: bool = False,
         needs_link: bool = False,
-        size_hint: int | None = None,
     ) -> int:
         return self._db.execute(
             "INSERT INTO jobs (url, headers, dest, segments, kind, max_height, page_url,"
-            " categorize, title, speed_profile, dedupe, link_state, site, page_key, size_hint)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " categorize, title, speed_profile, dedupe, link_state, site, page_key)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 url,
                 json.dumps(headers),
@@ -217,7 +214,6 @@ class Database:
                 "need" if needs_link else "",
                 host_name(page_url or url),
                 page_key(page_url),
-                size_hint,
             ),
         ).lastrowid
 
@@ -487,6 +483,7 @@ def host_name(url: str | None) -> str:
 
 def _job(row: sqlite3.Row | dict) -> Job:
     fields = dict(row)
+    fields.pop("size_hint", None)  # Keep databases opened by 1.7.3–1.7.5 readable.
     try:
         fields["headers"] = dict(json.loads(fields["headers"]))
     except (ValueError, TypeError):  # one damaged row must not take the whole list with it

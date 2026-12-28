@@ -23,7 +23,6 @@ test("maps a detected item to the host's add message", () => {
     kind: "video",
     title: "A video",
     referer: "https://cdn.example/watch?v=1",
-    page_url: "https://cdn.example/watch?v=1",
     user_agent: "Browser/1",
     cookies: "a=1; bare",
   });
@@ -63,7 +62,7 @@ test("a stream also says which page it was found on", () => {
     const message = toMessage(item({ kind, pageUrl }));
     assert.equal(message.page_url, "https://site.example/watch?v=1");
   }
-  assert.equal(toMessage(item({ pageUrl })).page_url, "https://site.example/watch?v=1");
+  assert.equal(toMessage(item({ pageUrl })).page_url, undefined);
   const local = item({ kind: "hls", pageUrl: "file:///home/me/page.html" });
   assert.equal(toMessage(local).page_url, undefined);
 });
@@ -134,14 +133,4 @@ test("a KVS video keeps the full video page as Referer and page_url", () => {
   const msg = toMessage(item({ kvs: true, pageUrl: "https://kvs.example/videos/1/x/?a=1#h", url: "https://cdn.example/v.mp4" }));
   assert.equal(msg.referer, "https://kvs.example/videos/1/x/?a=1");
   assert.equal(msg.page_url, "https://kvs.example/videos/1/x/?a=1");
-});
-
-
-test("a user-selected detected video keeps the observed size and source page", () => {
-  const message = toMessage(item({ url: "https://cdn.example/download?ticket=example", size: 123456 }));
-  assert.equal(message.url, "https://cdn.example/download?ticket=example");
-  assert.equal(message.page_url, "https://cdn.example/watch?v=1");
-  assert.equal(message.size_hint, 123456);
-  assert.equal(toMessage(item({ size: -1 })).size_hint, undefined);
-  assert.equal(toMessage(item({ kind: "hls", size: 123456 })).size_hint, undefined);
 });

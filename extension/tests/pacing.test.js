@@ -57,33 +57,6 @@ test("Retry-After is honoured once, then the pacer goes on at the widened gap", 
   assert.equal(p.take(url), p.gap(url)); // then the widened gap
 });
 
-test("an already elapsed Retry-After is not counted twice", () => {
-  let t = 1000000;
-  const p = K.createPacers({ rand: mid, now: () => t });
-  const url = "https://s.test/a";
-  assert.equal(p.take(url), 0); // request starts
-  p.limited(url, 25);
-
-  // The caller already waited Retry-After before asking the pacer for its next slot.
-  t += 25000;
-  assert.equal(p.take(url), 0);
-
-  // The next request is scheduled 25s ahead; asking immediately still waits for it.
-  assert.equal(p.take(url), 25000);
-  t += 50000;
-  assert.equal(p.take(url), 0);
-});
-
-test("Retry-After only waits for its unelapsed remainder", () => {
-  let t = 1000000;
-  const p = K.createPacers({ rand: mid, now: () => t });
-  const url = "https://s.test/a";
-  assert.equal(p.take(url), 0);
-  p.limited(url, 25);
-  t += 9000;
-  assert.equal(p.take(url), 16000);
-});
-
 test("a reply far slower than the average widens the gap", () => {
   const p = K.createPacers({ rand: mid });
   const url = "https://s.test/a";

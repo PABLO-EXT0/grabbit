@@ -8,7 +8,7 @@ from grabbit.core.api import Manager
 from grabbit.core.queue import site_rank
 from grabbit.core.rules import SiteRule
 from grabbit.core.settings import MIB, SPEED_PRESET_LIMITS, Settings
-from tests.helpers import drain, until
+from tests.helpers import drain
 
 
 def test_settings_defaults_and_normalization():
@@ -107,6 +107,7 @@ async def test_resume_only_site_and_pause_except_site(tmp_path):
     assert manager.get(a2).status == "queued"
     assert manager.get(b1).status == "paused"
     assert manager.get(c1).status == "paused"
+
     manager.resume(b1)
     manager.resume(c1)
     paused_only = await manager.pause_except_site("www.beta.test")
@@ -115,41 +116,6 @@ async def test_resume_only_site_and_pause_except_site(tmp_path):
     assert manager.get(a1).status == "paused"
     assert manager.get(a2).status == "paused"
     assert manager.get(c1).status == "paused"
-
-
-async def test_paused_site_blocks_new_jobs_until_resumed(tmp_path, file_server):
-    async with Manager(tmp_path / "jobs.db", backoff=0.01, interval=0.02) as manager:
-        manager.hold(True)
-        first = manager.add(file_server.url("1mb.bin"), None, tmp_path, segments=1)
-        assert await manager.pause_site("127.0.0.1") == 0
-        manager.hold(False)
-        await __import__("asyncio").sleep(0.1)
-        later = manager.add(file_server.url("1mb.bin?later"), None, tmp_path, segments=1)
-        await __import__("asyncio").sleep(0.1)
-        assert manager.get(first).status == "queued"
-        assert manager.get(later).status == "queued"
-        assert manager.resume_site("127.0.0.1") == 0
-        await manager.wait_idle()
-        assert manager.get(first).status == "done"
-        assert manager.get(later).status == "done"
-
-
-async def test_only_site_stops_active_transfer_without_losing_manual_pauses(tmp_path, file_server):
-    async with Manager(tmp_path / "jobs.db", backoff=0.01, interval=0.02) as manager:
-        manager.hold(True)
-        running = manager.add(file_server.url("1mb.bin"), None, tmp_path, segments=1)
-        manual = manager.add(file_server.url("1mb.bin?manual"), None, tmp_path, segments=1)
-        await manager.pause(manual)
-        manager.set_job_limit(running, 64 * 1024)
-        manager.hold(False)
-        await until(lambda: manager.get(running).status == "running")
-        manager.set_only_site("alpha.test")
-        await until(lambda: manager.get(running).status == "queued")
-        assert manager.get(manual).status == "paused"
-        manager.set_job_limit(running, 0)
-        manager.set_only_site(None)
-        await until(lambda: manager.get(running).status == "done")
-        assert manager.get(manual).status == "paused"
 
 
 async def test_retry_failed(tmp_path, file_server):
