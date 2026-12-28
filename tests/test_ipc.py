@@ -78,6 +78,18 @@ def add(**fields) -> dict:
     return {"type": "add", "url": "http://127.0.0.1:1/v/clip.mp4", "kind": "video"} | fields
 
 
+async def test_detected_video_preserves_unverified_size_and_source(service):
+    job_id = ipc_server._add(
+        service,
+        add(page_url="https://site.test/source", size_hint=321654),
+    )
+    job = service.manager.get(job_id)
+    assert job.page_url == "https://site.test/source"
+    assert job.size_hint == 321654
+    assert job.size is None
+    assert job.link_state == ""
+
+
 async def test_add_queues_the_download_with_the_browser_headers(server, service, tmp_path):
     reply = await send(
         add(

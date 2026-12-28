@@ -91,6 +91,12 @@ class Settings:
     speed_limit: int = 0
     default_site_jobs: int = 0  # 0 follows global max_jobs; else 1..10
     site_concurrency: dict[str, int] = field(default_factory=dict)  # normalized host -> 1..10
+    # Persistent site-level holds. Job IDs below are only those actively stopped by that hold,
+    # so resuming a site won't wake jobs the user paused themselves.
+    paused_sites: list[str] = field(default_factory=list)
+    site_paused_jobs: dict[str, list[int]] = field(default_factory=dict)
+    # Optional scheduler gate for the selected site; None allows every site.
+    only_site: str | None = None
 
     def validate(self) -> None:
         names = [p.name for p in self.profiles]
@@ -132,6 +138,22 @@ class Settings:
         ):
             raise ValueError("default_site_jobs must be between 0 and 10")
         self.site_concurrency = normalize_site_concurrency(self.site_concurrency)
+        self.paused_sites = normalize_site_order(self.paused_sites)
+        if self.only_site is not None:
+            self.only_site = normalize_host(self.only_site)
+            if not self.only_site:
+                raise ValueError("only_site must be a hostname or null")
+        if not isinstance(self.site_paused_jobs, dict):
+            raise ValueError("site_paused_jobs must be a dict")
+        tracked = {}
+        for raw_host, ids in self.site_paused_jobs.items():
+            host = normalize_host(raw_host)
+            if not host or not isinstance(ids, list):
+                raise ValueError("site_paused_jobs entries must be hostnames and job ID lists")
+            if any(isinstance(i, bool) or not isinstance(i, int) or i < 1 for i in ids):
+                raise ValueError("site_paused_jobs IDs must be positive integers")
+            tracked[host] = list(dict.fromkeys(ids))
+        self.site_paused_jobs = tracked
 
     def tab_preset(self) -> str:
         """The preset the Compress tab uses: its own, else the auto-compress one."""
@@ -173,6 +195,8 @@ class Settings:
                 "site_rules": lambda v: [SiteRule(**r) for r in v],
                 "site_order": normalize_site_order,
                 "site_concurrency": normalize_site_concurrency,
+                "paused_sites": normalize_site_order,
+                "only_site": lambda v: normalize_host(v) if isinstance(v, str) else None,
                 "theme": lambda v: v if v in THEMES else default.theme,
             }
             # Versions with only a dark look saved "dark" for everybody: that was no choice.

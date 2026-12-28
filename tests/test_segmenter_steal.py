@@ -2,6 +2,7 @@
 
 import asyncio
 import contextvars
+import gc
 import os
 
 import pytest
@@ -107,6 +108,48 @@ async def test_pause_and_resume_mid_steal_yields_same_file(manager, file_server,
     job = manager.get(job_id)
     assert (job.status, job.error) == ("done", None)
     assert sha256(job.path) == sha256(data)
+
+
+async def test_eight_simultaneous_local_downloads(manager, file_server, out):
+    """Exercise independent streamed clients against only the local test server."""
+    manager.max_jobs = 8
+    settings = manager.settings
+    settings.default_site_jobs = 8
+    manager.save_settings(settings)
+    payloads = {f"burst-{index}.bin": os.urandom(2 * MB) for index in range(8)}
+    file_server.files.update(payloads)
+    ids = [manager.add(file_server.url(name), None, out, segments=6) for name in payloads]
+    loop = asyncio.get_running_loop()
+    unhandled = []
+    previous_handler = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _, context: unhandled.append(context))
+    try:
+        await drain(manager)
+        gc.collect()
+        await asyncio.sleep(0.05)
+    finally:
+        loop.set_exception_handler(previous_handler)
+    assert not unhandled
+    assert all(manager.get(job_id).status == "done" for job_id in ids)
+    assert all(sha256(out / name) == sha256(payload) for name, payload in payloads.items())
+    assert file_server.peak > 1
+
+
+async def test_busy_pool_waits_for_slow_segments(tmp_path, file_server, out):
+    # With a normal 0.25s pool timeout, over-cap workers would expire while the first
+    # six streams each take over a second. A busy pool isn't a failed HTTP request.
+    data = os.urandom(12 * MB)
+    file_server.files["slow.bin"] = data
+    file_server.delay = 0.08
+    async with Manager(tmp_path / "slow.db", timeout=0.25, retries=0) as manager:
+        job_id = manager.add(file_server.url("slow.bin"), None, out, segments=12)
+        await until(lambda: file_server.active >= 6)
+        await asyncio.sleep(0.35)  # all six initial long responses should still be active
+        assert file_server.peak == 6
+        await drain(manager)
+        job = manager.get(job_id)
+        assert (job.status, job.error) == ("done", None)
+        assert sha256(job.path) == sha256(data)
 
 
 def range_headers(server):

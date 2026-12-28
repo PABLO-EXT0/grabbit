@@ -5,7 +5,7 @@ import os
 import sqlite3
 from collections import deque
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import aclosing, suppress
 from dataclasses import replace
 from itertools import pairwise
 from pathlib import Path
@@ -329,16 +329,20 @@ class _Transfer:
             got = r.headers.get("Content-Range", "")
             if not (got.startswith(f"bytes {offset}-") and got.endswith(f"/{self.info.size}")):
                 raise SourceChanged
-            async for chunk in r.aiter_bytes():
-                # Another worker may have taken over the tail of this range; never write past it.
-                chunk = chunk[: min(end, segment.stop) - segment.start - segment.done]
-                if not chunk:
-                    break
-                pwrite_all(self.fd, chunk, segment.start + segment.done)
-                segment.done += len(chunk)
-                await acquire_all(self.limiters, len(chunk))
-                if segment.start + segment.done >= min(end, segment.stop):
-                    break
+            # Close the iterator in the task which owns the streamed response, even on an
+            # early end or cancellation. Async generator finalization otherwise runs later
+            # in another task and may invalidate AnyIO cancellation scopes.
+            async with aclosing(r.aiter_bytes()) as chunks:
+                async for chunk in chunks:
+                    # A worker may take over this range's tail; never write past the new stop.
+                    chunk = chunk[: min(end, segment.stop) - segment.start - segment.done]
+                    if not chunk:
+                        break
+                    pwrite_all(self.fd, chunk, segment.start + segment.done)
+                    segment.done += len(chunk)
+                    await acquire_all(self.limiters, len(chunk))
+                    if segment.start + segment.done >= min(end, segment.stop):
+                        break
         if segment.start + segment.done < min(end, segment.stop):
             raise httpx.RemoteProtocolError("connection closed early")
 
@@ -352,10 +356,11 @@ class _Transfer:
                 raise web_page_error()
             segment.done = 0
             os.ftruncate(self.fd, 0)
-            async for chunk in r.aiter_bytes():
-                pwrite_all(self.fd, chunk, segment.done)
-                segment.done += len(chunk)
-                await acquire_all(self.limiters, len(chunk))
+            async with aclosing(r.aiter_bytes()) as chunks:
+                async for chunk in chunks:
+                    pwrite_all(self.fd, chunk, segment.done)
+                    segment.done += len(chunk)
+                    await acquire_all(self.limiters, len(chunk))
         if self.info.size is not None:
             if segment.done < self.info.size:
                 raise httpx.RemoteProtocolError("connection closed early")
