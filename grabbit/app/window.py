@@ -582,8 +582,12 @@ class MainWindow(QMainWindow):
         self.toggle_selected_action = action(
             "Pause/Resume selected", "", self._toggle_selected, more
         )
-        self.only_site_action = action("Only this site", "", self._resume_only_site, more)
-        self.other_sites_action = action("Allow all sites", "", self._clear_only_site, more)
+        self.only_site_action = action("Resume only this site", "", self._resume_only_site, more)
+        self.other_sites_action = action(
+            "Pause all except this site", "", self._pause_except_site, more
+        )
+        self.gate_action = action("Only this site", "", self._pause_other_sites, more)
+        self.clear_gate_action = action("Allow all sites", "", self._clear_only_site, more)
         more.addSeparator()
         self.pause_all_action = action("Pause all", "", self._pause_all, more)
         self.resume_all_action = action("Resume all", "", self._resume_all, more)
@@ -736,7 +740,8 @@ class MainWindow(QMainWindow):
             ("Bottom", "bottom"),
         ):
             action = move_menu.addAction(label)
-            action.triggered.connect(partial(self._reorder_selected, direction))
+            action.setData(direction)
+            action.triggered.connect(self._reorder_triggered)
             self.reorder_actions.append(action)
         self.move_button.setMenu(move_menu)
         for button in (
@@ -1579,18 +1584,16 @@ class MainWindow(QMainWindow):
         if not site:
             self.statusBar().showMessage("Select a job or site first.", 5000)
             return
-        self.service.manager.set_only_site(site)
-        self.statusBar().showMessage(
-            f"Only {printable(site)} can download; other transfers will wait.",
-            7000,
-        )
-        self.refresh()
+        self._start_coro(self._do_resume_only_site(site))
 
     async def _do_resume_only_site(self, site: str) -> None:
-        self.service.manager.set_only_site(site)
-        self.statusBar().showMessage(
-            f"Only {printable(site)} can download; other transfers will wait.", 7000
-        )
+        try:
+            resumed, paused = await self.service.resume_only_site(site)
+            self.statusBar().showMessage(
+                f"Focused {printable(site)}: {resumed} resumed, {paused} paused.", 6000
+            )
+        except (ValueError, sqlite3.Error) as error:
+            self.statusBar().showMessage(printable(f"Could not focus site: {error}"), 8000)
         self.refresh()
 
     def _clear_only_site(self) -> None:
@@ -1914,6 +1917,9 @@ class MainWindow(QMainWindow):
             message = "Nothing is eligible for Retry now; actual server cooldowns are not bypassed."
         self.statusBar().showMessage(message, 8000)
         self.refresh()
+
+    def _reorder_triggered(self) -> None:
+        self._reorder_selected(self.sender().data())
 
     def _reorder_selected(self, direction: str) -> None:
         order = [
@@ -2474,7 +2480,9 @@ class MainWindow(QMainWindow):
         self.only_site_btn.setEnabled(bool(settings.only_site or target))
         site = bool(self._active_site_target())
         self.only_site_action.setEnabled(site)
-        self.other_sites_action.setEnabled(bool(settings.only_site))
+        self.other_sites_action.setEnabled(site)
+        self.gate_action.setEnabled(site)
+        self.clear_gate_action.setEnabled(bool(settings.only_site))
         if self.inspector.isVisible():
             self._update_inspector()
 
@@ -2662,7 +2670,13 @@ class MainWindow(QMainWindow):
         )
         menu.addSeparator()
         menu.addActions(
-            [self.toggle_selected_action, self.only_site_action, self.other_sites_action]
+            [
+                self.toggle_selected_action,
+                self.only_site_action,
+                self.other_sites_action,
+                self.gate_action,
+                self.clear_gate_action,
+            ]
         )
         if self._on_stage() and self._compact:  # no room for the buttons beside the strip
             menu.addSeparator()
