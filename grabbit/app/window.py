@@ -15,7 +15,16 @@ from html import escape
 from urllib.parse import urlsplit
 
 import shiboken6
-from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import (
+    QAbstractAnimation,
+    QPoint,
+    QPropertyAnimation,
+    QRectF,
+    Qt,
+    QTimer,
+    QUrl,
+    Signal,
+)
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
@@ -34,6 +43,7 @@ from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -62,6 +72,7 @@ from grabbit.core.categories import category
 from grabbit.core.clipboard import downloadable_urls, extract_urls
 from grabbit.core.probe import filename_from
 from grabbit.core.queue import site_rank
+from grabbit.core.settings import normalize_host
 from grabbit.core.streams import kvs
 from grabbit.core.torrent import TorrentError, is_magnet
 
@@ -443,6 +454,9 @@ class MainWindow(QMainWindow):
         self.history.remove_requested.connect(self._stage_remove)
         self.sites_page.order_changed.connect(self.refresh)
         self.sites_page.only_requested.connect(self._only_site)
+        self.sites_page.pause_requested.connect(self._pause_site)
+        self.sites_page.resume_requested.connect(self._resume_site)
+        self.sites_page.show_requested.connect(self._show_site)
         self.sites_page.others_requested.connect(self._other_sites)
 
         self.pages = QStackedWidget()
@@ -566,6 +580,19 @@ class MainWindow(QMainWindow):
         self.edit_settings_action = action("Edit download settings…", "", self._edit_settings, more)
         self.ytdlp_action = action("Use yt-dlp", "Ctrl+Y", self._use_ytdlp, more)
         more.addSeparator()
+        self.move_menu = QMenu("Move", self)
+        self.move_actions = []
+        for text, keys, where in (
+            ("To the top", "Alt+Home", "top"),
+            ("Up", "Alt+Up", "up"),
+            ("Down", "Alt+Down", "down"),
+            ("To the bottom", "Alt+End", "bottom"),
+        ):
+            move = action(text, keys, self._move_triggered, self.move_menu)
+            move.setData(where)
+            self.move_actions.append(move)
+        more.addMenu(self.move_menu)
+        self.select_all_action = action("Select all shown", "", self.table.selectAll, more)
         self.toggle_selected_action = action(
             "Pause/Resume selected", "", self._toggle_selected, more
         )
@@ -651,7 +678,23 @@ class MainWindow(QMainWindow):
         self.search.setClearButtonEnabled(True)
         self.search.setMinimumWidth(150)
         self.search.setMaximumWidth(220)
-        for widget in (self.type_box, self.site_box, self.search):
+        self.site_tools = QWidget()
+        tools = QHBoxLayout(self.site_tools)
+        tools.setContentsMargins(0, 0, 0, 0)
+        tools.setSpacing(8)
+        for text, tip, slot in (
+            ("Pause site", "Pause this site's downloads", self._pause_shown_site),
+            ("Resume site", "Resume this site's downloads", self._resume_shown_site),
+            ("Only this site", "Resume this site and pause all others", self._only_shown_site),
+        ):
+            button = QPushButton(text)
+            button.setToolTip(tip)
+            button.setAutoDefault(False)
+            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            button.clicked.connect(slot)
+            tools.addWidget(button)
+        self.site_tools.setVisible(bool(self.view.site))
+        for widget in (self.type_box, self.site_box, self.site_tools, self.search):
             flow.addWidget(widget)
         self.chips.buttonClicked.connect(self._filtered)
         self.type_box.currentIndexChanged.connect(self._filtered)
@@ -676,6 +719,11 @@ class MainWindow(QMainWindow):
             button = QToolButton()
             button.setDefaultAction(action)
             self.list_row.addWidget(button)
+        move_button = QToolButton()
+        move_button.setText("Move")
+        move_button.setMenu(self.move_menu)
+        move_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.list_row.addWidget(move_button)
         more_button = QToolButton()
         more_button.setText("More")
         more_button.setMenu(self.more)
@@ -1589,16 +1637,21 @@ class MainWindow(QMainWindow):
                 if time.monotonic() - last_check >= files_every:
                     last_check = time.monotonic()
                     await self.check_files()
+                shown = time.monotonic()
                 try:
                     self.refresh()
                 except sqlite3.OperationalError:  # e.g. database busy; try again shortly
                     log.warning("refresh failed", exc_info=True)
+                cost = time.monotonic() - shown
                 # Polling as well: other processes change jobs without sending us events.
                 while not queue_events.empty():
                     self.queue_event(queue_events.get_nowait())
                 try:
                     event = await asyncio.wait_for(events.get(), interval)
                     self.events[event.job_id] = event
+                    # Every download reports twice a second. Redrawing for each report kept a
+                    # long list's window busy all the time from about seven downloads on.
+                    await asyncio.sleep(shown + max(interval, 4 * cost) - time.monotonic())
                     while not events.empty():
                         event = events.get_nowait()
                         self.events[event.job_id] = event
@@ -1711,6 +1764,14 @@ class MainWindow(QMainWindow):
             )
         if self.view.sort == "added":  # "go first" ones lead the waiting downloads
             ordered = sorted(ordered, key=lambda j: -j.priority if j.status == "queued" else 0)
+        if self.view.sort == "queue":  # sites with an earlier turn lead, as when starting
+
+            def turn(job: Job) -> tuple:
+                if job.status in ("queued", "paused"):
+                    return 1, -job.priority, site_rank(joblist.site_of(job), site_order), job.id
+                return (0,) if job.status == "running" else (2,)
+
+            ordered = sorted(ordered, key=turn)
         order = [job.id for job in ordered]
         ids = [self._id(row) for row in range(self.table.rowCount())]
         if ids != order:
@@ -1739,6 +1800,82 @@ class MainWindow(QMainWindow):
             box.addItem(printable(site), site)
         box.setCurrentIndex(max(0, box.findData(self.view.site)))
         box.blockSignals(False)
+        self._show_site_tools()
+
+    def _show_site_tools(self) -> None:
+        """The chosen site's buttons fade in when a site is picked."""
+        tools = getattr(self, "site_tools", None)
+        if tools is None or tools.isHidden() != bool(self.view.site):
+            return
+        tools.setVisible(bool(self.view.site))
+        if not self.view.site:
+            return
+        effect = QGraphicsOpacityEffect(tools)
+        tools.setGraphicsEffect(effect)
+        fade = QPropertyAnimation(effect, b"opacity", tools)
+        fade.setDuration(220)
+        fade.setStartValue(0.0)
+        fade.setEndValue(1.0)
+        fade.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
+
+    def _site_jobs(self, host: str, statuses: set[str]) -> list[int]:
+        target = normalize_host(host)
+        return [
+            job.id
+            for job in self.service.jobs()
+            if job.status in statuses and normalize_host(joblist.site_of(job)) == target
+        ]
+
+    def _pause_site(self, host: str) -> None:
+        self._start_coro(self._do_pause_many(self._site_jobs(host, PAUSABLE)))
+
+    def _resume_site(self, host: str) -> None:
+        count = self.service.resume_many(self._site_jobs(host, {"paused"}))
+        self.statusBar().showMessage(f"Resumed {count} download{'s' if count != 1 else ''}.", 5000)
+        self.refresh()
+
+    def _show_site(self, host: str) -> None:
+        """The list, filtered to one site."""
+        target = normalize_host(host)
+        for index in range(1, self.site_box.count()):
+            if normalize_host(self.site_box.itemData(index)) == target:
+                self.site_box.setCurrentIndex(index)
+        self.show_list(True)
+
+    def _pause_shown_site(self) -> None:
+        self._pause_site(self.view.site)
+
+    def _resume_shown_site(self) -> None:
+        self._resume_site(self.view.site)
+
+    def _only_shown_site(self) -> None:
+        self._only_site(self.view.site)
+
+    def _move_triggered(self) -> None:
+        self._move_selected(self.sender().data())
+
+    def _move_selected(self, where: str) -> None:
+        picked = self._selected({"queued", "paused"})
+        if not picked:
+            return
+        if self.view.sort != "queue" or not self.view.active_first:  # show the real order
+            self.view = replace(self.view, sort="queue", ascending=False, active_first=True)
+            self.active_first.setChecked(True)
+            self.service.settings.view = self.view
+            self._show_sort()
+            self.statusBar().showMessage(
+                "Listed in the order they will start. A column header sorts it again.", 7000
+            )
+        shown = [
+            self._id(row) for row in range(self.table.rowCount()) if not self.table.isRowHidden(row)
+        ]
+        try:
+            self.service.move(picked, where, shown)
+        except sqlite3.Error as error:
+            self.statusBar().showMessage(printable(f"Could not move them: {error}"), 8000)
+        self.refresh()
+        if rows := self.table.selectionModel().selectedRows(NAME):
+            self.table.scrollTo(rows[-1 if where in ("down", "bottom") else 0])
 
     def _filtered(self, *_) -> None:
         self.view = replace(
@@ -1750,6 +1887,7 @@ class MainWindow(QMainWindow):
             active_first=self.active_first.isChecked(),
         )
         self.service.settings.view = self.view
+        self._show_site_tools()
         self.refresh()
 
     def _sort_by(self, column: int) -> None:
@@ -1762,7 +1900,7 @@ class MainWindow(QMainWindow):
         self._show_sort()  # a click on any other column must not move the arrow
 
     def _show_sort(self) -> None:
-        column = next(c for c, key in SORT_COLUMNS.items() if key == self.view.sort)
+        column = next((c for c, key in SORT_COLUMNS.items() if key == self.view.sort), -1)
         order = Qt.SortOrder.AscendingOrder if self.view.ascending else Qt.SortOrder.DescendingOrder
         self.table.horizontalHeader().setSortIndicator(column, order)
 
@@ -2154,7 +2292,9 @@ class MainWindow(QMainWindow):
     def _selected(self, allowed: set[str] | None = None) -> list[int]:
         rows = sorted(index.row() for index in self.table.selectionModel().selectedRows())
         ids = [self._id(row) for row in rows if not self.table.isRowHidden(row)]
-        return [i for i in ids if allowed is None or self.statuses.get(i) in allowed]
+        # a removed job's row is still selected while the table catches up
+        ids = [i for i in ids if i in self.statuses]
+        return [i for i in ids if allowed is None or self.statuses[i] in allowed]
 
     def _update_actions(self) -> None:
         if not hasattr(self, "settings_action"):  # selection signals during construction
@@ -2165,6 +2305,9 @@ class MainWindow(QMainWindow):
         self.first_action.setEnabled(bool(self._selected(WAITING)))
         self.cancel_action.setEnabled(bool(self._selected(CANCELLABLE)))
         self.remove_action.setEnabled(bool(selected))
+        self.move_menu.setEnabled(bool(self._selected({"queued", "paused"})))
+        for move in self.move_actions:
+            move.setEnabled(self.move_menu.isEnabled())
         done = self._selected({"done"})
         self.file_action.setEnabled(len(done) == len(selected) == 1 and done[0] not in self.missing)
         self.rename_action.setEnabled(self.file_action.isEnabled())
@@ -2378,6 +2521,7 @@ class MainWindow(QMainWindow):
                 self.remove_action,
             ]
         )
+        menu.addMenu(self.move_menu)
         menu.addSeparator()
         menu.addActions(
             [self.toggle_selected_action, self.only_site_action, self.other_sites_action]

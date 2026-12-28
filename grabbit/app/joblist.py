@@ -19,7 +19,7 @@ STATUSES = {
     "failed": {"failed", "cancelled"},
 }
 TYPES = tuple(EXTENSIONS) + ("Other",)
-SORTS = ("added", "name", "size")
+SORTS = ("added", "name", "size", "queue")  # queue: the order they will start
 _ACTIVE_RANK = {"running": 0, "queued": 1, "paused": 2}
 
 
@@ -101,13 +101,18 @@ def arrange(jobs: list[Job], view: View) -> list[Job]:
     """All jobs in the order the table shows them."""
     keys = {
         "added": lambda job: (job.created_at, job.id),
+        "queue": lambda job: (-job.priority, job.id),
         "name": lambda job: (name(job).casefold(), job.id),
         # A stream counts segments, not bytes.
         "size": lambda job: (0 if job.kind == "stream" else job.size or 0, job.id),
     }
-    ordered = sorted(jobs, key=keys[view.sort], reverse=not view.ascending)
+    reverse = not view.ascending and view.sort != "queue"
+    ordered = sorted(jobs, key=keys[view.sort], reverse=reverse)
     if view.active_first:
-        ordered.sort(key=lambda job: _ACTIVE_RANK.get(job.status, 3))  # stable
+        ranks = _ACTIVE_RANK
+        if view.sort == "queue":  # a paused download keeps its place in the line
+            ranks = _ACTIVE_RANK | {"paused": _ACTIVE_RANK["queued"]}
+        ordered.sort(key=lambda job: ranks.get(job.status, 3))  # stable
     return ordered
 
 

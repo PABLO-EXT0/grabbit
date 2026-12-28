@@ -346,6 +346,9 @@ class Manager:
     def resume_many(self, job_ids: list[int]) -> int:
         return self._queue.resume_many(job_ids)
 
+    def move(self, job_ids: list[int], where: str, among: list[int] | None = None) -> None:
+        self._queue.move(job_ids, where, among)
+
     async def resume_only_site(self, site: str) -> tuple[int, int]:
         return await self._queue.resume_only_site(site)
 
