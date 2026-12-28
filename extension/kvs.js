@@ -633,7 +633,8 @@
         s.n++;
         if (slow) {
           s.streak = 0;
-          s.gap = Math.min(maxMs, Math.max(s.gap * 1.5, 2000, base));
+          // slowness is not a refusal: it spaces page reads a little, never more
+          s.gap = Math.min(maxMs, Math.max(s.gap, base, 5000), Math.max(s.gap * 1.5, 2000, base));
         } else if (s.gap > base && ++s.streak >= decayAfter) {
           s.streak = 0;
           const excess = (s.gap - base) / 2;
