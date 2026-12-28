@@ -45,10 +45,15 @@ globalThis.chrome = {
     sendNativeMessage: async (host, message) => (native.push(message), app(message)),
     onMessage: event("message"),
   },
-  webRequest: { onHeadersReceived: event("headers") },
+  webRequest: {
+    onHeadersReceived: event("headers"),
+    onBeforeRequest: event("beforeRequest"),
+    onBeforeRedirect: event("beforeRedirect"),
+  },
   webNavigation: { onHistoryStateUpdated: event("history") },
   downloads: { onCreated: event("download"), search: async () => [] },
   tabs: {
+    onActivated: event("activated"),
     onUpdated: event("updated"),
     onRemoved: event("removed"),
     get: async (id) => ({ id, url: "https://s.test/video/1", title: "One" }),
@@ -152,6 +157,11 @@ test("playlist capture uses a same-page response from one inactive localhost tab
   let pageStatus = 200;
   let mediaStatus = 206;
   let includeMedia = true;
+  let completePage = true;
+  let redirectTarget = "";
+  let externalNavigationTarget = "";
+  let activateDuringNavigation = false;
+  let mediaSeenWhileLoading = false;
   const server = createServer((req, res) => {
     if (req.url === "/remote_control.php?sample=1") {
       res.writeHead(mediaStatus, {
@@ -178,6 +188,8 @@ test("playlist capture uses a same-page response from one inactive localhost tab
   ]);
   const created = [];
   const createdTabs = [];
+  let liveScheduled = 0;
+  let maxLiveScheduled = 0;
   const tabMessages = [];
   const checkPages = [];
   const cookieLookups = [];
@@ -191,25 +203,45 @@ test("playlist capture uses a same-page response from one inactive localhost tab
     const tab = { id: 90, url: options.url, title: "Synthetic sample", status: "complete", active: options.active, windowId: options.windowId ?? 7, incognito: !!chrome.extension.inIncognitoContext, cookieStoreId: options.cookieStoreId };
     created.push({ ...options });
     createdTabs.push({ ...tab });
+    liveScheduled++;
+    maxLiveScheduled = Math.max(maxLiveScheduled, liveScheduled);
     tabStates.set(tab.id, tab);
     return tab;
   };
   chrome.tabs.update = async (id, patch) => {
     const tab = tabStates.get(id);
     Object.assign(tab, patch, { status: "loading" });
+    if (activateDuringNavigation) {
+      tab.active = true;
+      emit("activated", { tabId: id, windowId: tab.windowId });
+    }
+    emit("beforeRequest", { type: "main_frame", tabId: id, url: pageUrl });
+    if (redirectTarget) {
+      emit("beforeRedirect", { type: "main_frame", tabId: id, url: pageUrl, redirectUrl: redirectTarget });
+      tab.url = redirectTarget;
+      return tab;
+    }
+    if (externalNavigationTarget) {
+      emit("beforeRequest", { type: "main_frame", tabId: id, url: externalNavigationTarget });
+      tab.url = externalNavigationTarget;
+      return tab;
+    }
     const page = await fetch(pageUrl);
     await page.arrayBuffer();
     emit("headers", { url: pageUrl, tabId: id, type: "main_frame", method: "GET", statusCode: page.status, responseHeaders: [...page.headers].map(([name, value]) => ({ name, value })) });
-    tab.status = "complete";
+    if (completePage) tab.status = "complete";
     if (includeMedia) {
       const response = await fetch(mediaUrl, { headers: { range: "bytes=0-63" } });
       await response.arrayBuffer();
+      mediaSeenWhileLoading ||= tab.status === "loading";
       emit("headers", { url: mediaUrl, tabId: id, documentUrl: pageUrl, type: "media", method: "GET", statusCode: response.status, responseHeaders: [...response.headers].map(([name, value]) => ({ name, value })) });
     }
     await settled();
     return tab;
   };
-  chrome.tabs.remove = async (id) => tabStates.delete(id);
+  chrome.tabs.remove = async (id) => {
+    if (tabStates.delete(id)) liveScheduled = Math.max(0, liveScheduled - 1);
+  };
   chrome.tabs.sendMessage = async (id, message) => {
     tabMessages.push({ id, message });
     if (message.type === "kvsCheckPage") return (checkPages.push(message.url), { ok: true });
@@ -240,23 +272,34 @@ test("playlist capture uses a same-page response from one inactive localhost tab
   chrome.extension.inIncognitoContext = true;
   tabStates.set(2, { id: 2, url: listingUrl, title: "Synthetic playlist", status: "complete", active: true, windowId: 7, incognito: true, cookieStoreId: "private-container" });
   native.length = 0;
+  completePage = false; // an exact-page GET candidate should resolve before document load completes
   let waiting = true;
-  let activeJobId = 44;
   let offered = false;
+  let nextJobId = 44;
+  let pendingJobs = [];
   const nativeTimeout = globalThis.setTimeout;
   globalThis.setTimeout = (fn, ms, ...args) => nativeTimeout(fn, ms === 3000 ? 30 : ms, ...args);
   t.after(() => { globalThis.setTimeout = nativeTimeout; });
   t.after(() => { waiting = false; });
   app = async (message) => {
-    if (message.type === "add_many") return { ok: true, results: [{ ok: true, id: activeJobId }] };
-    if (message.type === "links_wanted" && message.peek) return { ok: true, waiting: waiting ? 1 : 0 };
-    if (message.type === "links_wanted") {
-      const jobs = waiting && !offered ? [{ id: activeJobId, page_url: pageUrl, title: "Synthetic sample" }] : [];
-      offered ||= jobs.length > 0;
-      return { ok: true, waiting: jobs.length ? 1 : 0, jobs };
+    if (message.type === "add_many") {
+      pendingJobs = message.items.map((item, index) => ({ id: nextJobId + index, page_url: item.page_url, title: item.title }));
+      nextJobId += pendingJobs.length;
+      waiting = pendingJobs.length > 0;
+      offered = false;
+      return { ok: true, results: pendingJobs.map((job) => ({ ok: true, id: job.id })) };
     }
-    if (message.type === "link") return (waiting = false, { ok: true });
-    if (message.type === "link_failed") return (waiting = false, { ok: true });
+    if (message.type === "links_wanted" && message.peek) return { ok: true, waiting: pendingJobs.length };
+    if (message.type === "links_wanted") {
+      const jobs = waiting && !offered ? pendingJobs : [];
+      offered ||= jobs.length > 0;
+      return { ok: true, waiting: pendingJobs.length, jobs };
+    }
+    if (message.type === "link" || message.type === "link_failed") {
+      pendingJobs = pendingJobs.filter((job) => job.id !== message.id);
+      waiting = pendingJobs.length > 0;
+      return { ok: true };
+    }
     return { ok: true };
   };
   const canQueue = await new Promise((resolve) => emit("message", { type: "kvsCanQueue" }, { url: listingUrl, tab: tabStates.get(2) }, resolve));
@@ -274,6 +317,7 @@ test("playlist capture uses a same-page response from one inactive localhost tab
   assert.equal(created[0].cookieStoreId, "private-container");
   assert.equal(createdTabs[0].incognito, true);
   assert.equal(tabStates.has(90), false, "the temporary tab was removed after capture");
+  assert.equal(mediaSeenWhileLoading, true, "the candidate arrived before the page completed");
   assert.ok(cookieLookups.some((filter) => filter.storeId === "private-container"), "fresh candidate cookies use the originating private container");
   assert.deepEqual(checkPages, [pageUrl]);
   const jobs = native.filter((message) => message.type === "add_many");
@@ -292,7 +336,7 @@ test("playlist capture uses a same-page response from one inactive localhost tab
   const queueOne = async () => {
     waiting = true;
     offered = false;
-    const result = await globalThis.GrabbitKVS.queueAll([{ id: String(activeJobId), url: pageUrl, title: "Synthetic sample" }], {
+    const result = await globalThis.GrabbitKVS.queueAll([{ id: String(nextJobId), url: pageUrl, title: "Synthetic sample" }], {
       sendMany: (items) => new Promise((resolve) => emit("message", { type: "kvsQueueMany", items }, { url: listingUrl, tab: tabStates.get(2) }, resolve)),
       sleep: async () => {},
     });
@@ -300,22 +344,34 @@ test("playlist capture uses a same-page response from one inactive localhost tab
     for (let i = 0; i < 50 && waiting; i++) await settled();
   };
 
+  const queueBatch = async (count) => {
+    waiting = true;
+    offered = false;
+    const items = Array.from({ length: count }, (_, index) => ({ id: `parallel-${index}`, url: pageUrl, title: "Synthetic sample" }));
+    const result = await globalThis.GrabbitKVS.queueAll(items, {
+      sendMany: (chunk) => new Promise((resolve) => emit("message", { type: "kvsQueueMany", items: chunk }, { url: listingUrl, tab: tabStates.get(2) }, resolve)),
+      sleep: async () => {},
+    });
+    assert.deepEqual([result.sent, result.failed], [count, 0]);
+    for (let i = 0; i < 100 && waiting; i++) await settled();
+  };
+
   // A true access restriction is reported once and does not fall through to a second page read.
   native.length = 0;
   tabMessages.length = 0;
-  activeJobId = 45;
+  completePage = true;
   pageStatus = 403;
   includeMedia = false;
   await queueOne();
   const denied = native.filter((message) => message.type === "link_failed");
   assert.equal(denied.length, 1);
   assert.match(denied[0].error, /403/);
+  assert.equal(tabStates.has(90), false, "the temporary tab was removed after an HTTP restriction");
   assert.ok(!tabMessages.some(({ message }) => message.type === "kvsResolveLink"));
 
   // A genuine miss in captured responses uses one fresh page resolver against the already loaded tab.
   native.length = 0;
   tabMessages.length = 0;
-  activeJobId = 47;
   pageStatus = 200;
   mediaStatus = 206;
   includeMedia = false;
@@ -327,10 +383,67 @@ test("playlist capture uses a same-page response from one inactive localhost tab
   assert.equal(fallback.size_hint, undefined);
   assert.equal(tabMessages.filter(({ message }) => message.type === "kvsResolveLink").length, 1);
 
+  // Several simultaneous same-site jobs share one temporary tab at a time.
+  native.length = 0;
+  tabMessages.length = 0;
+  completePage = false;
+  includeMedia = true;
+  await queueBatch(3);
+  assert.equal(maxLiveScheduled, 1);
+  assert.equal(tabStates.has(90), false);
+  const parallelLinks = native.filter((message) => message.type === "link");
+  assert.equal(parallelLinks.length, 3);
+  assert.equal(new Set(parallelLinks.map((message) => message.id)).size, 3);
+  assert.equal(native.filter((message) => message.type === "link_failed").length, 0);
+
+  // A tracked redirect is still owned by the extension and is closed on failure.
+  native.length = 0;
+  tabMessages.length = 0;
+  redirectTarget = `${origin}/redirected`;
+  await queueOne();
+  redirectTarget = "";
+  assert.equal(tabStates.has(90), false, "the redirected temporary tab was removed after failure");
+  assert.match(native.find((message) => message.type === "link_failed").error, /took too long|changed/i);
+
+  // An unrelated inactive navigation also takes ownership away from extension cleanup.
+  native.length = 0;
+  tabMessages.length = 0;
+  externalNavigationTarget = `${origin}/user-navigation`;
+  await queueOne();
+  externalNavigationTarget = "";
+  assert.equal(tabStates.get(90)?.active, false);
+  assert.ok(tabStates.has(90), "the user's inactive navigation was left open");
+
+  // A tab with no candidate and a page that never completes times out without leaking its tab.
+  native.length = 0;
+  tabMessages.length = 0;
+  includeMedia = false;
+  completePage = false;
+  const realNow = Date.now;
+  let fakeNow = realNow();
+  Date.now = () => (fakeNow += 10000);
+  try {
+    await queueOne();
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(tabStates.has(90), false, "the timed out temporary tab was removed");
+  assert.match(native.find((message) => message.type === "link_failed").error, /took too long/i);
+
+  // If the user activates the temporary tab, cleanup must leave that tab open.
+  native.length = 0;
+  tabMessages.length = 0;
+  includeMedia = true;
+  completePage = true;
+  activateDuringNavigation = true;
+  await queueOne();
+  assert.equal(tabStates.get(90)?.active, true);
+  assert.ok(tabStates.has(90), "the user-activated tab was left open");
+  activateDuringNavigation = false;
+
   // A server throttle carries Retry-After to the app and is not retried by this browser loop.
   native.length = 0;
   tabMessages.length = 0;
-  activeJobId = 46;
   pageStatus = 200;
   mediaStatus = 429;
   includeMedia = true;
@@ -340,4 +453,35 @@ test("playlist capture uses a same-page response from one inactive localhost tab
   assert.equal(throttled[0].reason, "rate_limited");
   assert.equal(throttled[0].retry_after, 4);
   assert.ok(!tabMessages.some(({ message }) => message.type === "kvsResolveLink"));
+});
+
+test("queue context remembers 185 + 432 accepted entries across two sites", async () => {
+  const firstTab = { id: 301, url: "https://first.synthetic/playlist", active: true, windowId: 31, incognito: false };
+  const secondTab = { id: 302, url: "https://second.synthetic/playlist", active: true, windowId: 32, incognito: false };
+  app = async (message) => {
+    if (message.type === "add_many") return { ok: true, results: message.items.map((_, index) => ({ ok: true, id: 100000 + index })) };
+    return { ok: true, waiting: 0, jobs: [] };
+  };
+
+  const queueSynthetic = (tab, host, count) =>
+    globalThis.GrabbitKVS.queueAll(
+      Array.from({ length: count }, (_, index) => ({ url: `https://${host}/video/${index}`, title: `Sample ${index}` })),
+      {
+        sendMany: (items) => new Promise((resolve) => emit("message", { type: "kvsQueueMany", items }, { url: tab.url, tab }, resolve)),
+        sleep: async () => {},
+      },
+    );
+
+  const first = await queueSynthetic(firstTab, "first.synthetic", 185);
+  const second = await queueSynthetic(secondTab, "second.synthetic", 432);
+  assert.equal(first.sent, 185);
+  assert.equal(second.sent, 432);
+
+  const contexts = session.pageContexts;
+  assert.equal(contexts["https://first.synthetic/video/0"].sourceTabId, firstTab.id);
+  assert.equal(contexts["https://first.synthetic/video/184"].sourceTabId, firstTab.id);
+  assert.equal(contexts["https://second.synthetic/video/0"].sourceTabId, secondTab.id);
+  assert.equal(contexts["https://second.synthetic/video/431"].sourceTabId, secondTab.id);
+  assert.equal(Object.keys(contexts).filter((url) => url.startsWith("https://first.synthetic/")).length, 185);
+  assert.equal(Object.keys(contexts).filter((url) => url.startsWith("https://second.synthetic/")).length, 432);
 });

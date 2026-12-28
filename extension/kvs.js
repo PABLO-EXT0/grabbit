@@ -598,7 +598,7 @@
     };
     const state = (url) => {
       const h = hostOf(url);
-      if (!hosts.has(h)) hosts.set(h, { gap: base, streak: 0, avg: null, n: 0, hold: 0, last: null });
+      if (!hosts.has(h)) hosts.set(h, { gap: base, streak: 0, avg: null, n: 0, holdUntil: 0, last: null });
       return hosts.get(h);
     };
     const jittered = (ms) => Math.max(0, Math.round(ms * (1 + jitter * (2 * rand() - 1))));
@@ -611,7 +611,7 @@
         s.streak = 0;
         const asked = retryAfter > 0 ? Math.min(retryAfter * 1000, maxMs) : 0;
         s.gap = Math.min(maxMs, Math.max(s.gap * 2, 2000, base, asked));
-        if (retryAfter > 0) s.hold = Math.max(s.hold, Math.min(retryAfter * 1000, 300000));
+        if (retryAfter > 0) s.holdUntil = Math.max(s.holdUntil ?? 0, now() + Math.min(retryAfter * 1000, 300000));
       },
       /** A reply took `ms`: true if that was slow (the gap widened). Normal replies decay the gap. */
       reply(url, ms) {
@@ -638,8 +638,9 @@
         const s = state(url);
         const t = now();
         const elapsed = s.last === null ? 0 : Math.max(0, t - s.last);
-        const wait = Math.max(0, jittered(s.gap) - elapsed, s.hold);
-        s.hold = 0;
+        const hold = Math.max(0, (s.holdUntil ?? 0) - t);
+        const wait = Math.max(0, jittered(s.gap) - elapsed, hold);
+        if (!hold) s.holdUntil = 0;
         s.last = t + wait;
         return wait;
       },

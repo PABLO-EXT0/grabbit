@@ -384,6 +384,37 @@ async def test_no_more_links_are_asked_than_one_site_may_download(manager, tmp_p
     assert [j.id for j in manager.links_wanted()] == jobs[:2]
 
 
+async def test_unstartable_ready_links_do_not_reserve_global_browser_slots(manager, tmp_path):
+    manager.max_jobs = 10
+    manager._queue.settings.site_concurrency.update({"slow.test": 2, "free.test": 4})
+    manager._queue.refresh_settings = lambda: None
+    ready = [waiting_on_site(manager, tmp_path, "slow.test", str(n)) for n in range(185)]
+    other = [waiting_on_site(manager, tmp_path, "free.test", str(n)) for n in range(432)]
+    running = manager.add(
+        "https://free.test/running.mp4", None, tmp_path, page_url="https://free.test/running/"
+    )
+    manager._db.update(running, status="running")
+    for job in ready:
+        manager._db.update(job, link_state="have")
+
+    # Of 617 jobs, 185 ready links can occupy only two slots on slow.test.
+    # One free.test transfer is active, so its cap of four leaves three link slots.
+    assert [job.id for job in manager.links_wanted()] == other[:3]
+
+
+async def test_cooling_ready_links_do_not_reserve_global_browser_slots(manager, tmp_path):
+    manager.max_jobs = 6
+    manager._queue.settings.site_concurrency["free.test"] = 6
+    manager._queue.refresh_settings = lambda: None
+    ready = [waiting_on_site(manager, tmp_path, "cooling.test", str(n)) for n in range(3)]
+    other = [waiting_on_site(manager, tmp_path, "free.test", str(n)) for n in range(6)]
+    for job in ready:
+        manager._db.update(job, link_state="have")
+    manager._queue.site_limited("cooling.test", retry_after=60)
+
+    assert [job.id for job in manager.links_wanted()] == other
+
+
 async def test_two_browsers_are_never_asked_for_the_same_video(manager, tmp_path):
     jobs = [waiting(manager, tmp_path, str(n)) for n in range(5)]
     first = [j.id for j in manager.links_wanted("one")]

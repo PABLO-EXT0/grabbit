@@ -32,6 +32,7 @@ def jittered(gap: float, rng: Callable[[], float] | None = None, jitter: float =
 @dataclass
 class _Host:
     gap: float | None = None  # None: at the base
+    limited: bool = False  # explicit server pushback keeps concurrency at one
     streak: int = 0
     average: float | None = None
     samples: int = 0
@@ -58,8 +59,9 @@ class HostPacer:
         return self.gap(host) > self.base_gap
 
     def cap(self, host: str) -> int | None:
-        """How many transfers the host may have at once: 1 while it is being backed off."""
-        return 1 if self.widened(host) else None
+        """How many transfers the host may have at once: slow replies pace, limits serialize."""
+        state = self.hosts.get(host)
+        return 1 if state is not None and state.limited else None
 
     def started(self, host: str, now: float) -> None:
         """A request to the host starts now: the next one waits a jittered gap."""
@@ -78,6 +80,7 @@ class HostPacer:
         """The host said 429/403: widen the gap and keep away for Retry-After."""
         state = self._host(host)
         state.streak = 0
+        state.limited = True
         widened = max(self.gap(host) * PENALTY_FACTOR, MIN_PENALTY, self.base_gap)
         if retry_after:
             widened = max(widened, min(retry_after, GAP_MAX))
@@ -115,3 +118,5 @@ class HostPacer:
         state.streak = 0
         excess = (state.gap - self.base_gap) * (1 - DECAY_STEP)
         state.gap = None if excess < 0.25 else self.base_gap + excess
+        if not self.widened(host):
+            state.limited = False
