@@ -1142,6 +1142,14 @@ class JobQueue:
             job = self.db.get(job_id)
             if job.link_state not in WAITING_LINK:
                 raise ValueError(f"job {job_id} is not waiting for a link")
+            link = httpx.URL(url)
+            # Fetched as a video, the page's own address is refused by the site's bot check,
+            # which then read as the site rate-limiting and stopped the whole queue.
+            if job.page_url and url.split("#")[0] == job.page_url.split("#")[0]:
+                log.warning("job %s: the browser sent the page itself, not a video link", job_id)
+                raise ValueError("The browser sent the page's address instead of a video link.")
+            # no query: it holds the link's sign-in token
+            log.info("job %s: link from the browser: %s%s", job_id, link.host, link.path[:60])
             # Cookies and sign-ins captured for the old address don't follow it to another host.
             try:
                 kept = scoped(job.headers, httpx.URL(job.url), httpx.URL(url))
@@ -1174,6 +1182,7 @@ class JobQueue:
             job = self.db.get(job_id)
             if job.link_state not in WAITING_LINK:
                 return
+            log.info("job %s: the browser has no link: %s", job_id, str(error)[:200])
             if rate_limited:  # the site is busy, not the link bad: wait, don't count a failure
                 self._asked_at.pop(job_id, None)
                 # an answer about something asked before the break began is the same refusal

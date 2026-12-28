@@ -98,3 +98,14 @@ async def test_one_site_pauses_and_resumes(window):
     assert [window.service.manager.get(i).status for i in (a, b)] == ["paused", "queued"]
     window._resume_shown_site()
     assert window.service.manager.get(a).status == "queued"
+
+
+async def test_the_page_itself_is_never_downloaded_as_the_video(window):
+    manager = window.service.manager
+    page = "https://videos.invalid/videos/one/"
+    job_id = manager.add(page, page_url=page, needs_link=True)
+    with pytest.raises(ValueError, match="instead of a video link"):
+        manager.attach_link(job_id, page, {})
+    assert manager.get(job_id).link_state == "need"
+    manager.attach_link(job_id, "https://st1.videos.invalid/remote_control.php?file=x", {})
+    assert manager.get(job_id).link_state == "have"
