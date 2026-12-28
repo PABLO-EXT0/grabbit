@@ -48,8 +48,7 @@ export function toMessage(item) {
     referer: kvs ? pageAddress(item.pageUrl ?? "") : referer(item.pageUrl ?? "", item.url),
     dedupe: kvs && item.pageUrl ? true : undefined, // the app skips a video it already has
     takeover: item.takeover, // moved over from the browser's own downloads
-    page_url: stream || kvs || item.kind === "video" ? pageAddress(item.pageUrl ?? "") : "",
-    size_hint: !stream && Number.isSafeInteger(item.size) && item.size > 0 ? item.size : undefined,
+    page_url: stream || kvs ? pageAddress(item.pageUrl ?? "") : "",
     user_agent: item.userAgent?.replace(UNSENDABLE, ""),
     cookies: item.cookies
       .map((c) => (c.name ? `${c.name}=${c.value}` : c.value))
@@ -128,8 +127,8 @@ export async function askApp(message) {
 
 /** The file's link for a waiting job, as the app wants it (Referer = the video page). */
 export function linkMessage(id, item) {
-  const { url, referer, user_agent, cookies, size_hint } = toMessage(item);
+  const { url, referer, user_agent, cookies } = toMessage(item);
   return Object.fromEntries(
-    Object.entries({ type: "link", id, url, referer, user_agent, cookies, size_hint }).filter(([, v]) => v),
+    Object.entries({ type: "link", id, url, referer, user_agent, cookies }).filter(([, v]) => v),
   );
 }

@@ -34,38 +34,15 @@ export function createLinkLoop({ ask, resolve, deliver, sleep, onIdle, pollMs = 
   async function work(job) {
     const site = siteOf(job);
     try {
-      const checkCooldown = () => {
-        const left = (cool.get(site)?.until ?? 0) - now();
-        if (left > 0) throw Object.assign(new Error("The site is rate-limiting."), { rateLimited: true, retryAfter: Math.ceil(left / 1000) });
-      };
-      checkCooldown();
+      const left = (cool.get(site)?.until ?? 0) - now();
+      if (left > 0) throw Object.assign(new Error("The site is rate-limiting."), { rateLimited: true, retryAfter: Math.ceil(left / 1000) });
       const spacing = pacers?.take(job.page_url) ?? 0;
       if (spacing) await sleep(spacing);
-      // Another job may have received a 429 while this one waited for per-site spacing.
-      checkCooldown();
-      let began = now();
-      let started = false;
+      const began = now();
       // a tab closed in the middle of a request may never answer: do not wait for it forever
       let timer;
-      const controller = new AbortController();
-      const late = new Promise((_, no) => (timer = setTimeout(() => {
-        const error = new Error("The browser took too long.");
-        controller.abort(error);
-        no(error);
-      }, jobMs)));
-      const onStart = () => {
-        if (started) return;
-        began = now();
-        started = true;
-      };
-      let item;
-      try {
-        const resolving = resolve(job, controller.signal, checkCooldown, onStart);
-        item = await Promise.race([resolving, late]);
-      } finally {
-        clearTimeout(timer);
-      }
-      if (!started) onStart();
+      const late = new Promise((_, no) => (timer = setTimeout(() => no(new Error("The browser took too long.")), jobMs)));
+      const item = await Promise.race([resolve(job), late]).finally(() => clearTimeout(timer));
       pacers?.reply(job.page_url, now() - began);
       if (!item?.url) throw new Error("No video link found on the page.");
       const reply = await deliver(job.id, item);

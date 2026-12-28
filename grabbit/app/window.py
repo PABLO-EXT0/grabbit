@@ -389,7 +389,6 @@ class MainWindow(QMainWindow):
         self.table.setHorizontalHeaderLabels(HEADINGS)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setShowGrid(False)
         self.table.setTabKeyNavigation(False)
         self.table.verticalHeader().hide()
@@ -420,20 +419,8 @@ class MainWindow(QMainWindow):
         layout.setSpacing(0)
         layout.addWidget(self._filter_bar())
         layout.addWidget(self.table, 1)
-        self.river_preview = QWidget()
-        self.river_preview.setObjectName("page")
-        self.river_preview.setMinimumWidth(250)
-        self.river_preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.list_river_layout = QVBoxLayout(self.river_preview)
-        self.list_river_layout.setContentsMargins(0, 0, 0, 0)
-        self.river_preview_label = QLabel("LIVE QUEUE")
-        self.river_preview_label.setObjectName("sectionLabel")
-        self.river_preview_label.setContentsMargins(12, 8, 12, 4)
-        self.list_river_layout.addWidget(self.river_preview_label)
-        dl_outer.addWidget(dl_main, 3)
-        dl_outer.addWidget(self.river_preview, 2)
+        dl_outer.addWidget(dl_main, 1)
         dl_outer.addWidget(self.inspector)
-        self.river_preview.hide()
         self.downloads = QStackedWidget()
         self.downloads.addWidget(self.now)
         self.downloads.addWidget(self.list_view)
@@ -586,8 +573,6 @@ class MainWindow(QMainWindow):
         self.other_sites_action = action(
             "Pause all except this site", "", self._pause_except_site, more
         )
-        self.gate_action = action("Only this site", "", self._pause_other_sites, more)
-        self.clear_gate_action = action("Allow all sites", "", self._clear_only_site, more)
         more.addSeparator()
         self.pause_all_action = action("Pause all", "", self._pause_all, more)
         self.resume_all_action = action("Resume all", "", self._resume_all, more)
@@ -666,37 +651,12 @@ class MainWindow(QMainWindow):
         self.search.setClearButtonEnabled(True)
         self.search.setMinimumWidth(150)
         self.search.setMaximumWidth(220)
-        self.queue_state_box = QComboBox()
-        self.queue_state_box.setAccessibleName("Queue status")
-        self.queue_state_box.addItem("Any status", "")
-        for label, key in (
-            ("Queued", "queued"),
-            ("Paused", "paused"),
-            ("Failed", "failed"),
-            ("Needs browser link", "needs-link"),
-        ):
-            self.queue_state_box.addItem(label, key)
-        for widget in (self.type_box, self.site_box):
+        for widget in (self.type_box, self.site_box, self.search):
             flow.addWidget(widget)
-        self.pause_site_btn = QPushButton("Pause")
-        self.pause_site_btn.setToolTip("Pause this site, including new queued jobs")
-        self.pause_site_btn.clicked.connect(self._pause_current_site)
-        self.resume_site_btn = QPushButton("Resume")
-        self.resume_site_btn.setToolTip("Resume this site; manual pauses remain")
-        self.resume_site_btn.clicked.connect(self._resume_current_site)
-        self.only_site_btn = QPushButton("Only site")
-        self.only_site_btn.setToolTip("Only this site can download until cleared")
-        self.only_site_btn.clicked.connect(self._toggle_only_site)
-        for button in (self.pause_site_btn, self.resume_site_btn, self.only_site_btn):
-            button.setAutoDefault(False)
-            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-            flow.addWidget(button)
-        flow.addWidget(self.search)
         self.chips.buttonClicked.connect(self._filtered)
         self.type_box.currentIndexChanged.connect(self._filtered)
         self.site_box.currentIndexChanged.connect(self._filtered)
         self.search.textChanged.connect(self._filtered)
-        self.queue_state_box.currentIndexChanged.connect(self._filtered)
         return container
 
     def _fill_list_row(self) -> None:
@@ -721,53 +681,21 @@ class MainWindow(QMainWindow):
         more_button.setMenu(self.more)
         more_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.list_row.addWidget(more_button)
-        self.select_filtered_btn = QPushButton("Select filtered")
-        self.select_filtered_btn.clicked.connect(self._select_filtered)
-        self.clear_selection_btn = QPushButton("Clear selection")
-        self.clear_selection_btn.clicked.connect(self.table.clearSelection)
-        self.retry_selected_btn = QPushButton("Retry selected")
-        self.retry_selected_btn.clicked.connect(self._retry_selected)
-        self.selection_summary = QLabel("0 selected")
-        self.move_button = QToolButton()
-        self.move_button.setText("Move")
-        self.move_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        move_menu = QMenu(self.move_button)
-        self.reorder_actions = []
-        for label, direction in (
-            ("Top", "top"),
-            ("Up", "up"),
-            ("Down", "down"),
-            ("Bottom", "bottom"),
-        ):
-            action = move_menu.addAction(label)
-            action.setData(direction)
-            action.triggered.connect(self._reorder_triggered)
-            self.reorder_actions.append(action)
-        self.move_button.setMenu(move_menu)
-        for button in (
-            self.select_filtered_btn,
-            self.clear_selection_btn,
-            self.retry_selected_btn,
-            self.move_button,
-            self.selection_summary,
-        ):
-            if isinstance(button, QPushButton):
-                button.setAutoDefault(False)
-            button.setProperty("tight", True)
-            self.list_row.addWidget(button)
+        self.retry_failed_btn = QPushButton("Retry failed")
+        self.retry_failed_btn.clicked.connect(self._retry_failed)
         self.inspector_btn = QPushButton("Details")
         self.inspector_btn.setCheckable(True)
         self.inspector_btn.setToolTip("Details of the picked download (Ctrl+I)")
         self.inspector_btn.toggled.connect(self.set_inspector_visible)
-        for button in (back, self.inspector_btn):
+        for button in (back, self.retry_failed_btn, self.inspector_btn):
             button.setAutoDefault(False)
             button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         for widget in (
             self.profile_box,
             self.active_first,
             self.summary,
+            self.retry_failed_btn,
             self.inspector_btn,
-            self.queue_state_box,
         ):
             self.queue_row.addWidget(widget)
 
@@ -786,7 +714,7 @@ class MainWindow(QMainWindow):
         """The river takes the whole window, under the shore; every other page starts below."""
         size = self.backdrop.size()
         high = self.shore.arrange(size.width(), size.height())
-        self.now.river.top = high if self._on_stage() else 0
+        self.now.river.top = high
         top = 0 if self._on_stage() else high
         self.pages.setGeometry(0, top, size.width(), size.height() - top)
         self.shore.raise_()
@@ -806,10 +734,6 @@ class MainWindow(QMainWindow):
                 _repolish(button)
         self._list_layout.setContentsMargins(margin - 10, 6, margin - 10, 6)
         self.inspector.setFixedWidth(270 if compact else 320)
-        if self.downloads.currentWidget() is self.list_view:
-            self.river_preview.setVisible(
-                width >= 900 and (self.inspector.isHidden() or width >= 1500)
-            )
         self._fit_columns(width)
         self._place_toast()
 
@@ -902,37 +826,11 @@ class MainWindow(QMainWindow):
     def show_list(self, on: bool) -> None:
         self.pages.setCurrentIndex(self.PAGES["downloads"])
         self.downloads.setCurrentWidget(self.list_view if on else self.now)
-        self._move_river_preview(on)
-        if on:
-            # The expanded Waiting page has its own table; the live river stays in its
-            # speed view, not its full-width Waiting scene (which clips in this panel).
-            self.now.go(1)
         self._light()
         if on:
             self.refresh()
             self.table.setFocus()
         self._refresh_now()
-        if on:
-            self.shore.line.snap(0)
-        self.now._wake()
-
-    def _move_river_preview(self, visible: bool) -> None:
-        """Show the actual live river beside the list, reusing its renderer and state."""
-        self.now.river.embedded = visible
-        glass = self.now.glass
-        if glass is None:
-            self.river_preview.setVisible(visible and self.width() >= 900)
-            return
-        if visible:
-            if glass.parentWidget() is self.now:
-                self.now.layout().removeWidget(glass)
-                self.list_river_layout.addWidget(glass, 1)
-            self.river_preview.setVisible(self.width() >= 900)
-        else:
-            if glass.parentWidget() is self.river_preview:
-                self.list_river_layout.removeWidget(glass)
-                self.now.layout().addWidget(glass)
-            self.river_preview.hide()
 
     def _on_stage(self) -> bool:
         return self.pages.currentIndex() == 0 and self.downloads.currentWidget() is self.now
@@ -943,8 +841,6 @@ class MainWindow(QMainWindow):
         line, page = self.shore.line, self.pages.currentIndex()
         if self._on_stage():
             line.travel(self.now.river.place)
-        elif page == self.PAGES["downloads"] and self.downloads.currentWidget() is self.list_view:
-            line.snap(0)  # Waiting is active while its expanded queue manager is open.
         elif page == self.PAGES["history"]:
             line.travel(2)
         else:
@@ -1009,18 +905,10 @@ class MainWindow(QMainWindow):
         if key == "history":
             self.show_page(key)
             return
-        if key == "waiting":
-            if not self._on_stage():
-                self.show_page("downloads")
-            self.show_list(True)
-            self.shore.line.snap(0)
-            self.table.setFocus()
-            return
         if not self._on_stage():
             self.show_page("downloads")
             self.show_list(False)
-        self.now.go(1)
-        self.shore.line.snap(1)
+        self.now.go(0 if key == "waiting" else 1)
         self.now.setFocus()
 
     def _to_library(self) -> None:
@@ -1596,13 +1484,6 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(printable(f"Could not focus site: {error}"), 8000)
         self.refresh()
 
-    def _clear_only_site(self) -> None:
-        self.service.manager.set_only_site(None)
-        self.statusBar().showMessage(
-            "All sites allowed again; manual and site pauses remain.", 6000
-        )
-        self.refresh()
-
     def _pause_except_site(self) -> None:
         site = self._active_site_target()
         if not site:
@@ -1815,7 +1696,7 @@ class MainWindow(QMainWindow):
         """Order the rows, hide what the filters leave out and count for the chips."""
         for key, count in joblist.counts(jobs, self.view).items():
             self.chip[key].setText(f"{dict(CHIPS)[key]} ({count})")
-        self._fill_sites(sorted({joblist.site_of(job) for job in jobs} - {""}), jobs)
+        self._fill_sites(sorted({joblist.site_of(job) for job in jobs} - {""}))
         ordered = joblist.arrange(jobs, self.view)
         site_order = self.service.site_order
         if site_order and self.view.sort == "added":
@@ -1840,160 +1721,24 @@ class MainWindow(QMainWindow):
             self._show_sort()
             ids = [self._id(row) for row in range(self.table.rowCount())]
         shown = {job.id for job in jobs if joblist.matches(job, self.view)}
-        by_id = {job.id: job for job in jobs}
         for row, job_id in enumerate(ids):
-            hidden = job_id not in shown or not self._queue_state_matches(by_id[job_id])
+            hidden = job_id not in shown
             if self.table.isRowHidden(row) != hidden:
                 self.table.setRowHidden(row, hidden)
 
-    def _queue_state_matches(self, job: Job) -> bool:
-        wanted = self.queue_state_box.currentData()
-        if not wanted:
-            return True
-        if wanted == "needs-link":
-            return job.status == "queued" and job.link_state in {"need", "asked"}
-        return job.status == wanted
-
-    def _fill_sites(self, sites: list[str], jobs: list[Job] | None = None) -> None:
+    def _fill_sites(self, sites: list[str]) -> None:
         box = self.site_box
-        counts = {}
-        for job in jobs or self._jobs:
-            if host := joblist.site_of(job):
-                counts[host] = counts.get(host, 0) + 1
-        labels = [(site, f"{printable(site)} ({counts.get(site, 0)})") for site in sites]
-        if (
-            box.count()
-            and [(box.itemData(i), box.itemText(i)) for i in range(1, box.count())] == labels
-        ):
+        if box.count() and [box.itemData(i) for i in range(1, box.count())] == sites:
             return
         if self.view.site and self.view.site not in sites:  # its last download is gone
             self.view = replace(self.view, site="")
         box.blockSignals(True)
         box.clear()
         box.addItem("All sites", "")
-        for site, label in labels:
-            box.addItem(label, site)
+        for site in sites:
+            box.addItem(printable(site), site)
         box.setCurrentIndex(max(0, box.findData(self.view.site)))
         box.blockSignals(False)
-
-    def _select_filtered(self) -> None:
-        model = self.table.selectionModel()
-        model.clearSelection()
-        for row in range(self.table.rowCount()):
-            if not self.table.isRowHidden(row):
-                model.select(
-                    self.table.model().index(row, 0),
-                    model.SelectionFlag.Select | model.SelectionFlag.Rows,
-                )
-        self._update_actions()
-
-    def _retry_selected(self) -> None:
-        selected = self._selected({"failed", "queued"})
-        if selected:
-            self._start_coro(self._do_retry_selected(selected))
-
-    async def _do_retry_selected(self, ids: list[int]) -> None:
-        manager = self.service.manager
-        retry_link_now = getattr(manager, "retry_link_now", None)
-        failed = local = 0
-        for job_id in ids:
-            try:
-                job = manager.get(job_id)
-                if job.status == "failed":
-                    manager.resume(job_id)
-                    failed += 1
-                elif job.status == "queued" and job.link_state in {"need", "asked"}:
-                    if retry_link_now and retry_link_now(job_id):
-                        local += 1
-            except (KeyError, ValueError, sqlite3.Error) as error:
-                self.statusBar().showMessage(printable(f"Could not retry: {error}"), 8000)
-        if local:
-            message = (
-                f"Retried {local} local browser-link failure(s); server cooldowns still apply."
-            )
-        elif failed:
-            message = f"Retried {failed} failed download(s)."
-        else:
-            message = "Nothing is eligible for Retry now; actual server cooldowns are not bypassed."
-        self.statusBar().showMessage(message, 8000)
-        self.refresh()
-
-    def _reorder_triggered(self) -> None:
-        self._reorder_selected(self.sender().data())
-
-    def _reorder_selected(self, direction: str) -> None:
-        order = [
-            j.id
-            for j in sorted(
-                (j for j in self._jobs if j.status == "queued"), key=lambda j: (-j.priority, j.id)
-            )
-        ]
-        picked = set(self._selected({"queued"})) & set(order)
-        if not picked:
-            return
-        selected = [i for i in order if i in picked]
-        rest = [i for i in order if i not in picked]
-        if direction == "top":
-            result = selected + rest
-        elif direction == "bottom":
-            result = rest + selected
-        else:
-            result = order[:]
-            indices = range(1, len(result)) if direction == "up" else range(len(result) - 2, -1, -1)
-            for i in indices:
-                neighbor = i - 1 if direction == "up" else i + 1
-                if result[i] in picked and result[neighbor] not in picked:
-                    result[i], result[neighbor] = result[neighbor], result[i]
-        if result != order:
-            self.service.manager.line_up(result)
-            self.refresh()
-
-    def _pause_current_site(self) -> None:
-        if host := self._active_site_target():
-            self._start_coro(self._do_pause_site(host))
-
-    async def _do_pause_site(self, host: str) -> None:
-        try:
-            count = await self.service.manager.pause_site(host)
-            self.statusBar().showMessage(
-                f"Paused {printable(host)}. New jobs will wait; stopped {count} active.", 7000
-            )
-        except (ValueError, sqlite3.Error) as error:
-            self.statusBar().showMessage(printable(f"Could not pause site: {error}"), 8000)
-        self.refresh()
-
-    def _resume_current_site(self) -> None:
-        if host := self._active_site_target():
-            count = self.service.manager.resume_site(host)
-            self.statusBar().showMessage(
-                f"Resumed {printable(host)}; restarted {count} site-paused job(s).", 6000
-            )
-            self.refresh()
-
-    def _pause_other_sites(self) -> None:
-        host = self._active_site_target()
-        if host:
-            try:
-                self.service.manager.set_only_site(host)
-                self.statusBar().showMessage(
-                    f"Only {printable(host)} can download; other transfers will wait.",
-                    7000,
-                )
-            except (ValueError, sqlite3.Error) as error:
-                self.statusBar().showMessage(printable(f"Could not limit sites: {error}"), 8000)
-            self.refresh()
-
-    def _toggle_only_site(self) -> None:
-        settings = self.service.manager.settings
-        if settings.only_site:
-            self.service.manager.set_only_site(None)
-            self.statusBar().showMessage(
-                "All sites allowed again; manual and site pauses remain.", 6000
-            )
-        else:
-            self._pause_other_sites()
-            return
-        self.refresh()
 
     def _filtered(self, *_) -> None:
         self.view = replace(
@@ -2133,14 +1878,9 @@ class MainWindow(QMainWindow):
             hint += "\nThe file was deleted or moved. Download it again, or remove the entry."
         if job.id in self.ytdlp_ids:
             hint += "\nSelect it and press “Use yt-dlp” to try the web page instead."
-        size_hint = getattr(job, "size_hint", None)
-        estimate = job.size is None and isinstance(size_hint, int) and size_hint > 0
         values = {
             NAME: (name, f"{name}\n{printable(job.url)}"),
-            SIZE: (
-                f"~{human(size_hint)}" if estimate else size_text(job),
-                "Browser-reported estimate; verified on download" if estimate else "",
-            ),
+            SIZE: (size_text(job), ""),
             SPEED: (f"{human(live.speed)}/s" if live and live.speed > 0 else "", ""),
             ETA: (duration_text(live.eta) if live and live.eta is not None else "", ""),
             STATUS: (status, hint),
@@ -2449,40 +2189,11 @@ class MainWindow(QMainWindow):
         self.resume_all_action.setEnabled("paused" in everything)
         self.clear_action.setEnabled("done" in everything)
         self.ytdlp_action.setEnabled(bool(self.ytdlp_ids.intersection(selected)))
+        self.retry_failed_btn.setEnabled("failed" in everything)
         self.toggle_selected_action.setEnabled(bool(self._selected(PAUSABLE | RESUMABLE)))
-        selected_jobs = [self.service.manager.get(i) for i in selected]
-        local_link = any(
-            j.status == "queued" and j.link_state in {"need", "asked"} for j in selected_jobs
-        )
-        failed = any(j.status == "failed" for j in selected_jobs)
-        self.retry_selected_btn.setText("Retry now" if local_link else "Retry failed")
-        self.retry_selected_btn.setEnabled(local_link or failed)
-        self.retry_selected_btn.setToolTip(
-            "Retry a local browser-link failure. Server pacing and Retry-After remain in force."
-            if local_link
-            else "Retry selected failed downloads."
-        )
-        self.selection_summary.setText(f"{len(selected)} selected")
-        can_reorder = bool(self._selected({"queued"}))
-        self.move_button.setEnabled(can_reorder)
-        for action in self.reorder_actions:
-            action.setEnabled(can_reorder)
-        self.select_filtered_btn.setEnabled(
-            any(not self.table.isRowHidden(r) for r in range(self.table.rowCount()))
-        )
-        self.clear_selection_btn.setEnabled(bool(selected))
-        target = self._active_site_target()
-        held_sites = set(self.service.manager.settings.paused_sites)
-        self.pause_site_btn.setEnabled(bool(target) and target not in held_sites)
-        self.resume_site_btn.setEnabled(bool(target) and target in held_sites)
-        settings = self.service.manager.settings
-        self.only_site_btn.setText("Allow all sites" if settings.only_site else "Only site")
-        self.only_site_btn.setEnabled(bool(settings.only_site or target))
         site = bool(self._active_site_target())
         self.only_site_action.setEnabled(site)
         self.other_sites_action.setEnabled(site)
-        self.gate_action.setEnabled(site)
-        self.clear_gate_action.setEnabled(bool(settings.only_site))
         if self.inspector.isVisible():
             self._update_inspector()
 
@@ -2619,7 +2330,6 @@ class MainWindow(QMainWindow):
                 self.chip["all"].setChecked(True)
                 self.type_box.setCurrentIndex(0)
                 self.site_box.setCurrentIndex(0)
-                self.queue_state_box.setCurrentIndex(0)
                 self.search.clear()
                 self._filtered()
                 self.select_job(job_id)
@@ -2670,13 +2380,7 @@ class MainWindow(QMainWindow):
         )
         menu.addSeparator()
         menu.addActions(
-            [
-                self.toggle_selected_action,
-                self.only_site_action,
-                self.other_sites_action,
-                self.gate_action,
-                self.clear_gate_action,
-            ]
+            [self.toggle_selected_action, self.only_site_action, self.other_sites_action]
         )
         if self._on_stage() and self._compact:  # no room for the buttons beside the strip
             menu.addSeparator()

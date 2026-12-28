@@ -65,76 +65,6 @@ def test_filters_hide_rows_count_and_are_remembered(qapp, service):
     assert again._selected() == [1]
 
 
-def test_waiting_filters_selection_and_reorder(qapp, service):
-    service.manager.hold(True)
-    window = MainWindow(service)
-    ids = [service.add_download(f"https://alpha.test/{name}.mp4") for name in ("a", "b", "c")]
-    link_id = service.add_download("https://alpha.test/wait.mp4")
-    service.manager._db.update(link_id, link_state="need")
-    window.refresh()
-    window.queue_state_box.setCurrentIndex(window.queue_state_box.findData("needs-link"))
-    assert rows(window) == ["wait.mp4"]
-    window._select_filtered()
-    assert window._selected() == [link_id]
-    assert window.selection_summary.text() == "1 selected"
-    window.table.clearSelection()
-    assert window.selection_summary.text() == "0 selected"
-    window.queue_state_box.setCurrentIndex(window.queue_state_box.findData("queued"))
-    window._select_filtered()
-    assert set(window._selected()) == set(ids + [link_id])
-    window._reorder_selected("bottom")
-    order = sorted(
-        (service.manager.get(i) for i in ids + [link_id]), key=lambda j: (-j.priority, j.id)
-    )
-    assert [j.id for j in order] == ids + [link_id]
-    window.close()
-
-
-async def test_clicking_waiting_opens_the_expanded_queue_and_nav_tracks_it(window):
-    window._place_chosen("waiting")
-    assert window.downloads.currentWidget() is window.list_view
-    assert window.now.river.place == 1
-    assert window.shore.line.along == 0
-    window._place_chosen("downloads")
-    assert window.downloads.currentWidget() is window.now
-    assert window.now.river.place == 1
-    assert window.shore.line.along == 1
-
-
-async def test_pause_site_persists_for_new_jobs_and_resume_preserves_manual_pause(window, service):
-    service.manager.hold(True)
-    alpha = service.add_download("https://alpha.test/a.bin")
-    manual = service.add_download("https://alpha.test/manual.bin")
-    await service.manager.pause(manual)
-    window.refresh()
-    window.site_box.setCurrentIndex(window.site_box.findData("alpha.test"))
-    window._pause_current_site()
-    await until(lambda: "alpha.test" in service.manager.settings.paused_sites)
-    later = service.add_download("https://alpha.test/later.bin")
-    assert service.manager.get(alpha).status == "queued"
-    assert service.manager.get(later).status == "queued"
-    assert window.resume_site_btn.isEnabled()
-    window._resume_current_site()
-    assert "alpha.test" not in service.manager.settings.paused_sites
-    assert service.manager.get(manual).status == "paused"
-    window.close()
-
-
-async def test_waiting_page_reuses_live_river_and_hides_it_when_too_narrow(window):
-    window.resize(1880, 998)
-    window.show_list(True)
-    await until(lambda: window.now.glass is not None)
-    assert window.river_preview.isVisible()
-    assert window.now.river.embedded
-    assert window.now.glass.parentWidget() is window.river_preview
-    window.show_list(False)
-    assert window.now.glass.parentWidget() is window.now
-    assert not window.now.river.embedded
-    window.resize(760, 720)
-    window.show_list(True)
-    assert not window.river_preview.isVisible()
-
-
 def test_clicking_a_header_sorts_and_the_bars_follow(qapp, service):
     window = MainWindow(service)
     queue(service, "b.bin", "a.bin", "c.bin")
@@ -159,8 +89,7 @@ async def test_rename(window, service, file_server):
     window.rename_action.trigger()
     box = window.findChild(QInputDialog)
     assert box.textValue() == "1mb"
-    box.setTextValue("holiday")
-    box.accept()
+    box.textValueSelected.emit("holiday")
     await until(lambda: service.manager.get(job_id).path.name == "holiday.bin")
     await until(lambda: rows(window) == ["holiday.bin"])
 

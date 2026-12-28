@@ -184,7 +184,6 @@ class Manager:
         apply_rules: bool = True,
         dedupe: bool = False,
         needs_link: bool = False,
-        size_hint: int | None = None,
     ) -> int:
         """Queue a download into `dest` (a directory or a file name) and return its id.
 
@@ -250,7 +249,6 @@ class Manager:
             rule.profile if rule else None,
             dedupe,
             needs_link,
-            size_hint if type(size_hint) is int and 0 < size_hint <= (2**53 - 1) else None,
         )
         self._queue.emit(job_id)
         return job_id
@@ -514,9 +512,9 @@ class Manager:
         """Remember which browser queued a video waiting for its link."""
         self._queue.queued_by(job_id, browser)
 
-    def links_wanted(self, browser: str = "", *, capture_ahead: bool = False) -> list[Job]:
-        """Jobs the browser should find links for, optionally one ahead of full transfers."""
-        return self._queue.links_wanted(browser, capture_ahead=capture_ahead)
+    def links_wanted(self, browser: str = "") -> list[Job]:
+        """Jobs the browser should send a link for now (at most `max_jobs` in flight)."""
+        return self._queue.links_wanted(browser)
 
     def browser_silence(self) -> float:
         """Seconds the extension has been silent; 0 when that can't be told."""
@@ -529,20 +527,11 @@ class Manager:
         """How many jobs still wait for the browser's link."""
         return self._db.count("queued", ("need", "asked"))
 
-    def attach_link(
-        self,
-        job_id: int,
-        url: str,
-        headers: Mapping[str, str] | None = None,
-        *,
-        size_hint: int | None = None,
-    ) -> None:
+    def attach_link(self, job_id: int, url: str, headers: Mapping[str, str] | None = None) -> None:
         """Give a waiting job the file's own address; it starts as soon as a slot is free."""
         if _web_url(url) is None:
             raise ValueError("only http and https URLs can be downloaded")
-        if type(size_hint) is not int or not 0 < size_hint <= (2**53 - 1):
-            size_hint = None
-        self._queue.attach_link(job_id, url, _clean_headers(headers), size_hint=size_hint)
+        self._queue.attach_link(job_id, url, _clean_headers(headers))
 
     def link_failed(
         self,
@@ -558,10 +547,6 @@ class Manager:
         self._queue.link_failed(
             job_id, error, rate_limited=rate_limited, retry_after=retry_after, browser=browser
         )
-
-    def retry_link_now(self, job_id: int) -> bool:
-        """Retry one browser-missing link without overriding a real site cooldown."""
-        return self._queue.retry_link_now(job_id)
 
     def rate_limit_wait(self, job: Job) -> float:
         """Seconds a queued job waits because its site is rate-limiting (0 if it doesn't)."""
@@ -618,61 +603,6 @@ class Manager:
         settings.validate()
         self._db.set_setting(SETTINGS_KEY, settings.to_json())
         self._queue.refresh_settings()
-
-    async def pause_site(self, host: str) -> int:
-        """Persist a site hold, stop active transfers there, and hold future jobs too."""
-        target = normalize_host(host)
-        if not target:
-            raise ValueError("a site is required")
-        settings = self.settings
-        if target in settings.paused_sites:
-            return 0
-        active = [j.id for j in self._db.list("running") if normalize_host(site_of(j)) == target]
-        settings.paused_sites.append(target)
-        settings.site_paused_jobs[target] = active
-        self.save_settings(settings)  # close scheduler gate first
-        paused = 0
-        for job_id in active:
-            try:
-                await self._queue.pause(job_id)
-                paused += 1
-            except (KeyError, ValueError):
-                continue
-        return paused
-
-    def resume_site(self, host: str) -> int:
-        """Clear a site hold; resume only jobs stopped by that site hold."""
-        target = normalize_host(host)
-        if not target:
-            raise ValueError("a site is required")
-        settings = self.settings
-        settings.paused_sites = [h for h in settings.paused_sites if h != target]
-        owned = settings.site_paused_jobs.pop(target, [])
-        self.save_settings(settings)
-        resumed = 0
-        for job_id in owned:
-            try:
-                job = self._db.get(job_id)
-                if job.status == "paused" and normalize_host(site_of(job)) == target:
-                    self._queue.resume(job_id)
-                    resumed += 1
-            except (KeyError, ValueError):
-                continue
-        return resumed
-
-    def set_only_site(self, host: str | None) -> None:
-        """Gate new downloads and browser-link requests to one host; None allows all.
-
-        Active transfers outside the chosen host are returned to queued state, keeping
-        their partial data; explicit manual pauses and site holds remain unchanged.
-        """
-        target = normalize_host(host) if host else None
-        if host and not target:
-            raise ValueError("a site is required")
-        settings = self.settings
-        settings.only_site = target
-        self.save_settings(settings)
-        self._queue._wake.set()
 
     def set_active_profile(self, name: str) -> None:
         """Switch the global speed cap to the named profile, also while downloading."""

@@ -226,7 +226,6 @@ class AppService:
         title: str | None = None,
         dedupe: bool = False,
         needs_link: bool = False,
-        size_hint: int | None = None,
     ) -> int:
         """Queue a download and return its id. Raises ValueError for bad input.
 
@@ -252,7 +251,6 @@ class AppService:
             title=title,
             dedupe=dedupe,
             needs_link=needs_link,
-            size_hint=size_hint,
         )
 
     def _folder(self, rule, folder: Path | str | None) -> Path:

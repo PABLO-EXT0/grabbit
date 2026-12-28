@@ -246,12 +246,6 @@
   }
   let direct = 0; // videos sent with the front-door link because no redirect was seen
   const pause = () => new Promise((r) => setTimeout(r, globalThis.GrabbitKVS.LIMITS.pauseMs));
-  const samePage = (a, b) => {
-    try {
-      const page = (u) => { const p = new URL(u); p.hash = ""; return p.href; };
-      return page(a) === page(b);
-    } catch { return false; }
-  };
   // one request at a time, same origin, with the user's own session
   async function get(url) {
     const K = globalThis.GrabbitKVS;
@@ -280,9 +274,7 @@
   async function resolveLocked(link) {
     const K = globalThis.GrabbitKVS;
     await pause();
-    const sameLoadedPage = link.current && samePage(link.url, location.href);
-    if (link.current && !sameLoadedPage) throw new Error("The video page changed before Grabbit could read it.");
-    const page = sameLoadedPage ? document.documentElement.outerHTML : await get(link.url);
+    const page = await get(link.url);
     const info = K.resolve(page, link.url);
     const best = info.variants.find((v) => v.height === link.height) ?? info.variants[0];
     if (!best && info.onlyPreview) throw new Error(K.PREVIEW_MESSAGE);
@@ -335,24 +327,10 @@
 
   // the background asks for a waiting video's file link (see links.js): resolved here, with this site's session
   chrome.runtime.onMessage.addListener((message, _sender, reply) => {
-    if (message?.type === "kvsCheckPage" && window === top) {
-      try {
-        const K = globalThis.GrabbitKVS;
-        if (samePage(message.url, location.href) && K.isChallenge(document.documentElement.outerHTML)) {
-          reply({ error: K.CHALLENGE_MESSAGE });
-        } else reply({ ok: samePage(message.url, location.href) });
-      } catch {
-        reply({ ok: false });
-      }
-      return;
-    }
     if (message?.type !== "kvsResolveLink" || window !== top) return;
     (async () => {
       if (new URL(message.url).origin !== location.origin) return { error: "Not from this site." };
-      if (message.current && !samePage(message.url, location.href)) {
-        return { error: "The video page changed before Grabbit could read it." };
-      }
-      const item = await resolveFresh({ url: message.url, title: message.title, current: !!message.current });
+      const item = await resolveFresh({ url: message.url, title: message.title });
       return item ? { url: item.url, title: item.title, filename: item.filename } : { error: "No video found on the page." };
     })().then(reply, (error) =>
       reply({ error: error?.message || "The page could not be read.", rateLimited: !!error?.rateLimited, retryAfter: error?.retryAfter ?? null }),

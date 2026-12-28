@@ -225,35 +225,8 @@ def test_a_slow_reply_widens_the_gap_but_a_normal_one_does_not():
     assert pacer.gap("a.test") == 0
     assert pacer.reply("a.test", 0.9) is False  # slower, but under the ratio and the floor
     assert pacer.reply("a.test", 6.0) is True
-    assert pacer.gap("a.test") > 0 and pacer.cap("a.test") is None
+    assert pacer.gap("a.test") > 0 and pacer.cap("a.test") == 1
     assert pacer.gap("b.test") == 0  # other hosts are untouched
-
-
-@pytest.mark.parametrize("slots", [2, 3])
-async def test_slow_local_responses_keep_configured_download_concurrency(
-    manager, make_server, tmp_path, slots
-):
-    server = make_server({f"{index}.bin": b"x" * (5 * 65536) for index in range(slots)})
-    server.delay = 1.1  # synthetic local latency exceeds the slow-reply threshold
-    manager.max_jobs = slots
-    manager.set_site_concurrency("127.0.0.1", slots)
-    q = manager._queue
-    for _ in range(4):
-        q._replied("127.0.0.1", 0.1)
-
-    jobs = [manager.add(server.url("0.bin"), None, tmp_path, segments=1)]
-    await until(lambda: q.pacer.gap("127.0.0.1") > 0)
-    assert manager.get(jobs[0]).status == "running"
-    assert q.pacer.cap("127.0.0.1") is None
-    jobs.extend(
-        manager.add(server.url(f"{index}.bin"), None, tmp_path, segments=1)
-        for index in range(1, slots)
-    )
-    await until(lambda: all(manager.get(job).status == "done" for job in jobs))
-
-    assert server.peak == slots
-    assert q.pacer.gap("127.0.0.1") > 0  # latency still adds request spacing
-    assert q.pacer.cap("127.0.0.1") is None  # latency alone does not serialize transfers
 
 
 def test_hosts_are_paced_independently():
@@ -298,7 +271,7 @@ async def test_slow_replies_are_noticed_for_links_and_downloads(manager):
     for _ in range(4):
         q._replied("a.test", 0.2)
     q._replied("a.test", 5)
-    assert q.pacer.cap("a.test") is None and q.pacer.cap("b.test") is None
+    assert q.pacer.cap("a.test") == 1 and q.pacer.cap("b.test") is None
 
 
 async def test_cookies_txt_cookies_go_to_the_matching_host_only(manager, tmp_path):
