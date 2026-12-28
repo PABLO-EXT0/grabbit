@@ -42,7 +42,7 @@ from grabbit.app.dialogs import (
 from grabbit.app.ipc_server import _answer
 from grabbit.app.service import AppService, Settings
 from grabbit.app.window import MainWindow
-from grabbit.core.api import Manager
+from grabbit.core.api import Event, Manager
 from grabbit.core.streams import DRM_MESSAGE, kvs
 from tests.helpers import sha256, until
 
@@ -669,3 +669,31 @@ async def test_a_pasted_page_with_a_browser_check_opens_in_the_browser(
 
 def _with_error(job, error):
     return replace(job, error=error) if job.status == "failed" else job
+
+
+async def test_progress_reports_do_not_redraw_more_often_than_the_interval(service, monkeypatch):
+    window = MainWindow(service)
+    drawn = []
+    monkeypatch.setattr(window, "refresh", lambda: drawn.append(1))
+    watcher = asyncio.create_task(window.watch(interval=0.2))
+    await asyncio.sleep(0.05)
+    queue = window.service.manager._queue
+    for _ in range(50):  # eight downloads reporting
+        for events in queue.subscribers:
+            events.put_nowait(Event(1, "running", 0, None))
+        await asyncio.sleep(0.02)
+    watcher.cancel()
+    await asyncio.wait([watcher])
+    window.close()
+    assert 3 <= len(drawn) <= 8
+
+
+async def test_a_selected_download_removed_behind_the_window_is_forgotten(window, service):
+    service.manager.hold(True)
+    job_id = service.add_download("http://example.invalid/a.bin")
+    window.refresh()
+    window.table.selectRow(0)
+    await service.remove(job_id)
+    window.statuses = {}  # what refresh() knows before it takes the row out
+    assert window._selected() == []
+    window.refresh()

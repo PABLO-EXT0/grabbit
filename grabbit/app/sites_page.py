@@ -85,11 +85,26 @@ class _Site(QWidget):
         self.limit.setFixedWidth(130)
         self.limit.setAccessibleName(f"Downloads at once from {shown}")
         self.limit.setToolTip("How many download at once from this site (Auto follows the rules)")
+        self.pause = button("Pause")
+        self.pause.setToolTip(f"Pause {shown}'s downloads")
+        self.resume = button("Resume")
+        self.resume.setToolTip(f"Resume {shown}'s downloads")
+        self.show_list = button("Show")
+        self.show_list.setToolTip(f"List only {shown}'s downloads")
         self.only = button("Only this one")
         self.only.setToolTip("Resume this site's downloads and pause all others")
         self.others = button("Pause others")
         self.others.setToolTip("Pause every other site's downloads")
-        for widget in (self.up, self.down, self.limit, self.only, self.others):
+        for widget in (
+            self.up,
+            self.down,
+            self.limit,
+            self.pause,
+            self.resume,
+            self.only,
+            self.others,
+            self.show_list,
+        ):
             flow.addWidget(widget)
         does.addWidget(controls)
         row.addLayout(does, 3)
@@ -126,6 +141,9 @@ class SitesLogsPage(Page):
     order_changed = Signal()
     only_requested = Signal(str)  # resume only this site
     others_requested = Signal(str)  # pause every other site
+    pause_requested = Signal(str)
+    resume_requested = Signal(str)
+    show_requested = Signal(str)  # list its downloads
 
     def __init__(self, service: AppService, parent=None):
         super().__init__("Sites", parent)
@@ -286,6 +304,9 @@ class SitesLogsPage(Page):
                 row.up.clicked.connect(partial(self._move, host, -1))
                 row.down.clicked.connect(partial(self._move, host, 1))
                 row.limit.valueChanged.connect(partial(self._limit_changed, host))
+                row.pause.clicked.connect(partial(self.pause_requested.emit, host))
+                row.resume.clicked.connect(partial(self.resume_requested.emit, host))
+                row.show_list.clicked.connect(partial(self.show_requested.emit, host))
                 row.only.clicked.connect(partial(self.only_requested.emit, host))
                 row.others.clicked.connect(partial(self.others_requested.emit, host))
                 added = True
@@ -310,6 +331,8 @@ class SitesLogsPage(Page):
             f"Site busy, trying again in {int(wait + 0.99)} s" if wait > 0 else "Ready"
         )
         theme.set_tone(row.wait, "warning" if wait > 0 else "")
+        row.pause.setEnabled(bool(entry.get("active", 0) or entry.get("queued", 0)))
+        row.resume.setEnabled(bool(entry.get("paused", 0)))
         row.up.setEnabled(place > 0)
         row.down.setEnabled(place < count - 1)
         limit = int((self.service.site_concurrency or {}).get(row.host, 0) or 0)

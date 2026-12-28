@@ -281,6 +281,11 @@
     if (!best) return null;
     const title = (info.via === "flashvars" && info.title) || link.title || info.title;
     const item = await withStorageLink({ url: best.url, pageUrl: link.url, title, filename: K.fileName(title) });
+    if (item.url.split("#")[0] === link.url.split("#")[0]) {
+      // names where it came from, for the app's log
+      const from = best.url.split("#")[0] === link.url.split("#")[0] ? "the page's data" : "a redirect";
+      throw new Error(`No video link: ${from} (${info.via}) pointed back at the page.`);
+    }
     if (item.direct) direct++;
     return item;
   }

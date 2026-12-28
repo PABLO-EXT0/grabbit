@@ -383,6 +383,49 @@ class JobQueue:
                 continue
         return resumed
 
+    def move(self, job_ids: list[int], where: str, among: list[int] | None = None) -> None:
+        """Change when waiting and paused downloads get their turn.
+
+        `where` is "up", "down", "top" or "bottom". `among` is what the user sees: the moved
+        ones change places only with those, so a list filtered to one site reorders that site."""
+        if where not in ("up", "down", "top", "bottom"):
+            raise ValueError(f"can't move {where!r}")
+        self.refresh_settings()
+        order = self.settings.site_order
+
+        def turn(job: Job) -> tuple[int, int]:  # among equal priorities
+            return site_rank(site_of(job), order), job.id
+
+        picked = set(job_ids)
+        with self.db.transaction():
+            line = [j for j in self.db.list() if j.status in ("queued", "paused")]
+            line.sort(key=lambda j: (-j.priority, *turn(j)))
+            seen = None if among is None else set(among)
+            slots = [i for i, j in enumerate(line) if seen is None or j.id in seen]
+            part = [line[i] for i in slots]
+            if where in ("top", "bottom"):
+                part.sort(key=lambda j: (j.id in picked) == (where == "bottom"))
+            else:
+                step = 1 if where == "up" else -1
+                for i in range(len(part))[::step]:
+                    other = i - step
+                    if not 0 <= other < len(part):
+                        continue
+                    if part[i].id in picked and part[other].id not in picked:
+                        part[i], part[other] = part[other], part[i]
+            for slot, job in zip(slots, part, strict=True):
+                line[slot] = job
+            # As few different priorities as give this order: the queue looks at the first
+            # job of each priority and site, and new downloads (priority 0) stay at the end.
+            priority, later = 0, None
+            for job in reversed(line):
+                if later is not None and turn(job) > later:
+                    priority += 1
+                later = turn(job)
+                if job.priority != priority:
+                    self.db.update(job.id, priority=priority)
+        self._wake.set()
+
     async def resume_only_site(self, site: str) -> tuple[int, int]:
         target = normalize_host(site)
         resumed = 0
@@ -1099,6 +1142,14 @@ class JobQueue:
             job = self.db.get(job_id)
             if job.link_state not in WAITING_LINK:
                 raise ValueError(f"job {job_id} is not waiting for a link")
+            link = httpx.URL(url)
+            # Fetched as a video, the page's own address is refused by the site's bot check,
+            # which then read as the site rate-limiting and stopped the whole queue.
+            if job.page_url and url.split("#")[0] == job.page_url.split("#")[0]:
+                log.warning("job %s: the browser sent the page itself, not a video link", job_id)
+                raise ValueError("The browser sent the page's address instead of a video link.")
+            # no query: it holds the link's sign-in token
+            log.info("job %s: link from the browser: %s%s", job_id, link.host, link.path[:60])
             # Cookies and sign-ins captured for the old address don't follow it to another host.
             try:
                 kept = scoped(job.headers, httpx.URL(job.url), httpx.URL(url))
@@ -1131,6 +1182,7 @@ class JobQueue:
             job = self.db.get(job_id)
             if job.link_state not in WAITING_LINK:
                 return
+            log.info("job %s: the browser has no link: %s", job_id, str(error)[:200])
             if rate_limited:  # the site is busy, not the link bad: wait, don't count a failure
                 self._asked_at.pop(job_id, None)
                 # an answer about something asked before the break began is the same refusal
