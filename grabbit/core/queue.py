@@ -1064,7 +1064,33 @@ class JobQueue:
                 else:
                     asked.append(job)
             linked = self.db.linking("have")
-            ready = sum(j.id not in self.tasks for j in linked)
+            # A link only reserves a global slot if _claim could start its job now.
+            # Stale ready links from paused, cooling, or over-cap sites must not
+            # starve browser requests for work on another site.
+            active_sites: dict[str, int] = {}
+            active_hosts: dict[str, int] = {}
+            for job in running:
+                site = site_of(job)
+                host = normalize_host(site)
+                active_sites[site] = active_sites.get(site, 0) + 1
+                active_hosts[host] = active_hosts.get(host, 0) + 1
+            ready = 0
+            for job in linked:
+                if job.id in self.tasks:
+                    continue
+                site = site_of(job)
+                host = normalize_host(site)
+                if self._site_held(site) or not self._site_ready(site, now):
+                    continue
+                if (limit := self.site_limit(site)) is not None and active_hosts.get(
+                    host, 0
+                ) >= limit:
+                    continue
+                if (cap := self.pacer.cap(site)) and active_sites.get(site, 0) >= cap:
+                    continue
+                ready += 1
+                active_sites[site] = active_sites.get(site, 0) + 1
+                active_hosts[host] = active_hosts.get(host, 0) + 1
             free = self.max_jobs - len(running) - len(asked) - ready
             if (
                 capture_ahead

@@ -39,6 +39,11 @@ const key = (tabId) => `tab:${tabId}`;
 // the same listener as popup detections, and a restriction is remembered before the resolver runs.
 const pendingPageLoads = new Map();
 const responseWork = new Map();
+const scheduledActivations = new Set();
+const temporaryOwners = new Map();
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  if (temporaryOwners.has(tabId)) scheduledActivations.add(tabId);
+});
 
 async function getItems(tabId) {
   return (await chrome.storage.session.get(key(tabId)))[key(tabId)] ?? [];
@@ -227,6 +232,29 @@ chrome.webRequest.onHeadersReceived.addListener(
   ["responseHeaders", ...extra.filter((o) => o === "extraHeaders")],
 );
 
+// Keep redirect ownership for app-scheduled tabs. A later user navigation is not ours to close.
+chrome.webRequest.onBeforeRequest.addListener(
+  (details) => {
+    if (details.type !== "main_frame") return;
+    const pending = temporaryOwners.get(details.tabId);
+    if (!pending || !pending.navigationStarted) return;
+    const url = pageKey(details.url);
+    if (url !== pageKey(pending.navigationUrl) && !pending.allowedUrls.has(url)) pending.userNavigated = true;
+    else pending.navigationUrl = details.url;
+  },
+  { urls: ["http://*/*", "https://*/*"] },
+);
+chrome.webRequest.onBeforeRedirect.addListener(
+  (details) => {
+    if (details.type !== "main_frame") return;
+    const pending = temporaryOwners.get(details.tabId);
+    if (!pending || pageKey(details.url) !== pageKey(pending.navigationUrl)) return;
+    pending.navigationUrl = details.redirectUrl;
+    pending.allowedUrls.add(pageKey(details.redirectUrl));
+  },
+  { urls: ["http://*/*", "https://*/*"] },
+);
+
 // Single-page sites change video without loading a page: drop the old video's items.
 const watching = new Map(); // YouTube tabs -> the watch id
 chrome.webNavigation.onHistoryStateUpdated.addListener(({ tabId, frameId, url }) => {
@@ -262,6 +290,13 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 chrome.tabs.onUpdated.addListener((tabId, change) => {
+  const owner = temporaryOwners.get(tabId);
+  if (owner && change.url) {
+    const url = pageKey(change.url);
+    if (change.url === "about:blank" && owner.navigationStarted && pageKey(owner.navigationUrl)) owner.userNavigated = true;
+    else if (url && owner.allowedUrls.has(url)) owner.navigationUrl = change.url;
+    else if (change.url !== "about:blank") owner.userNavigated = true;
+  }
   if (change.status === "complete") checkVersion();
   // browser pages make no web requests, so clear on their URL change
   if (change.url && !/^https?:/i.test(change.url)) {
@@ -281,6 +316,8 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   pendingPageLoads.delete(tabId);
   responseWork.delete(tabId);
+  temporaryOwners.delete(tabId);
+  scheduledActivations.delete(tabId);
   watching.delete(tabId);
   queue = queue.then(() => chrome.storage.session.remove(key(tabId)));
 });
@@ -369,6 +406,23 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 // --- page-link jobs: the app waits for a file link per video; the browser finds it on demand
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const aborted = (signal) => {
+  if (!signal?.aborted) return;
+  throw signal.reason instanceof Error ? signal.reason : new Error("The browser took too long.");
+};
+function abortable(promise, signal) {
+  if (!signal) return promise;
+  aborted(signal);
+  promise = Promise.resolve(promise);
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(signal.reason instanceof Error ? signal.reason : new Error("The browser took too long."));
+    signal.addEventListener("abort", stop, { once: true });
+    promise.then(
+      (value) => (signal.removeEventListener("abort", stop), resolve(value)),
+      (error) => (signal.removeEventListener("abort", stop), reject(error)),
+    );
+  });
+}
 const originOf = (u) => {
   try {
     return new URL(u).origin;
@@ -377,27 +431,54 @@ const originOf = (u) => {
   }
 };
 
-/** Tabs this extension opened for page-link resolution. */
-async function ownTabs() {
-  return (await chrome.storage.session.get("linkTabs")).linkTabs ?? {};
+const scheduledLocks = new Map(); // origin + saved browser context -> one short-lived capture tab
+function scheduledLock(origin, context) {
+  const key = `${origin}|${context?.sourceTabId ?? "no-source"}|${context?.windowId ?? ""}|${context?.cookieStoreId ?? ""}|${!!context?.incognito}`;
+  let entry = scheduledLocks.get(key);
+  if (!entry) scheduledLocks.set(key, (entry = { chain: Promise.resolve(), users: 0 }));
+  entry.users++;
+  return {
+    acquire() {
+      let free;
+      const mine = new Promise((resolve) => (free = resolve));
+      const before = entry.chain;
+      entry.chain = before.then(() => mine);
+      return before.then(() => {
+        let done = false;
+        return () => {
+          if (done) return;
+          done = true;
+          free();
+          if (--entry.users === 0 && scheduledLocks.get(key) === entry) scheduledLocks.delete(key);
+        };
+      });
+    },
+    release(token) { token?.(); },
+  };
 }
-
-const opening = new Map(); // origin -> Promise<tabId>
-function backgroundTab(origin, fresh) {
-  if (fresh) opening.delete(origin);
-  if (!opening.has(origin)) {
-    opening.set(
-      origin,
-      (async () => {
-        const tab = await chrome.tabs.create({ url: `${origin}/`, active: false });
-        const own = await ownTabs();
-        await chrome.storage.session.set({ linkTabs: { ...own, [tab.id]: origin } });
-        await waitComplete(tab.id);
-        return tab.id;
-      })(),
-    );
+async function backgroundTab(origin, signal) {
+  const url = `${origin}/`;
+  const tab = await chrome.tabs.create({ url: "about:blank", active: false });
+  const owner = {
+    allowedUrls: new Set(["about:blank", pageKey(url)]),
+    navigationUrl: url,
+    navigationStarted: true,
+    userNavigated: false,
+  };
+  temporaryOwners.set(tab.id, owner);
+  try {
+    const created = await chrome.tabs.get(tab.id).catch(() => null);
+    if (!created || created.active || scheduledActivations.has(tab.id)) {
+      throw new Error("The temporary browser tab changed before Grabbit could use it.");
+    }
+    aborted(signal);
+    await abortable(chrome.tabs.update(tab.id, { url }), signal);
+    if (!(await waitComplete(tab.id, 30000, signal))) throw new Error("The browser took too long to open the video page.");
+    return { tabId: tab.id, owner };
+  } catch (error) {
+    await releaseScheduledTab(tab.id, owner);
+    throw error;
   }
-  return opening.get(origin);
 }
 
 const pageKey = (url) => {
@@ -415,9 +496,7 @@ const pageKey = (url) => {
 async function rememberPageContexts(entries, tab) {
   const now = Date.now();
   const stored = (await chrome.storage.session.get("pageContexts")).pageContexts ?? {};
-  const contexts = Object.fromEntries(
-    Object.entries(stored).filter(([, value]) => value?.savedAt > now - 60 * 60 * 1000),
-  );
+  const contexts = { ...stored };
   for (const entry of entries) {
     const url = pageKey(entry?.url);
     if (!url) continue;
@@ -430,7 +509,7 @@ async function rememberPageContexts(entries, tab) {
       savedAt: now,
     };
   }
-  const keep = Object.entries(contexts).slice(-500);
+  const keep = Object.entries(contexts).slice(-2000);
   await chrome.storage.session.set({ pageContexts: Object.fromEntries(keep) });
 }
 
@@ -441,8 +520,8 @@ async function contextForPage(url) {
 }
 
 /** Create and register an inactive tab before loading this one scheduled video page. */
-async function scheduledTab(job) {
-  const context = await contextForPage(job.page_url);
+async function scheduledTab(job, context, signal) {
+  aborted(signal);
   if (!context) return null;
   const source = await chrome.tabs.get(context.sourceTabId).catch(() => null);
   if (
@@ -471,24 +550,37 @@ async function scheduledTab(job) {
     }
     return null; // use the established same-site resolver below, without navigating another tab
   }
-  const created = await chrome.tabs.get(tab.id).catch(() => null);
-  if (
-    !created || !!created.incognito !== context.incognito ||
-    (context.cookieStoreId && created.cookieStoreId !== context.cookieStoreId)
-  ) {
-    await chrome.tabs.remove(tab.id).catch(() => {});
-    throw Object.assign(new Error("The browser could not preserve this video's original context."), { contextMismatch: true });
-  }
-  const pending = { pageUrl: pageKey(job.page_url), restriction: null };
+  const pending = {
+    pageUrl: pageKey(job.page_url),
+    restriction: null,
+    allowedUrls: new Set(["about:blank", pageKey(job.page_url)]),
+    navigationUrl: null,
+    navigationStarted: false,
+    userNavigated: false,
+  };
   pendingPageLoads.set(tab.id, pending);
+  temporaryOwners.set(tab.id, pending);
   try {
+    const created = await abortable(chrome.tabs.get(tab.id).catch(() => null), signal);
+    if (
+      !created || created.active || scheduledActivations.has(tab.id) || !!created.incognito !== context.incognito ||
+      (context.cookieStoreId && created.cookieStoreId !== context.cookieStoreId)
+    ) {
+      throw Object.assign(new Error("The browser could not preserve this video's original context."), { contextMismatch: true });
+    }
+    aborted(signal);
     pending.navigationStarted = true;
-    await chrome.tabs.update(tab.id, { url: job.page_url });
-    if (!(await waitComplete(tab.id))) throw new Error("The browser took too long to open the video page.");
-    // Let late media responses reach onHeadersReceived, then flush their normal capture writes.
-    await sleep(350);
-    await responseWork.get(tab.id);
-    await queue;
+    pending.navigationUrl = job.page_url;
+    await abortable(chrome.tabs.update(tab.id, { url: job.page_url }), signal);
+    const ready = await waitScheduledReady(tab.id, job, signal);
+    if (!ready) throw new Error("The browser took too long to open the video page.");
+    // Let the response capture and its storage write settle before reading the candidates.
+    const captured = mainCandidates(listed(await getItems(tab.id)), job.page_url).some(
+      (item) => item.kind === "video" && item.requestMethod === "GET" && !isPreview(item.url) && pageKey(item.pageUrl) === pageKey(job.page_url),
+    );
+    if (!captured) await abortable(sleep(350), signal);
+    await abortable(responseWork.get(tab.id), signal);
+    await abortable(queue, signal);
     const current = await chrome.tabs.get(tab.id).catch(() => null);
     if (!current || current.active || pageKey(current.url) !== pending.pageUrl) {
       throw new Error("The video page changed before Grabbit could read it.");
@@ -500,7 +592,7 @@ async function scheduledTab(job) {
       }
       throw new Error(`The site answered ${status}; the browser cannot read this video page.`);
     }
-    const checked = await checkLoadedPage(tab.id, job);
+    const checked = await checkLoadedPage(tab.id, job, signal);
     if (!checked?.ok) {
       throw Object.assign(new Error(checked?.error || "The video page changed before Grabbit could read it."), {
         rateLimited: !!checked?.rateLimited,
@@ -510,15 +602,36 @@ async function scheduledTab(job) {
     return { tabId: tab.id, pending };
   } catch (error) {
     if (pending.navigationStarted) error.afterNavigation = true;
-    await releaseScheduledTab(tab.id, pending.pageUrl);
+    await releaseScheduledTab(tab.id, pending);
     throw error;
   }
 }
 
-async function checkLoadedPage(tabId, job) {
+async function waitScheduledReady(tabId, job, signal, ms = 30000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    aborted(signal);
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab || tab.active || scheduledActivations.has(tabId)) return false;
+    const key = pageKey(tab.url);
+    if (key && key !== pageKey(job.page_url)) return false;
+    if (!key && tab.url !== "about:blank" && pendingPageLoads.get(tabId)?.userNavigated) return false;
+    await abortable(responseWork.get(tabId), signal);
+    await abortable(queue, signal);
+    const candidates = mainCandidates(listed(await getItems(tabId)), job.page_url).filter(
+      (item) => item.kind === "video" && item.requestMethod === "GET" && !isPreview(item.url) && pageKey(item.pageUrl) === pageKey(job.page_url),
+    );
+    if (candidates.length || (key === pageKey(job.page_url) && tab.status === "complete")) return true;
+    if (Date.now() >= end) return false;
+    await sleep(200);
+  }
+}
+
+async function checkLoadedPage(tabId, job, signal) {
   for (let attempt = 0; attempt < 5; attempt++) {
+    aborted(signal);
     try {
-      const reply = await chrome.tabs.sendMessage(tabId, { type: "kvsCheckPage", url: job.page_url });
+      const reply = await abortable(chrome.tabs.sendMessage(tabId, { type: "kvsCheckPage", url: job.page_url }), signal);
       if (reply) return reply;
     } catch {}
     await sleep(250);
@@ -526,20 +639,29 @@ async function checkLoadedPage(tabId, job) {
   return { error: "The site's page could not be read in the browser." };
 }
 
-async function releaseScheduledTab(tabId, expectedPage) {
+async function releaseScheduledTab(tabId, pending) {
   pendingPageLoads.delete(tabId);
   responseWork.delete(tabId);
   const tab = await chrome.tabs.get(tabId).catch(() => null);
-  if (tab && !tab.active && pageKey(tab.url) === expectedPage) {
+  const tabKey = pageKey(tab?.url);
+  const stillOurs = pending && !pending.userNavigated && !scheduledActivations.has(tabId) &&
+    (tab?.url === "about:blank" || pending.allowedUrls.has(tabKey));
+  const latest = stillOurs && !tab?.active ? await chrome.tabs.get(tabId).catch(() => null) : null;
+  if (latest && !latest.active && !scheduledActivations.has(tabId) &&
+      !pending.userNavigated && (latest.url === "about:blank" || pending.allowedUrls.has(pageKey(latest.url)))) {
     await chrome.tabs.remove(tabId).catch(() => {});
   }
+  temporaryOwners.delete(tabId);
+  scheduledActivations.delete(tabId);
 }
 
-async function waitComplete(tabId, ms = 30000) {
+async function waitComplete(tabId, ms = 30000, signal) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
+    aborted(signal);
     const tab = await chrome.tabs.get(tabId).catch(() => null);
     if (!tab) return false;
+    if (tab.active || scheduledActivations.has(tabId) || temporaryOwners.get(tabId)?.userNavigated) return false;
     if (tab.status === "complete") return true;
     await sleep(300);
   }
@@ -547,8 +669,9 @@ async function waitComplete(tabId, ms = 30000) {
 }
 
 /** Ask a tab to resolve a video page; retried while its content script is still loading. */
-async function askTab(tabId, job, tries = 5, current = false) {
+async function askTab(tabId, job, tries = 5, current = false, signal) {
   for (let i = 0; i < tries; i++) {
+    aborted(signal);
     try {
       // a tab closed in the middle of the request never answers: stop waiting when it goes
       let gone;
@@ -558,7 +681,7 @@ async function askTab(tabId, job, tries = 5, current = false) {
       });
       const asking = chrome.tabs.sendMessage(tabId, { type: "kvsResolveLink", url: job.page_url, title: job.title, current });
       try {
-        const reply = await Promise.race([asking, closed]);
+        const reply = await abortable(Promise.race([asking, closed]), signal);
         if (reply) return reply;
         if (!(await chrome.tabs.get(tabId).catch(() => null))) return null;
       } finally {
@@ -572,19 +695,35 @@ async function askTab(tabId, job, tries = 5, current = false) {
 }
 
 /** One browser-tab captured candidate first; a genuine miss reuses that loaded document. */
-async function resolveJob(job) {
+async function resolveJob(job, signal, checkCooldown, onStart) {
   const origin = originOf(job.page_url);
   if (!origin) throw new Error("Not a web address.");
   const exact = pageKey(job.page_url);
   let tabId = -1;
   let pending = null;
   let temporary = false;
+  let legacyOwner = null;
+  let context = null;
+  let captureLock = null;
+  let captureToken = null;
   try {
     try {
-      const opened = await scheduledTab(job);
+      context = await contextForPage(job.page_url);
+      captureLock = scheduledLock(origin, context);
+      const acquiring = captureLock.acquire();
+      try {
+        captureToken = await abortable(acquiring, signal);
+      } catch (error) {
+        acquiring.then((token) => captureLock.release(token));
+        throw error;
+      }
+      aborted(signal);
+      checkCooldown?.();
+      onStart?.();
+      const opened = await scheduledTab(job, context, signal);
       if (opened) ({ tabId, pending } = opened), (temporary = true);
     } catch (error) {
-      if (error?.afterNavigation || error?.rateLimited || error?.contextMismatch) throw error;
+      if (signal?.aborted || error?.afterNavigation || error?.rateLimited || error?.contextMismatch) throw error;
       // A tab creation/API miss before navigation leaves the previous resolver available.
     }
     if (tabId >= 0) {
@@ -612,7 +751,7 @@ async function resolveJob(job) {
       if (!beforeFallback || beforeFallback.active || pageKey(beforeFallback.url) !== exact) {
         throw new Error("The video page changed before Grabbit could read it.");
       }
-      const reply = await askTab(tabId, job, 5, true);
+      const reply = await askTab(tabId, job, 5, true, signal);
       if (!reply) throw new Error("The site's page could not be read in the browser.");
       if (reply.error) throw Object.assign(new Error(reply.error), { rateLimited: !!reply.rateLimited, retryAfter: reply.retryAfter ?? null });
       const item = await kvsItem(
@@ -627,15 +766,17 @@ async function resolveJob(job) {
     // No browser context or temporary-tab API: retain the previous resolver path.
     const host = new URL(origin).hostname;
     const tabs = (await chrome.tabs.query({ url: [`*://${host}/*`] }).catch(() => []))
-      .filter((t) => originOf(t.url) === origin && !t.discarded && t.id >= 0);
+      .filter((t) => originOf(t.url) === origin && !t.discarded && t.id >= 0 && !temporaryOwners.has(t.id));
     let reply = null;
     for (const tab of tabs) {
-      reply = await askTab(tab.id, job, 1);
+      reply = await askTab(tab.id, job, 1, false, signal);
       if (reply) { tabId = tab.id; break; }
     }
     if (!reply) {
-      tabId = await backgroundTab(origin, false);
-      reply = await askTab(tabId, job);
+      const opened = await backgroundTab(origin, signal);
+      tabId = opened.tabId;
+      legacyOwner = opened.owner;
+      reply = await askTab(tabId, job, 5, false, signal);
     }
     if (!reply) throw new Error("The site's page could not be read in the browser.");
     if (reply.error) throw Object.assign(new Error(reply.error), { rateLimited: !!reply.rateLimited, retryAfter: reply.retryAfter ?? null });
@@ -646,20 +787,16 @@ async function resolveJob(job) {
     if (!item) throw new Error("Not a web address.");
     return item;
   } finally {
-    if (temporary) await releaseScheduledTab(tabId, pending?.pageUrl);
+    if (temporary) await releaseScheduledTab(tabId, pending);
+    if (legacyOwner) await releaseScheduledTab(tabId, legacyOwner);
+    if (captureLock && captureToken != null) captureLock.release(captureToken);
   }
 }
 
 async function closeOwnTabs() {
-  const own = await ownTabs();
-  opening.clear();
-  const keep = {};
-  for (const [id, origin] of Object.entries(own)) {
-    const tab = await chrome.tabs.get(Number(id)).catch(() => null);
-    if (tab && !tab.active && originOf(tab.url) === origin) chrome.tabs.remove(Number(id)).catch(() => {});
-    else if (tab) keep[id] = origin;
-  }
-  await chrome.storage.session.set({ linkTabs: keep });
+  // Older builds stored persistent resolver-tab IDs. They may outlive that tab and be reused by
+  // the browser, so discard the obsolete registry without acting on any tab it names.
+  await chrome.storage.session.set({ linkTabs: {} });
 }
 
 // Each browser profile with the extension has a name of its own, so the app can tell them apart
