@@ -225,7 +225,7 @@ def test_a_slow_reply_widens_the_gap_but_a_normal_one_does_not():
     assert pacer.gap("a.test") == 0
     assert pacer.reply("a.test", 0.9) is False  # slower, but under the ratio and the floor
     assert pacer.reply("a.test", 6.0) is True
-    assert pacer.gap("a.test") > 0 and pacer.cap("a.test") == 1
+    assert pacer.gap("a.test") > 0 and pacer.cap("a.test") is None  # slow is no refusal
     assert pacer.gap("b.test") == 0  # other hosts are untouched
 
 
@@ -271,7 +271,7 @@ async def test_slow_replies_are_noticed_for_links_and_downloads(manager):
     for _ in range(4):
         q._replied("a.test", 0.2)
     q._replied("a.test", 5)
-    assert q.pacer.cap("a.test") == 1 and q.pacer.cap("b.test") is None
+    assert q.pacer.widened("a.test") and not q.pacer.widened("b.test")
 
 
 async def test_cookies_txt_cookies_go_to_the_matching_host_only(manager, tmp_path):

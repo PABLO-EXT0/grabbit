@@ -297,3 +297,9 @@ test("sendAll retries four times with a growing pause", async () => {
   assert.deepEqual(sleeps, [10, 20, 30]);
   assert.equal(out.sent, 1);
 });
+
+test("a storage link on another domain is taken", () => {
+  const other = "https://cdn.other.example/remote_control.php?file=o";
+  assert.equal(K.redirectTarget(other, PAGE), other);
+  assert.equal(K.redirectTarget("https://cdn.other.example/a.mp4", PAGE), "");
+});

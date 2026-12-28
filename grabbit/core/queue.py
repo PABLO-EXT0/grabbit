@@ -604,7 +604,11 @@ class JobQueue:
     def _fresh_link(job: Job) -> dict:
         """What to change so that a job whose link stopped working, or was never found, asks
         the browser for one again instead of trying the dead address."""
-        if job.link_tries and job.page_url and job.kind in ("file", "stream"):
+        if not job.page_url or job.kind not in ("file", "stream"):
+            return {}
+        # a link the browser sent, or a storage link, is signed for a while only
+        signed = job.link_state == "have" or (_has_page(job) and "/remote_control.php" in job.url)
+        if job.link_tries or signed:
             return {"link_state": "need", "link_tries": 0}
         return {}
 
@@ -620,12 +624,17 @@ class JobQueue:
         if tries > 1:
             self._retry_at[job_id] = self._time() + LINK_RETRY_GAP * 2 ** (tries - 2)
 
-    def _strike(self, strikes: dict[str, int], site: str, most: int = LINK_STRIKES) -> None:
+    def _strike(
+        self, strikes: dict[str, int], site: str, most: int = LINK_STRIKES, refusal: bool = True
+    ) -> None:
         """Link after link from one site going wrong: stop asking it for a while."""
         strikes[site] = strikes.get(site, 0) + 1
         if strikes[site] >= most:
             del strikes[site]
-            self.site_limited(site)
+            if refusal:
+                self.site_limited(site)
+            else:  # a short pause, without teaching a slower pace
+                self._cool_until[site] = self._time() + COOL_START
 
     def rename(self, job_id: int, name: str) -> None:
         """Give a finished download's file a new name in the same folder, keeping its type."""
@@ -1045,7 +1054,10 @@ class JobQueue:
                 else:
                     asked.append(job)
             linked = self.db.linking("have")
-            ready = sum(j.id not in self.tasks for j in linked)
+            # a linked video of a resting site holds no slot: other sites go on
+            ready = sum(
+                j.id not in self.tasks and not self.cooldown_left(site_of(j)) for j in linked
+            )
             free = self.max_jobs - len(running) - len(asked) - ready
             busy: dict[str, int] = {}
             for j in [*asked, *linked, *running]:
@@ -1121,14 +1133,18 @@ class JobQueue:
                 return
             if rate_limited:  # the site is busy, not the link bad: wait, don't count a failure
                 self._asked_at.pop(job_id, None)
-                self.site_limited(site_of(job), retry_after)
+                # an answer about something asked before the break began is the same refusal
+                if retry_after or not self.cooldown_left(site_of(job)):
+                    self.site_limited(site_of(job), retry_after)
                 self.db.update(job_id, link_state="need")
                 self.emit(job_id)
                 return
             tries = job.link_tries + 1
             self._asked_at.pop(job_id, None)
             self._held_back(job_id, tries)
-            self._strike(self._misses, site_of(job))
+            # dead videos among working ones say nothing about the site
+            if not self.paces.worked_lately(site_of(job)):
+                self._strike(self._misses, site_of(job), refusal=False)
             if tries >= LINK_TRIES:
                 message = describe_link(error)
                 self.db.update(
@@ -1195,7 +1211,8 @@ class JobQueue:
         if count > LIMIT_CAP:
             return False
         self._limited[job.id] = count
-        self.site_limited(site_of(job), retry)
+        if retry or not self.cooldown_left(site_of(job)):  # else counted already
+            self.site_limited(site_of(job), retry)
         fields = {"link_state": "need"} if job.link_state == "have" else {}
         self.db.update(job.id, only_if="running", status="queued", error=None, **fields)
         return True
