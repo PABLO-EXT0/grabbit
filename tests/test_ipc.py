@@ -90,6 +90,142 @@ async def test_detected_video_preserves_unverified_size_and_source(service):
     assert job.link_state == ""
 
 
+async def test_deferred_link_preserves_browser_size_hint(service):
+    job_id = ipc_server._add(
+        service,
+        add(
+            page_url="http://127.0.0.1:1/watch/clip",
+            title="Synthetic clip",
+            needs_link=True,
+            dedupe=True,
+        ),
+    )
+    reply = ipc_server._answer(
+        service,
+        lambda: None,
+        lambda _: None,
+        json.dumps(
+            {
+                "type": "link",
+                "id": job_id,
+                "url": "http://127.0.0.1:1/files/clip.mp4",
+                "referer": "http://127.0.0.1:1/watch/clip",
+                "size_hint": 321654,
+            }
+        ).encode(),
+    )
+    assert reply == {"ok": True}
+    job = service.manager.get(1)
+    assert job.url == "http://127.0.0.1:1/files/clip.mp4"
+    assert job.page_url == "http://127.0.0.1:1/watch/clip"
+    assert job.headers["Referer"] == "http://127.0.0.1:1/watch/clip"
+    assert job.size_hint == 321654
+    assert job.size is None
+
+
+@pytest.mark.parametrize("size_hint", [0, -1, True, 2**53, "321654", 321.5])
+async def test_deferred_link_ignores_invalid_size_hint(service, size_hint):
+    job_id = ipc_server._add(service, add(needs_link=True))
+    reply = ipc_server._answer(
+        service,
+        lambda: None,
+        lambda _: None,
+        json.dumps(
+            {
+                "type": "link",
+                "id": job_id,
+                "url": "http://127.0.0.1:1/files/clip.mp4",
+                "size_hint": size_hint,
+            }
+        ).encode(),
+    )
+    assert reply == {"ok": True}
+    assert service.manager.get(1).size_hint is None
+
+
+async def test_deferred_link_does_not_replace_known_size(service):
+    job_id = ipc_server._add(service, add(needs_link=True))
+    service.manager._db.update(1, size=654321, downloaded=8192)
+    assert ipc_server._answer(
+        service,
+        lambda: None,
+        lambda _: None,
+        json.dumps(
+            {
+                "type": "link",
+                "id": job_id,
+                "url": "http://127.0.0.1:1/files/clip.mp4",
+                "size_hint": 321654,
+            }
+        ).encode(),
+    ) == {"ok": True}
+    job = service.manager.get(1)
+    assert job.size == 654321
+    assert job.downloaded == 8192
+    assert job.size_hint is None
+
+
+async def test_deferred_link_does_not_add_estimate_to_partial_download(service):
+    job_id = ipc_server._add(service, add(needs_link=True))
+    service.manager._db.update(job_id, downloaded=8192)
+    reply = ipc_server._answer(
+        service,
+        lambda: None,
+        lambda _: None,
+        json.dumps(
+            {
+                "type": "link",
+                "id": job_id,
+                "url": "http://127.0.0.1:1/files/clip.mp4",
+                "size_hint": 321654,
+            }
+        ).encode(),
+    )
+    assert reply == {"ok": True}
+    job = service.manager.get(job_id)
+    assert job.size is None
+    assert job.downloaded == 8192
+    assert job.size_hint is None
+
+
+async def test_links_wanted_capture_ahead_is_opt_in_and_limited_to_one(service, tmp_path):
+    manager = service.manager
+    for index in range(manager.max_jobs):
+        running_id = manager._db.add(
+            f"http://127.0.0.1:1/running/{index}.mp4",
+            {},
+            str(tmp_path / f"running-{index}.mp4"),
+            1,
+            "file",
+            None,
+            None,
+            False,
+            None,
+            None,
+            False,
+            False,
+            None,
+        )
+        manager._db.update(running_id, status="running")
+    first = ipc_server._add(service, add(needs_link=True, page_url="http://127.0.0.1:1/a"))
+    second = ipc_server._add(service, add(needs_link=True, page_url="http://127.0.0.1:1/b"))
+
+    def request(capture_ahead):
+        return ipc_server._answer(
+            service,
+            lambda: None,
+            lambda _: None,
+            json.dumps(
+                {"type": "links_wanted", "client": "synthetic", "capture_ahead": capture_ahead}
+            ).encode(),
+        )
+
+    assert request(False)["jobs"] == []
+    assert [job["id"] for job in request(True)["jobs"]] == [first]
+    assert [job["id"] for job in request(True)["jobs"]] == [first]
+    assert manager.get(second).link_state == "need"
+
+
 async def test_add_queues_the_download_with_the_browser_headers(server, service, tmp_path):
     reply = await send(
         add(

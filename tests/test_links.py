@@ -32,6 +32,102 @@ def waiting(manager, tmp_path, slug="a"):
     )
 
 
+def occupy_running_slots(manager, tmp_path, site="site.test"):
+    ids = []
+    for index in range(manager.max_jobs):
+        job_id = manager._db.add(
+            f"https://{site}/running/{index}.mp4",
+            {},
+            str(tmp_path / f"running-{site}-{index}.mp4"),
+            1,
+            "file",
+            None,
+            None,
+            False,
+            None,
+            None,
+            False,
+            False,
+            None,
+        )
+        manager._db.update(job_id, status="running")
+        ids.append(job_id)
+    return ids
+
+
+def waiting_on_site(manager, tmp_path, site, slug):
+    return manager.add(
+        f"https://{site}/videos/{slug}/",
+        None,
+        tmp_path,
+        segments=1,
+        page_url=f"https://{site}/videos/{slug}/",
+        dedupe=True,
+        needs_link=True,
+    )
+
+
+async def test_capture_ahead_is_opt_in_and_only_one_is_asked(manager, tmp_path):
+    occupy_running_slots(manager, tmp_path)
+    first, second = waiting(manager, tmp_path, "first"), waiting(manager, tmp_path, "second")
+    assert manager.links_wanted() == []
+    assert [job.id for job in manager.links_wanted(capture_ahead=True)] == [first]
+    assert [job.id for job in manager.links_wanted(capture_ahead=True)] == [first]
+    assert manager.get(second).link_state == "need"
+
+
+async def test_capture_ahead_does_not_add_a_second_job_when_a_link_is_ready(manager, tmp_path):
+    occupy_running_slots(manager, tmp_path)
+    already_asked, still_waiting = (
+        waiting(manager, tmp_path, "ready"),
+        waiting(manager, tmp_path, "waiting"),
+    )
+    assert [job.id for job in manager.links_wanted(capture_ahead=True)] == [already_asked]
+    manager._db.update(already_asked, link_state="have")
+    assert manager.links_wanted(capture_ahead=True) == []
+    assert manager.get(still_waiting).link_state == "need"
+
+
+async def test_capture_ahead_does_not_run_when_queue_is_held(manager, tmp_path):
+    occupy_running_slots(manager, tmp_path)
+    job = waiting(manager, tmp_path)
+    manager.hold(True)
+    assert manager.links_wanted(capture_ahead=True) == []
+    assert manager.get(job).link_state == "need"
+
+
+async def test_capture_ahead_still_obeys_site_caps(manager, tmp_path):
+    manager._queue.settings.default_site_jobs = 1
+    manager._queue.refresh_settings = lambda: None
+    occupy_running_slots(manager, tmp_path, "site.test")
+    same_site = waiting_on_site(manager, tmp_path, "site.test", "same")
+    other_site = waiting_on_site(manager, tmp_path, "other.test", "free")
+    assert [job.id for job in manager.links_wanted(capture_ahead=True)] == [other_site]
+    assert manager.get(same_site).link_state == "need"
+
+
+async def test_capture_ahead_still_obeys_real_rate_limits(manager, tmp_path):
+    occupy_running_slots(manager, tmp_path)
+    job = waiting(manager, tmp_path)
+    manager._queue.site_limited("site.test", retry_after=60)
+    assert manager.links_wanted(capture_ahead=True) == []
+    assert manager.get(job).link_state == "need"
+
+
+async def test_capture_ahead_still_obeys_pause_owner_and_retry(manager, tmp_path):
+    occupy_running_slots(manager, tmp_path)
+    job = waiting(manager, tmp_path)
+    manager.queued_by(job, "signed-in")
+    assert manager.links_wanted("other-browser", capture_ahead=True) == []
+    await manager.pause_site("site.test")
+    assert manager.links_wanted("signed-in", capture_ahead=True) == []
+    manager.resume_site("site.test")
+    manager._queue._retry_at[job] = asyncio.get_running_loop().time() + 60
+    assert manager.links_wanted("signed-in", capture_ahead=True) == []
+    manager._queue._retry_at.clear()
+    assert [item.id for item in manager.links_wanted("signed-in", capture_ahead=True)] == [job]
+
+
 async def test_a_job_without_a_link_never_starts(manager, tmp_path):
     job = waiting(manager, tmp_path)
 
@@ -228,6 +324,22 @@ async def test_retry_now_does_not_override_real_rate_limit(manager, tmp_path):
     manager.link_failed(job, "http 429", rate_limited=True, retry_after=60)
     assert not manager.retry_link_now(job)
     assert manager._queue.cooldown_left("site.test") > 0
+
+
+async def test_repeated_browser_rate_limits_are_capped_with_the_site_cooldown_kept(
+    manager, tmp_path
+):
+    job = waiting(manager, tmp_path)
+    manager._queue._limited[job] = queue.LIMIT_CAP
+    manager.link_failed(job, "The site answered 429.", rate_limited=True, retry_after=60)
+    failed = manager.get(job)
+    assert failed.status == "failed"
+    assert failed.link_state == ""
+    assert failed.link_tries == 0
+    assert (
+        "429" in failed.error and "browser could not get this video's link" in failed.error.lower()
+    )
+    assert manager._queue.cooldown_left("site.test") > 50
 
 
 async def test_retry_now_does_not_override_auth_challenge(manager, tmp_path):

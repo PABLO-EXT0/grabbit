@@ -1027,11 +1027,12 @@ class JobQueue:
             self._queued_by[job_id] = browser
             self._seen[browser] = self._time()
 
-    def links_wanted(self, browser: str = "") -> list[Job]:
+    def links_wanted(self, browser: str = "", *, capture_ahead: bool = False) -> list[Job]:
         """The waiting jobs this browser is to find a link for: the ones it was already asked
         for and as many more as there are free slots (running + asked + linked-but-not-started
-        <= max_jobs). No video is given to two browsers: the site's newer link can end the
-        older one."""
+        <= max_jobs). A caller that opts in may get one additional link while every slot is
+        running, only when there are no other asked or linked jobs. No video is given to two
+        browsers: the site's newer link can end the older one."""
         now = asyncio.get_running_loop().time()
         self._contact = self._seen[browser] = now
         if self.blocked:
@@ -1065,6 +1066,14 @@ class JobQueue:
             linked = self.db.linking("have")
             ready = sum(j.id not in self.tasks for j in linked)
             free = self.max_jobs - len(running) - len(asked) - ready
+            if (
+                capture_ahead
+                and free == 0
+                and len(running) >= self.max_jobs
+                and not asked
+                and not ready
+            ):
+                free = 1
             busy: dict[str, int] = {}
             for j in [*asked, *linked, *running]:
                 host = normalize_host(site_of(j))
@@ -1103,7 +1112,9 @@ class JobQueue:
             self.emit(job.id)
         return asked
 
-    def attach_link(self, job_id: int, url: str, headers: dict[str, str]) -> None:
+    def attach_link(
+        self, job_id: int, url: str, headers: dict[str, str], *, size_hint: int | None = None
+    ) -> None:
         self._contact = self._time()
         with self.db.transaction():
             job = self.db.get(job_id)
@@ -1114,9 +1125,14 @@ class JobQueue:
                 kept = scoped(job.headers, httpx.URL(job.url), httpx.URL(url))
             except httpx.InvalidURL:
                 kept = {}
-            self.db.update(
-                job_id, url=url, headers=json.dumps({**kept, **headers}), link_state="have"
-            )
+            fields: dict[str, object] = {
+                "url": url,
+                "headers": json.dumps({**kept, **headers}),
+                "link_state": "have",
+            }
+            if job.size is None and not job.downloaded and size_hint is not None:
+                fields["size_hint"] = size_hint
+            self.db.update(job_id, **fields)
             # Not a measure of how fast the site answers: it is the browser reading a page, after
             # its turn behind the other videos. The extension paces those page reads itself.
             self._asked_at.pop(job_id, None)
@@ -1145,7 +1161,16 @@ class JobQueue:
                 self._asked_at.pop(job_id, None)
                 self._missing_link_jobs.discard(job_id)
                 self.site_limited(site_of(job), retry_after)
-                self.db.update(job_id, link_state="need")
+                count = self._limited.get(job_id, 0) + 1
+                if count > LIMIT_CAP:
+                    message = describe_link(
+                        error or "The site repeatedly rate-limited browser link requests."
+                    )
+                    self._limited.pop(job_id, None)
+                    self.db.update(job_id, status="failed", link_state="", error=message)
+                else:
+                    self._limited[job_id] = count
+                    self.db.update(job_id, link_state="need")
                 self.emit(job_id)
                 return
             tries = job.link_tries + 1
