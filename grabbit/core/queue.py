@@ -604,7 +604,11 @@ class JobQueue:
     def _fresh_link(job: Job) -> dict:
         """What to change so that a job whose link stopped working, or was never found, asks
         the browser for one again instead of trying the dead address."""
-        if job.link_tries and job.page_url and job.kind in ("file", "stream"):
+        if not job.page_url or job.kind not in ("file", "stream"):
+            return {}
+        # a link the browser sent, or a storage link, is signed for a while only
+        signed = job.link_state == "have" or (_has_page(job) and "/remote_control.php" in job.url)
+        if job.link_tries or signed:
             return {"link_state": "need", "link_tries": 0}
         return {}
 
@@ -620,12 +624,17 @@ class JobQueue:
         if tries > 1:
             self._retry_at[job_id] = self._time() + LINK_RETRY_GAP * 2 ** (tries - 2)
 
-    def _strike(self, strikes: dict[str, int], site: str, most: int = LINK_STRIKES) -> None:
+    def _strike(
+        self, strikes: dict[str, int], site: str, most: int = LINK_STRIKES, refusal: bool = True
+    ) -> None:
         """Link after link from one site going wrong: stop asking it for a while."""
         strikes[site] = strikes.get(site, 0) + 1
         if strikes[site] >= most:
             del strikes[site]
-            self.site_limited(site)
+            if refusal:
+                self.site_limited(site)
+            else:  # a short pause, without teaching a slower pace
+                self._cool_until[site] = self._time() + COOL_START
 
     def rename(self, job_id: int, name: str) -> None:
         """Give a finished download's file a new name in the same folder, keeping its type."""
@@ -969,6 +978,11 @@ class JobQueue:
     def site_limited(self, site: str, retry_after: float | None = None) -> float:
         """The site said to slow down: wait Retry-After, else 30 s doubling to 10 min."""
         now = self._time()
+        if (left := self._cool_until.get(site, 0.0) - now) > 0:
+            # an answer to something asked before the break began: the same refusal, not a new one
+            if retry_after:
+                self._cool_until[site] = max(now + left, now + min(retry_after, COOL_MAX * 6))
+            return self._cool_until[site] - now
         delay = self._cool_delay.get(site, COOL_START)
         wait = min(max(retry_after, 1.0), COOL_MAX * 6) if retry_after else delay
         self._cool_until[site] = max(self._cool_until.get(site, 0.0), now + wait)
@@ -1045,7 +1059,10 @@ class JobQueue:
                 else:
                     asked.append(job)
             linked = self.db.linking("have")
-            ready = sum(j.id not in self.tasks for j in linked)
+            # a linked video of a resting site holds no slot: other sites go on
+            ready = sum(
+                j.id not in self.tasks and not self.cooldown_left(site_of(j)) for j in linked
+            )
             free = self.max_jobs - len(running) - len(asked) - ready
             busy: dict[str, int] = {}
             for j in [*asked, *linked, *running]:
@@ -1128,7 +1145,9 @@ class JobQueue:
             tries = job.link_tries + 1
             self._asked_at.pop(job_id, None)
             self._held_back(job_id, tries)
-            self._strike(self._misses, site_of(job))
+            # dead videos among working ones say nothing about the site
+            if not self.paces.worked_lately(site_of(job)):
+                self._strike(self._misses, site_of(job), refusal=False)
             if tries >= LINK_TRIES:
                 message = describe_link(error)
                 self.db.update(

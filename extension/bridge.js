@@ -39,16 +39,19 @@ export function toMessage(item) {
   const stream = item.kind === "hls" || item.kind === "dash";
   // KVS: the video page is the Referer (hotlink check) and lets the app re-resolve an expired link
   const kvs = !!item.kvs;
+  // a KVS storage link goes as the browser would send it, whichever button it came from
+  const storage = /\/remote_control\.php$/.test(new URL(item.url).pathname);
   const message = {
     type: "add",
     url: item.url,
     kind: item.kind,
     title: item.tabTitle,
     filename: item.filename,
-    referer: kvs ? pageAddress(item.pageUrl ?? "") : referer(item.pageUrl ?? "", item.url),
+    referer: kvs && !storage ? pageAddress(item.pageUrl ?? "") : referer(item.pageUrl ?? "", item.url),
     dedupe: kvs && item.pageUrl ? true : undefined, // the app skips a video it already has
     takeover: item.takeover, // moved over from the browser's own downloads
-    page_url: stream || kvs ? pageAddress(item.pageUrl ?? "") : "",
+    // kept beside the link, to fetch a new one when this one expires
+    page_url: stream || kvs || storage ? pageAddress(item.pageUrl ?? "") : "",
     user_agent: item.userAgent?.replace(UNSENDABLE, ""),
     cookies: item.cookies
       .map((c) => (c.name ? `${c.name}=${c.value}` : c.value))
