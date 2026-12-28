@@ -261,7 +261,10 @@ async function redirectOf(tabId, url, pageUrl) {
   let tracked = url;
   const good = (target) => {
     try {
-      return new URL(target).protocol === "https:" && sameSite(target, pageUrl) && new URL(target).host !== new URL(pageUrl).host;
+      if (new URL(target).protocol !== "https:") return false;
+      // remote_control.php counts wherever it is served from, the page's own host too
+      if (globalThis.GrabbitKVS.isStorageUrl(target)) return true;
+      return sameSite(target, pageUrl) && new URL(target).host !== new URL(pageUrl).host;
     } catch {
       return false;
     }
@@ -329,21 +332,42 @@ async function ownTabs() {
 }
 
 const opening = new Map(); // origin -> Promise<tabId>
-function backgroundTab(origin, fresh) {
-  if (fresh) opening.delete(origin);
-  if (!opening.has(origin)) {
-    opening.set(
-      origin,
-      (async () => {
-        const tab = await chrome.tabs.create({ url: `${origin}/`, active: false });
-        const own = await ownTabs();
-        await chrome.storage.session.set({ linkTabs: { ...own, [tab.id]: origin } });
-        await waitComplete(tab.id);
-        return tab.id;
-      })(),
-    );
+/** Our one tab for a site. `stale` is a tab that could not be read: it is closed and replaced,
+ * once, however many videos were waiting on it. */
+async function backgroundTab(origin, stale) {
+  const current = opening.get(origin);
+  if (current) {
+    const id = await current.catch(() => null);
+    if (opening.get(origin) !== current) return backgroundTab(origin, stale);
+    if (id !== null && id !== stale && (await chrome.tabs.get(id).catch(() => null))) return id;
+    if (opening.get(origin) !== current) return backgroundTab(origin, stale);
   }
-  return opening.get(origin);
+  const made = openTab(origin, stale);
+  opening.set(origin, made);
+  return made;
+}
+
+/** A tab left from before the service worker was stopped is used again; extras are closed. */
+async function openTab(origin, stale) {
+  const own = await ownTabs();
+  let keep = null;
+  for (const [key, at] of Object.entries(own)) {
+    if (at !== origin) continue;
+    const id = Number(key);
+    if (keep === null && id !== stale && (await chrome.tabs.get(id).catch(() => null))) {
+      keep = id;
+      continue;
+    }
+    delete own[key];
+    await chrome.tabs.remove(id).catch(() => {});
+  }
+  if (keep === null) {
+    keep = (await chrome.tabs.create({ url: `${origin}/`, active: false })).id;
+    own[keep] = origin;
+  }
+  await chrome.storage.session.set({ linkTabs: own });
+  await waitComplete(keep);
+  return keep;
 }
 
 async function waitComplete(tabId, ms = 30000) {
@@ -401,7 +425,7 @@ async function resolveJob(job) {
   }
   for (let attempt = 0; !reply && attempt < 2; attempt++) {
     // one inactive tab per site, shared by every job waiting at once
-    tabId = await backgroundTab(origin, attempt > 0);
+    tabId = await backgroundTab(origin, attempt > 0 ? tabId : undefined);
     reply = await askTab(tabId, job);
   }
   if (!reply) throw new Error("The site's page could not be read in the browser.");

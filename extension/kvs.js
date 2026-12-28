@@ -206,6 +206,16 @@
     }
   }
 
+  /** A KVS storage server's link (.../remote_control.php?file=...). */
+  function isStorageUrl(url) {
+    try {
+      const u = new URL(url);
+      return u.pathname.endsWith("/remote_control.php") && !AD_HOST.test(u.hostname);
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Where a /get_video/ link redirects to, if that is safe to hand the app: https, and on the page's
    * site (a storage subdomain such as st43.example.com). "" for anything else.
@@ -215,7 +225,8 @@
       const u = new URL(target, from || pageUrl);
       if (u.protocol !== "https:" || u.username || u.password) return "";
       const site = siteOf(pageUrl);
-      if (!site || siteOf(u.href) !== site) return "";
+      // the storage server may be another domain: its remote_control.php is what the browser plays
+      if (!site || (siteOf(u.href) !== site && !isStorageUrl(u.href))) return "";
       return u.href;
     } catch {
       return "";
@@ -622,7 +633,8 @@
         s.n++;
         if (slow) {
           s.streak = 0;
-          s.gap = Math.min(maxMs, Math.max(s.gap * 1.5, 2000, base));
+          // slowness is not a refusal: it spaces page reads a little, never more
+          s.gap = Math.min(maxMs, Math.max(s.gap, base, 5000), Math.max(s.gap * 1.5, 2000, base));
         } else if (s.gap > base && ++s.streak >= decayAfter) {
           s.streak = 0;
           const excess = (s.gap - base) / 2;
@@ -876,6 +888,7 @@
     hasPlayer,
     isMainMedia,
     redirectTarget,
+    isStorageUrl,
     storageLink,
     isAdHost: (host) => AD_HOST.test(String(host)),
     siteOf,
@@ -887,7 +900,7 @@
     currentPage,
     isChallenge,
     fileName,
-    LIMITS: { videos: 500, pages: 100, pauseMs: 300 },
+    LIMITS: { videos: 5000, pages: 500, pauseMs: 300 },
     CHALLENGE_MESSAGE:
       "This site checks your browser first. Open the page in your browser (or GrabBit's browser on Android) and use the Download button there.",
   };
