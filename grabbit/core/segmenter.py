@@ -223,6 +223,7 @@ class _Transfer:
         self.db, self.job_id, self.client, self.info = db, job_id, client, info
         self.part, self.segments, self.limiters = part, segments, limiters
         self.piece = piece
+        self.changed = False
         self.fence: dict[int, int] = {}  # id(segment) -> end offset of its in-flight request
 
     async def run(self, ranged, retries, backoff, interval, report: Report) -> None:
@@ -239,9 +240,9 @@ class _Transfer:
                         if not segment.complete:
                             group.create_task(self._worker(segment, retries, backoff))
             except BaseExceptionGroup as group_error:
-                errors = group_error.exceptions
-                changed = [e for e in errors if isinstance(e, SourceChanged)]
-                raise (changed or errors)[0] from None
+                raise group_error.exceptions[0] from None
+            if self.changed:
+                raise SourceChanged
         finally:
             ticker.cancel()
             try:
@@ -253,9 +254,17 @@ class _Transfer:
     async def _worker(self, segment: Segment, retries: int, backoff: float) -> None:
         """Fill `segment`, then keep taking over the slowest remaining work while there is some."""
         while True:
-            await retrying(
-                lambda s=segment: self._range(s), lambda s=segment: s.done, retries, backoff
-            )
+            try:
+                await retrying(
+                    lambda s=segment: self._range(s), lambda s=segment: s.done, retries, backoff
+                )
+            except SourceChanged:
+                # The next probe reuses this pool. Let peers finish closing their
+                # responses: cancelling them here can strand every slot in httpcore.
+                self.changed = True
+                return
+            if self.changed:
+                return
             stolen = self._steal()
             if stolen is None:
                 return
@@ -306,7 +315,7 @@ class _Transfer:
             report(done, self.info.size, speed)
 
     async def _range(self, segment: Segment) -> None:
-        while not segment.complete:
+        while not self.changed and not segment.complete:
             await self._piece(segment)
 
     async def _piece(self, segment: Segment) -> None:
@@ -326,14 +335,18 @@ class _Transfer:
             if r.status_code in (200, 416):
                 raise SourceChanged
             check_status(r)
+            if self.changed:
+                return
             got = r.headers.get("Content-Range", "")
             if not (got.startswith(f"bytes {offset}-") and got.endswith(f"/{self.info.size}")):
                 raise SourceChanged
-            # Close the iterator in the task which owns the streamed response, even on an
-            # early end or cancellation. Async generator finalization otherwise runs later
-            # in another task and may invalidate AnyIO cancellation scopes.
-            async with aclosing(r.aiter_bytes()) as chunks:
+            # Exit right to left: close the response while its nested httpcore
+            # iterators are still alive. Under qasync, dropping them first on a
+            # break or cancellation can interrupt pool cleanup at its first await.
+            async with aclosing(r.aiter_bytes()) as chunks, aclosing(r):
                 async for chunk in chunks:
+                    if self.changed:
+                        return
                     # A worker may take over this range's tail; never write past the new stop.
                     chunk = chunk[: min(end, segment.stop) - segment.start - segment.done]
                     if not chunk:
@@ -356,7 +369,7 @@ class _Transfer:
                 raise web_page_error()
             segment.done = 0
             os.ftruncate(self.fd, 0)
-            async with aclosing(r.aiter_bytes()) as chunks:
+            async with aclosing(r.aiter_bytes()) as chunks, aclosing(r):
                 async for chunk in chunks:
                     pwrite_all(self.fd, chunk, segment.done)
                     segment.done += len(chunk)

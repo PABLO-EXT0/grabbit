@@ -42,6 +42,7 @@ from grabbit.app.dialogs import (
 from grabbit.app.ipc_server import _answer
 from grabbit.app.service import AppService, Settings
 from grabbit.app.window import MainWindow
+from grabbit.core import segmenter
 from grabbit.core.api import Manager
 from grabbit.core.streams import DRM_MESSAGE, kvs
 from tests.helpers import sha256, until
@@ -669,3 +670,59 @@ async def test_a_pasted_page_with_a_browser_check_opens_in_the_browser(
 
 def _with_error(job, error):
     return replace(job, error=error) if job.status == "failed" else job
+
+
+@pytest.mark.filterwarnings("error::pytest.PytestUnraisableExceptionWarning")
+def test_segment_pool_releases_ranges_under_qasync(qapp, tmp_path, file_server):
+    """Eight workers must recycle six connections without asyncio's asyncgen hooks."""
+    file_server.delay = 0.01
+    names = [f"burst-{i}.bin" for i in range(9)]
+    for name in names:
+        file_server.files[name] = file_server.files["1mb.bin"]
+
+    async def scenario():
+        async with Manager(tmp_path / "burst.db") as manager:
+            manager.max_jobs = len(names)
+            manager.set_default_site_jobs(len(names))
+            ids = [manager.add(file_server.url(name), None, tmp_path, segments=8) for name in names]
+            await asyncio.wait_for(manager.wait_idle(), 30)
+            gc.collect()
+            assert all(manager.get(job_id).status == "done" for job_id in ids)
+            for name in names:
+                assert sha256(tmp_path / name) == sha256(file_server.files[name])
+            assert file_server.peak > 1
+
+    with qasync.QEventLoop(qapp) as loop:
+        loop.run_until_complete(scenario())
+
+
+@pytest.mark.filterwarnings("error::pytest.PytestUnraisableExceptionWarning")
+@pytest.mark.parametrize("ranges", [True, False])
+def test_pause_while_processing_a_chunk_under_qasync(
+    qapp, tmp_path, file_server, monkeypatch, ranges
+):
+    file_server.ranges = ranges
+
+    async def scenario():
+        received = asyncio.Event()
+
+        async def hold_chunk(*_):
+            received.set()
+            await asyncio.Event().wait()
+
+        async with Manager(tmp_path / "pause.db") as manager:
+            with monkeypatch.context() as patch:
+                patch.setattr(segmenter, "acquire_all", hold_chunk)
+                job_id = manager.add(file_server.url("1mb.bin"), None, tmp_path)
+                await asyncio.wait_for(received.wait(), 10)
+                await asyncio.wait_for(manager.pause(job_id), 10)
+                assert manager.get(job_id).status == "paused"
+                gc.collect()
+            manager.resume(job_id)
+            await asyncio.wait_for(manager.wait_idle(), 15)
+            job = manager.get(job_id)
+            assert job.status == "done", job.error
+            assert sha256(job.path) == sha256(file_server.files["1mb.bin"])
+
+    with qasync.QEventLoop(qapp) as loop:
+        loop.run_until_complete(scenario())
