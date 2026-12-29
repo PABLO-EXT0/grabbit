@@ -555,6 +555,8 @@ class Manager:
         """Seconds a queued job waits because its site is rate-limiting (0 if it doesn't)."""
         if job.status != "queued" or not self._queue.cooling:
             return 0.0
+        if job.link_state in ("need", "asked"):
+            return self._queue.reading_wait(site_of(job))
         return self._queue.cooldown_left(site_of(job))
 
     def pace_wait(self, job: Job) -> float:

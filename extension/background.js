@@ -20,10 +20,11 @@ import {
   references,
   trimRefs,
 } from "./detect.js";
-import "./kvs.js"; // GrabbitKVS.createPacers
+import "./kvs.js"; // GrabbitKVS.isStorageUrl
 import { kvsItem, sameSite } from "./kvsitem.js";
 import { createLinkLoop } from "./links.js";
 import { createLock } from "./lock.js";
+import { createCapture } from "./tabcapture.js";
 import { recoverTakeovers, takeOver } from "./takeover.js";
 import { isTorrent, takeTorrent } from "./torrents.js";
 import { backgroundCheck, dropStaleUpdate, reloadIfOutdated } from "./update.js";
@@ -406,10 +407,49 @@ async function askTab(tabId, job, tries = 5) {
   return null;
 }
 
-/** The link of one waiting video: an open tab on its site first, else an inactive tab we open. */
+const capture = createCapture({
+  tabs: chrome.tabs,
+  webRequest: chrome.webRequest,
+  storage: chrome.storage.session,
+  isStorageUrl: (url) => globalThis.GrabbitKVS.isStorageUrl(url),
+  isPreview,
+  sleep,
+});
+capture.sweep().catch((error) => console.warn("[grabbit]", error));
+
+/** The link of one waiting video: from its page opened in a background tab; if that shows none,
+ * the older way, reading the page's source. */
 async function resolveJob(job) {
+  if (!originOf(job.page_url)) throw new Error("Not a web address.");
+  let failed;
+  try {
+    const found = await capture.capture(job);
+    return await itemOf(job, found, found.tabId);
+  } catch (error) {
+    if (error.rateLimited) throw error; // the site really said no: asking again would add to it
+    failed = error;
+  }
+  try {
+    return await readJob(job);
+  } catch (error) {
+    // the real page just loaded, so a refusal of this background read is not the site's limit
+    throw new Error(`${failed.message} Reading its source: ${error.message}`);
+  }
+}
+
+async function itemOf(job, found, tabId) {
+  const item = await kvsItem(
+    { url: found.url, pageUrl: job.page_url, title: found.title, filename: found.filename },
+    (u) => cookiesFor(u, tabId),
+    navigator.userAgent,
+  );
+  if (!item) throw new Error("Not a web address.");
+  return item;
+}
+
+/** From the page's source: read by an open tab on its site, else by an inactive tab we open. */
+async function readJob(job) {
   const origin = originOf(job.page_url);
-  if (!origin) throw new Error("Not a web address.");
   const host = new URL(origin).hostname;
   const tabs = (await chrome.tabs.query({ url: [`*://${host}/*`] }).catch(() => []))
     .filter((t) => originOf(t.url) === origin && !t.discarded && t.id >= 0)
@@ -429,14 +469,8 @@ async function resolveJob(job) {
     reply = await askTab(tabId, job);
   }
   if (!reply) throw new Error("The site's page could not be read in the browser.");
-  if (reply.error) throw Object.assign(new Error(reply.error), { rateLimited: !!reply.rateLimited, retryAfter: reply.retryAfter ?? null });
-  const item = await kvsItem(
-    { url: reply.url, pageUrl: job.page_url, title: reply.title, filename: reply.filename },
-    (u) => cookiesFor(u, tabId),
-    navigator.userAgent,
-  );
-  if (!item) throw new Error("Not a web address.");
-  return item;
+  if (reply.error) throw new Error(reply.error);
+  return itemOf(job, reply, tabId);
 }
 
 async function closeOwnTabs() {
@@ -460,7 +494,6 @@ function clientId() {
 }
 
 const links = createLinkLoop({
-  pacers: globalThis.GrabbitKVS.createPacers(),
   ask: async (message) => askApp({ ...message, client: await clientId() }),
   resolve: resolveJob,
   deliver: (id, item) => askApp(linkMessage(id, item)),

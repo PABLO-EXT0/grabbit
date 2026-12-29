@@ -161,26 +161,25 @@ test("a rate-limited page is reported as rate_limited with retry_after, and the 
   assert.equal(resolved, 2); // jobs 1 and 3; job 2 skipped, other site unaffected
 });
 
-test("links are paced per site: a limit on one site widens only its gap", async () => {
-  const { createPacers } = globalThis.GrabbitKVS;
-  const pacers = createPacers({ rand: () => 0.5 });
-  const delivered = [];
-  const sleeps = [];
-  const answers = [{ ok: true, jobs: [{ id: 1, page_url: "https://a.test/v/1" }, { id: 2, page_url: "https://b.test/v/2" }], waiting: false }];
+test("several links are looked for at once, never more than the loop's limit", async () => {
+  const app = fakeApp(7);
+  let now = 0;
+  let most = 0;
   const loop = createLinkLoop({
-    pacers,
-    ask: async (m) => (m.type === "links_wanted" ? answers.shift() ?? { ok: true, jobs: [], waiting: false } : { ok: true }),
+    ask: app.ask,
+    deliver: app.deliver,
     resolve: async (job) => {
-      if (job.id === 1) throw Object.assign(new Error("429"), { rateLimited: true, retryAfter: 20 });
-      return { url: "https://cdn.test/x.mp4" };
+      most = Math.max(most, ++now);
+      await new Promise((r) => setTimeout(r, 5));
+      now--;
+      return { url: `https://st.s.test/${job.id}.mp4` };
     },
-    deliver: async (id) => (delivered.push(id), { ok: true }),
-    sleep: async (ms) => void sleeps.push(ms),
+    sleep: () => new Promise((r) => setTimeout(r, 1)),
+    staggerMs: 0,
   });
   await loop.run();
-  assert.deepEqual(delivered, [2]);
-  assert.ok(pacers.gap("https://a.test/") >= 2000);
-  assert.equal(pacers.gap("https://b.test/"), 0);
+  assert.equal(most, 3);
+  assert.equal(app.delivered.length, 7);
 });
 
 test("a closed app with jobs queued is remembered as waiting; an old or idle app is not", async () => {

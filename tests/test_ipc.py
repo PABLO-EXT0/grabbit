@@ -421,15 +421,15 @@ async def test_a_page_job_waits_for_its_link_and_is_skipped_when_added_again(ser
     assert len(service.manager.list()) == 1
 
 
-async def test_links_wanted_hands_out_at_most_max_jobs_and_link_attaches(server, service):
-    service.manager.max_jobs = 2
-    for slug in "abc":
+async def test_links_wanted_hands_out_a_few_ahead_and_link_attaches(server, service):
+    service.manager.max_jobs = 1
+    for slug in "abcde":
         await send(link_add(slug))
     wanted = await send({"type": "links_wanted"})
-    assert [j["id"] for j in wanted["jobs"]] == [1, 2]
+    assert [j["id"] for j in wanted["jobs"]] == [1, 2, 3, 4]  # one slot and three ahead
     assert wanted["jobs"][0]["page_url"] == "https://site.test/videos/a/"
     again = await send({"type": "links_wanted"})  # the same two, nothing new
-    assert [j["id"] for j in again["jobs"]] == [1, 2]
+    assert [j["id"] for j in again["jobs"]] == [1, 2, 3, 4]
     reply = await send(
         {
             "type": "link",
@@ -443,8 +443,8 @@ async def test_links_wanted_hands_out_at_most_max_jobs_and_link_attaches(server,
     job = service.manager.get(1)
     assert job.link_state == "have" and job.url == "http://127.0.0.1:1/a.mp4"
     assert job.headers == {"Referer": "https://site.test/", "Cookie": "k=v"}
-    # job 1 holds a slot until it runs, so job 3 still waits
-    assert [j["id"] for j in (await send({"type": "links_wanted"}))["jobs"]] == [2]
+    # job 1 counts as one of the four until it runs, so job 5 still waits
+    assert [j["id"] for j in (await send({"type": "links_wanted"}))["jobs"]] == [2, 3, 4]
 
 
 async def test_link_needs_a_waiting_job_and_a_web_address(server, service):

@@ -50,6 +50,8 @@ UNFINISHED = {"queued", "running", "paused"}
 WAITING_LINK = ("need", "asked")  # a job's link_state while it can't start yet
 LINK_ASK_TIMEOUT = 120.0  # seconds before a link nobody delivered is asked for again
 LINK_TRIES = 3
+LINKS_AHEAD = 3  # links found before a slot is free, so a finished download is followed at once
+LINKS_AT_ONCE = 4  # asked for and not yet answered: more would only wait in the browser
 LINK_SILENCE = 300.0  # seconds without the extension before an expired link is given up on
 LINK_RETRY_GAP = 30.0  # before a video's second retry, doubling; the first goes behind the others
 BROWSER_GONE = 90.0  # a browser not heard from this long leaves its videos to another
@@ -188,7 +190,6 @@ class JobQueue:
         self._torrent_mode = False
         self.pacer = pacer or HostPacer()  # per-host gap, jitter and backoff
         self.paces = SitePaces(db)  # the gap each refusing site has put up with, kept
-        self._asked_last: dict[str, float] = {}  # site -> loop time a link was last asked for
         self._refusals: dict[str, int] = {}  # site -> 403s in a row
         self._refused_tries: dict[int, int] = {}  # job -> refusals not counted against it
         self._stand_ins: dict[int, int] = {}  # job -> placeholder clips received for it
@@ -228,6 +229,9 @@ class JobQueue:
         self._cool_until: dict[str, float] = {}  # site -> loop time its cooldown ends
         self._cool_delay: dict[str, float] = {}  # site -> the next cooldown's length
         self._gentle_until: dict[str, float] = {}  # site -> until when starts are spaced out
+        # A refused page read stops more page reads only, never the downloads that have a link.
+        self._page_cool: dict[str, float] = {}  # site -> loop time its pages may be read again
+        self._page_delay: dict[str, float] = {}  # site -> the next such break's length
         self._site_last: dict[str, float] = {}  # site -> loop time of its last start
         self._limited: dict[int, int] = {}  # job -> limits met in a row
         self.subscribers: set[asyncio.Queue] = set()
@@ -905,7 +909,7 @@ class JobQueue:
                     continue
                 if kind == "ytdlp" and not self._page_site_free(site, page_sites, now):
                     continue
-                if (cap := self.pacer.cap(site)) and per_site.get(site, 0) >= cap:
+                if (cap := self._cap(site, now)) and per_site.get(site, 0) >= cap:
                     continue  # a site being backed off gets one transfer at a time
                 if not self._site_ready(site, now):
                     continue
@@ -1009,7 +1013,7 @@ class JobQueue:
     @property
     def cooling(self) -> bool:
         """Whether any site was ever told to slow down (a quick check for long lists)."""
-        return bool(self._cool_until)
+        return bool(self._cool_until or self._page_cool)
 
     def cooldown_left(self, site: str) -> float:
         """Seconds until this site may be asked for anything again (0 when it isn't cooling)."""
@@ -1017,6 +1021,26 @@ class JobQueue:
             return max(0.0, self._cool_until.get(site, 0.0) - self._time())
         except RuntimeError:  # no loop running
             return 0.0
+
+    def _cap(self, site: str, now: float) -> int | None:
+        """One download at a time, but only around a refused download: during the break and
+        the gentle time after it. After that the number the user set counts again."""
+        return self.pacer.cap(site) if now < self._gentle_until.get(site, 0.0) else None
+
+    def reading_wait(self, site: str) -> float:
+        """Seconds until this site's pages may be opened for links again."""
+        try:
+            left = self._page_cool.get(site, 0.0) - self._time()
+        except RuntimeError:  # no loop running
+            return 0.0
+        return max(0.0, left, self.cooldown_left(site))
+
+    def _page_limited(self, site: str, retry_after: float | None) -> None:
+        delay = self._page_delay.get(site, COOL_START)
+        wait = min(max(retry_after, 1.0), COOL_MAX * 6) if retry_after else delay
+        self._page_cool[site] = max(self._page_cool.get(site, 0.0), self._time() + wait)
+        self._page_delay[site] = min(max(delay, wait) * 2, COOL_MAX)
+        log.warning("site %s refuses to show pages: no new links for %.0f s", site, wait)
 
     def site_limited(self, site: str, retry_after: float | None = None) -> float:
         """The site said to slow down: wait Retry-After, else 30 s doubling to 10 min."""
@@ -1074,9 +1098,9 @@ class JobQueue:
 
     def links_wanted(self, browser: str = "") -> list[Job]:
         """The waiting jobs this browser is to find a link for: the ones it was already asked
-        for and as many more as there are free slots (running + asked + linked-but-not-started
-        <= max_jobs). No video is given to two browsers: the site's newer link can end the
-        older one."""
+        for and as many more as there are free slots, plus LINKS_AHEAD so the next ones are
+        ready when a slot frees. Links expire, so no further ahead than that. No video is given
+        to two browsers: the site's newer link can end the older one."""
         now = asyncio.get_running_loop().time()
         self._contact = self._seen[browser] = now
         if self.blocked:
@@ -1085,7 +1109,7 @@ class JobQueue:
             running = self.db.list("running")
             asked = []
             for job in self.db.linking("asked"):
-                if self.cooldown_left(site_of(job)):  # leave the site alone; ask again later
+                if self.reading_wait(site_of(job)):  # leave the site alone; ask again later
                     self.db.update(job.id, link_state="need")
                     self._asked_at.pop(job.id, None)
                     continue
@@ -1101,7 +1125,10 @@ class JobQueue:
             ready = sum(
                 j.id not in self.tasks and not self.cooldown_left(site_of(j)) for j in linked
             )
-            free = self.max_jobs - len(running) - len(asked) - ready
+            free = min(
+                self.max_jobs + LINKS_AHEAD - len(running) - len(asked) - ready,
+                LINKS_AT_ONCE - len(asked),
+            )
             busy: dict[str, int] = {}
             for j in [*asked, *linked, *running]:
                 host = normalize_host(site_of(j))
@@ -1111,25 +1138,25 @@ class JobQueue:
             for job_id, site in wanted:
                 if free <= 0:
                     break
-                if now < self._retry_at.get(job_id, 0.0) or not self._site_ready(site, now):
+                # opening a page is what browsing does: only a break the site asked for stops it,
+                # not the spacing between downloads
+                if now < self._retry_at.get(job_id, 0.0) or self.reading_wait(site):
                     continue
                 owner = self._queued_by.get(job_id, browser)
                 if owner != browser and now - self._seen.get(owner, float("-inf")) < BROWSER_GONE:
                     continue  # its own browser is around: leave it to that one
                 host = normalize_host(site)
-                if now - self._asked_last.get(site, float("-inf")) < self.paces.gap(site):
-                    continue  # reading a page for its link counts with the site too
-                if (cap := self.pacer.cap(site)) and busy.get(host, 0) >= cap:
+                if (cap := self._cap(site, now)) and busy.get(host, 0) >= cap:
                     continue  # a backed-off site is asked for one link at a time
                 # a link that has to wait for its turn goes stale: ask only for what can start
-                if (limit := self.site_limit(site)) is not None and busy.get(host, 0) >= limit:
+                limit = self.site_limit(site)
+                if limit is not None and busy.get(host, 0) >= limit + LINKS_AHEAD:
                     continue
                 busy[host] = busy.get(host, 0) + 1
                 free -= 1
                 self.db.update(job_id, link_state="asked")
                 self._asked_at[job_id] = now
                 self._asked_of[job_id] = browser
-                self._asked_last[site] = now
                 asked.append(self.db.get(job_id))
         asked = [job for job in asked if self._asked_of.get(job.id, browser) == browser]
         for job in asked:
@@ -1162,6 +1189,7 @@ class JobQueue:
             # its turn behind the other videos. The extension paces those page reads itself.
             self._asked_at.pop(job_id, None)
         self._misses.pop(site_of(job), None)
+        self._page_delay.pop(site_of(job), None)
         self._link_errors.pop(job_id, None)
         self.emit(job_id)
         self._wake.set()
@@ -1183,11 +1211,11 @@ class JobQueue:
             if job.link_state not in WAITING_LINK:
                 return
             log.info("job %s: the browser has no link: %s", job_id, str(error)[:200])
-            if rate_limited:  # the site is busy, not the link bad: wait, don't count a failure
+            if rate_limited:  # the page is refused, not the link bad: wait, don't count a failure
                 self._asked_at.pop(job_id, None)
                 # an answer about something asked before the break began is the same refusal
-                if retry_after or not self.cooldown_left(site_of(job)):
-                    self.site_limited(site_of(job), retry_after)
+                if retry_after or not self.reading_wait(site_of(job)):
+                    self._page_limited(site_of(job), retry_after)
                 self.db.update(job_id, link_state="need")
                 self.emit(job_id)
                 return
