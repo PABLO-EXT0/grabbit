@@ -187,6 +187,8 @@
   }
 
   const httpUrl = (value, baseUrl) => {
+    // an empty source would resolve to the page's own address, which is no video
+    if (!String(value ?? "").trim()) return "";
     try {
       const url = new URL(String(value), baseUrl || undefined);
       return /^https?:$/.test(url.protocol) && !AD_HOST.test(url.hostname) ? url.href : "";
@@ -304,7 +306,7 @@
     const found = [];
     for (const a of tags.sort((x, y) => (y.id === "videoplayer") - (x.id === "videoplayer"))) {
       const url = httpUrl(a.src ?? "", baseUrl);
-      if (url && (!baseUrl || isMainMedia(url, baseUrl))) found.push({ height: heightOf(a.title ?? a.label ?? a.size, url), url, label: a.title ?? a.label ?? "" });
+      if (url && (!baseUrl || isStorageUrl(url) || isMainMedia(url, baseUrl))) found.push({ height: heightOf(a.title ?? a.label ?? a.size, url), url, label: a.title ?? a.label ?? "" });
     }
     return byHeight(fullOnly(dedupe(found), withPreview));
   }

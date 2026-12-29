@@ -155,12 +155,12 @@ async def test_a_ytdlp_sign_in_check_is_never_asked_again(manager, tmp_path):
 
 
 async def test_a_video_that_fails_waits_behind_the_ones_not_tried(manager, tmp_path):
-    jobs = [waiting(manager, tmp_path, str(n)) for n in range(5)]
+    jobs = [waiting(manager, tmp_path, str(n)) for n in range(6)]
     first = [j.id for j in manager.links_wanted()]
-    assert first == jobs[:3]
+    assert first == jobs[: queue.LINKS_AT_ONCE]
     for job in first:
         manager.link_failed(job, "No video found on the page.")
-    assert [j.id for j in manager.links_wanted()][:2] == jobs[3:]
+    assert [j.id for j in manager.links_wanted()][:2] == jobs[4:]
 
 
 async def test_a_second_retry_is_held_back(manager, tmp_path):
@@ -195,7 +195,7 @@ async def test_shuffle_reorders_what_waits(manager, tmp_path, monkeypatch):
     jobs = [waiting(manager, tmp_path, str(n)) for n in range(5)]
     monkeypatch.setattr("random.shuffle", list.reverse)
     manager.shuffle()
-    assert [j.id for j in manager.links_wanted()] == jobs[::-1][:3]
+    assert [j.id for j in manager.links_wanted()] == jobs[::-1][: queue.LINKS_AT_ONCE]
 
 
 async def test_the_time_the_browser_takes_does_not_slow_a_site_down(manager, tmp_path):
@@ -209,18 +209,21 @@ async def test_the_time_the_browser_takes_does_not_slow_a_site_down(manager, tmp
     assert pacer.cap("site.test") is None
 
 
-async def test_no_more_links_are_asked_than_one_site_may_download(manager, tmp_path):
-    manager._queue.settings.default_site_jobs = 2
+async def test_links_stay_close_to_what_one_site_may_download(manager, tmp_path):
+    manager._queue.settings.default_site_jobs = 1
     manager._queue.refresh_settings = lambda: None
-    jobs = [waiting(manager, tmp_path, str(n)) for n in range(5)]
-    assert [j.id for j in manager.links_wanted()] == jobs[:2]
+    manager._queue.db.set_setting("max_jobs", "10")
+    jobs = [waiting(manager, tmp_path, str(n)) for n in range(8)]
+    first = [j.id for j in manager.links_wanted()]
+    assert first == jobs[: 1 + queue.LINKS_AHEAD]
+    assert [j.id for j in manager.links_wanted()] == first
 
 
 async def test_two_browsers_are_never_asked_for_the_same_video(manager, tmp_path):
     jobs = [waiting(manager, tmp_path, str(n)) for n in range(5)]
     first = [j.id for j in manager.links_wanted("one")]
-    assert first == jobs[:3]
-    assert manager.links_wanted("two") == []  # all three slots are taken
+    assert first == jobs[: queue.LINKS_AT_ONCE]
+    assert manager.links_wanted("two") == []  # enough are being looked for
     assert [j.id for j in manager.links_wanted("one")] == first
     manager.link_failed(first[0], "No video found.", browser="two")  # not its video
     assert manager.get(first[0]).link_tries == 0

@@ -377,3 +377,12 @@ test("a <video> tag pointing at the preview is not used", () => {
   assert.deepEqual(K.videoTagSources(tag, PB), []);
   assert.equal(K.resolve(tag, PB).onlyPreview, true);
 });
+
+test("a live player with an empty source list offers its storage link, never the page", () => {
+  const page = "https://pb.example.com/videos/a/";
+  const html =
+    '<astro-island component-url="/VideoPlayer.js" props="{&quot;sources&quot;:[1,[[0,{&quot;src&quot;:[0,&quot;&quot;]}]]]}"></astro-island>';
+  assert.deepEqual(K.resolve(html, page).variants, []);
+  const live = `${html}<video id="videoplayer" src="https://st1.other.test/remote_control.php?file=a"></video>`;
+  assert.deepEqual(K.resolve(live, page).variants.map((v) => v.url), ["https://st1.other.test/remote_control.php?file=a"]);
+});
