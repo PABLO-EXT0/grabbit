@@ -330,6 +330,40 @@
   const asked = window === top && ASKED.exec(location.href);
   if (asked) answerApp(asked[1]);
 
+  /** Get a slow player going, muted: some pages only name the file once it is played. */
+  function nudgePlayer() {
+    const video = document.querySelector("video#videoplayer, #kt_player video, video");
+    if (video) {
+      video.muted = true;
+      video.play?.()?.catch?.(() => {});
+    }
+    document.querySelector("#kt_player .fp-play, #kt_player .fp-ui")?.click();
+  }
+
+  // a video page opened in the background for its link (see tabcapture.js): read as it is now,
+  // after its own scripts, not as the server first sent it
+  chrome.runtime.onMessage.addListener((message, _sender, reply) => {
+    if (message?.type !== "kvsReadLive" || window !== top) return;
+    (async () => {
+      const K = globalThis.GrabbitKVS;
+      if (new URL(message.url).origin !== location.origin) return { error: "The page moved to another site." };
+      const html = document.documentElement.outerHTML;
+      const info = K.resolve(html, location.href);
+      const here = location.href.split("#")[0];
+      const best = info.variants.find((v) => v.url.split("#")[0] !== here);
+      if (!best) {
+        if (message.nudge) nudgePlayer();
+        return { waiting: true, challenge: K.isChallenge(html), onlyPreview: !!info.onlyPreview };
+      }
+      const title = (info.via === "flashvars" && info.title) || message.title || info.title || document.title;
+      const found = { url: best.url, pageUrl: message.url, title, filename: K.fileName(title) };
+      // a storage link is already the end of the line: there is no redirect to wait for
+      const item = K.isStorageUrl(best.url) ? { ...found, direct: false } : await withStorageLink(found);
+      return { url: item.url, title, filename: item.filename, direct: item.direct };
+    })().then(reply, () => reply({ waiting: true }));
+    return true;
+  });
+
   // the background asks for a waiting video's file link (see links.js): resolved here, with this site's session
   chrome.runtime.onMessage.addListener((message, _sender, reply) => {
     if (message?.type !== "kvsResolveLink" || window !== top) return;

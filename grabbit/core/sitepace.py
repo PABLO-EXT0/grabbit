@@ -9,8 +9,8 @@ import json
 import time
 from collections import deque
 
-# 2: gaps learned before 1.7.7 came partly from links that had only expired, so start over
-SETTING = "site_pace_2"
+# 3: gaps learned before 1.8.0 came partly from refused background page reads, so start over
+SETTING = "site_pace_3"
 FIRST_GAP = 5.0  # seconds: the gap after a site's first refusal
 MAX_GAP = 30.0  # never slower than two a minute
 SLOWER = 1.5  # a refusal stretches the gap by this...

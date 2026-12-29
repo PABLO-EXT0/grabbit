@@ -120,6 +120,34 @@ async def test_links_are_not_asked_for_while_the_site_cools(manager, tmp_path):
     assert manager.rate_limit_wait(manager.get(a)) > 50
 
 
+async def test_a_refused_page_does_not_stop_downloads_that_have_a_link(
+    manager, file_server, tmp_path
+):
+    page = "http://127.0.0.1/v/b/"
+    waiting = manager.add(
+        "http://127.0.0.1/v/a/",
+        None,
+        tmp_path,
+        segments=1,
+        page_url="http://127.0.0.1/v/a/",
+        dedupe=True,
+        needs_link=True,
+    )
+    manager.links_wanted()
+    manager.link_failed(waiting, "busy", rate_limited=True, retry_after=600)
+    ready = manager.add(file_server.url("1mb.bin"), None, tmp_path, segments=1, page_url=page)
+    await until(lambda: manager.get(ready).status == "done")
+    assert manager._queue.paces.gap("127.0.0.1") == 0
+
+
+async def test_one_at_a_time_ends_with_the_gentle_time_after_a_refusal(manager):
+    q = manager._queue
+    q.site_limited("x.test", 1)
+    now = asyncio.get_running_loop().time()
+    assert q._cap("x.test", now + 2) == 1
+    assert q._cap("x.test", now + 1 + queue.GENTLE_FOR + 1) is None
+
+
 async def test_a_limited_job_with_a_link_goes_back_to_asking_for_one(manager, limiter, tmp_path):
     job = manager.add(
         "http://localhost/v/",
