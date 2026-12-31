@@ -51,6 +51,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.grabbit.android.core.Torrents
 import com.grabbit.android.core.Categories
 import com.grabbit.android.core.Links
 import com.grabbit.android.core.PageProbe
@@ -95,10 +96,13 @@ fun AddLinksDialog(
     onDownload: (urls: List<String>, quality: Int) -> Unit,
     onFetchPlaylist: (String) -> Unit,
     look: suspend (String) -> LinkLook? = { null },
+    onTorrent: ((String) -> Unit)? = null,
 ) {
     var text by rememberSaveable(initialText) { mutableStateOf(initialText) }
     var quality by rememberSaveable { mutableIntStateOf(defaultQuality ?: Quality.BEST) }
-    val links = remember(text) { Links.extract(text) }
+    val magnet = remember(text) { Torrents.magnetIn(text) }
+    // A magnet link's trackers are not links to download.
+    val links = remember(text) { if (magnet != null) emptyList() else Links.extract(text) }
     val one = links.singleOrNull()
     val host = links.firstOrNull()?.let(::hostOf).orEmpty()
     val ink = if (host.isEmpty()) Inks[0] else inkFor(host)
@@ -130,6 +134,11 @@ fun AddLinksDialog(
         )
         Spacer(Modifier.height(14.dp))
         LinksField(text, { text = it }, ink)
+        if (magnet != null && onTorrent != null) {
+            Spacer(Modifier.height(18.dp))
+            InkButton(ink, "Open torrent", { onTorrent(magnet) }, main = true)
+            return@Puddle
+        }
         if (text.isNotBlank() && links.isEmpty()) {
             Text("No link found in this text.", style = MaterialTheme.typography.titleSmall, color = ink.on, modifier = Modifier.padding(top = 6.dp))
         }

@@ -65,6 +65,9 @@ import androidx.compose.ui.semantics.invisibleToUser
 import androidx.compose.ui.semantics.semantics
 import androidx.core.content.ContextCompat
 import com.grabbit.android.core.InBrowser
+import com.grabbit.android.core.Torrents
+import com.grabbit.android.ui.screens.TorrentBanner
+import com.grabbit.android.ui.screens.TorrentSheet
 import com.grabbit.android.core.Links
 import com.grabbit.android.core.StorageHelper
 import com.grabbit.android.ui.MainViewModel
@@ -113,7 +116,11 @@ class MainActivity : ComponentActivity() {
             storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
 
-        handleShareIntent(intent)
+        com.grabbit.android.browser.GeckoEngine.onTorrent = { magnet, data ->
+            if (magnet != null) viewModel.openMagnet(magnet) else viewModel.openTorrentFile { data }
+        }
+        // Not again when Android rebuilds the screen: the intent is the same one.
+        if (savedInstanceState == null) handleShareIntent(intent)
 
         setContent {
             val themeMode by viewModel.settings.collectAsState()
@@ -552,6 +559,10 @@ class MainActivity : ComponentActivity() {
                         defaultQuality = settings.maxHeight,
                         look = viewModel::look,
                         onDismiss = { viewModel.setIncomingUrl(null) },
+                        onTorrent = { magnet ->
+                            viewModel.setIncomingUrl(null)
+                            viewModel.openMagnet(magnet)
+                        },
                         onDownload = { urls, quality ->
                             viewModel.setIncomingUrl(null)
                             viewModel.addLinks(urls, quality)
@@ -564,6 +575,17 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                 }
+
+                // A magnet link or a .torrent file, before it joins the list
+                val torrentDraft by viewModel.torrentDraft.collectAsState()
+                torrentDraft?.let { draft ->
+                    TorrentSheet(draft, onDismiss = viewModel::dismissTorrent, onDownload = { chosen ->
+                        viewModel.addTorrent(chosen)
+                        goNow()
+                    })
+                }
+                val torrentNotice by viewModel.torrentNotice.collectAsState()
+                TorrentBanner(torrentNotice)
 
                 // Playlist / Channel / Page-links picker dialog
                 if (playlistDialogUrl != null) {
@@ -621,11 +643,26 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleShareIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+        if (intent?.action == Intent.ACTION_VIEW) {
+            val data = intent.data ?: return
+            if (data.scheme.equals("magnet", ignoreCase = true)) viewModel.openMagnet(data.toString())
+            else openTorrent(data)
+        } else if (intent?.action == Intent.ACTION_SEND && intent.type == Torrents.MIME) {
+            @Suppress("DEPRECATION")
+            openTorrent(intent.getParcelableExtra(Intent.EXTRA_STREAM) ?: return)
+        } else if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val shared = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return
+            Torrents.magnetIn(shared)?.let { return viewModel.openMagnet(it) }
             val links = webLinks(shared)
             if (links.isNotEmpty()) viewModel.setIncomingUrl(links.joinToString("\n"))
         }
+    }
+
+    private fun openTorrent(uri: android.net.Uri) {
+        // Only what another app hands over with leave to read it, never a path of Grabbit's own.
+        if (uri.scheme != android.content.ContentResolver.SCHEME_CONTENT) return
+        val resolver = applicationContext.contentResolver
+        viewModel.openTorrentFile { resolver.openInputStream(uri)?.use { Torrents.readCapped(it) } }
     }
 
     private fun checkClipboardForUrl() {
