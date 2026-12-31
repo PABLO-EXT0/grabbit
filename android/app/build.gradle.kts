@@ -107,6 +107,9 @@ configurations.all {
 
 dependencies {
     implementation(if (testAbi == "x86_64") libs.geckoview.emulator else libs.geckoview.arm64)
+    // Torrents.
+    implementation(libs.libtorrent4j)
+    implementation(if (testAbi == "x86_64") libs.libtorrent4j.emulator else libs.libtorrent4j.arm64)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
