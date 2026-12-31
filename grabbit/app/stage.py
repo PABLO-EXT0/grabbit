@@ -148,6 +148,8 @@ class NowPage(QWidget):
     remove = Signal(int)
     clear = Signal()  # everything that waits
     shuffle = Signal()  # ...to be put in a random order
+    bulk = Signal(str)  # something for all selected downloads
+    site_wide = Signal(str, str)  # ...or for all of one site: what, and which
     library = Signal()
     listing = Signal()  # the plain list is wanted
     to_link = Signal(str)  # the link field is wanted; with this text if there is any
@@ -396,6 +398,12 @@ class NowPage(QWidget):
 
     def _on_remove(self, job_id: int) -> None:
         self.remove.emit(job_id)
+
+    def _on_bulk(self, verb: str) -> None:
+        self.bulk.emit(verb)
+
+    def _on_site_wide(self, verb: str, host: str) -> None:
+        self.site_wide.emit(verb, host)
 
     def _on_shuffle(self) -> None:
         self.shuffle.emit()

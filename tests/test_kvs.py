@@ -450,7 +450,8 @@ def test_playlist_video_query_links_are_videos_not_pagers():
     base = "https://kvs.test/playlists/10001/some-list/?video=first-clip"
     html = (
         '<a href="/playlists/10001/some-list/?video=first-clip" title="First clip">x</a>'
-        '<a href="https://kvs.test/playlists/10001/some-list/?video=second-clip&x=1">Second clip</a>'
+        '<a href="https://kvs.test/playlists/10001/some-list/'
+        '?video=second-clip&x=1">Second clip</a>'
         '<a href="/playlists/10001/some-list/?video=first-clip">again</a>'
         '<a href="/playlists/999/other/?video=elsewhere">o</a>'
         '<a rel="next" href="/playlists/10001/some-list/?page=2">n</a>'
@@ -463,7 +464,9 @@ def test_playlist_video_query_links_are_videos_not_pagers():
         "https://kvs.test/playlists/10001/some-list/?video=third-clip",
     ]
     assert [t for _, t in links] == ["First clip", "Second clip", "third clip"]
-    assert kvs.next_pages(html, base, base) == ["https://kvs.test/playlists/10001/some-list/?page=2"]
+    assert kvs.next_pages(html, base, base) == [
+        "https://kvs.test/playlists/10001/some-list/?page=2"
+    ]
     assert kvs.playlist_video(base) == "first-clip"
     assert kvs.playlist_video("https://kvs.test/playlists/10001/some-list/") == ""
 
