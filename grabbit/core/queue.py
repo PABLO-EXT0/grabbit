@@ -328,20 +328,23 @@ class JobQueue:
             self.emit(job_id)
 
     async def pause_many(self, job_ids: list[int]) -> int:
-        paused = 0
-        for job_id in dict.fromkeys(job_ids):
-            try:
-                job = self.db.get(job_id)
-            except KeyError:
-                continue
-            if job.status not in {"queued", "running"}:
-                continue
-            try:
-                await self.pause(job_id)
-                paused += 1
-            except (ValueError, KeyError):
-                continue
-        return paused
+        # The waiting ones are written down together and before anything is awaited: pausing
+        # hundreds one by one kept the window still, and the queue must not start the next one.
+        paused = []
+        with self.db.transaction():
+            for job_id in dict.fromkeys(job_ids):
+                try:
+                    job = self.db.get(job_id)
+                except KeyError:
+                    continue
+                if job.status in {"queued", "running"}:
+                    self.db.update(job_id, status="paused")
+                    paused.append(job_id)
+        for job_id in paused:
+            if not await self._stop(job_id):
+                with suppress(KeyError):
+                    self.emit(job_id)
+        return len(paused)
 
     def resume(self, job_id: int) -> None:
         self.recover()

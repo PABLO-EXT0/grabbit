@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import time
 import weakref
+from contextlib import suppress
 from dataclasses import replace
 from datetime import date
 from functools import partial
@@ -508,6 +509,8 @@ class MainWindow(QMainWindow):
         now.remove.connect(self._stage_remove)
         now.clear.connect(self._clear_waiting)
         now.shuffle.connect(self._shuffle_waiting)
+        now.bulk.connect(self._waiting_bulk)
+        now.site_wide.connect(self._waiting_site)
         now.library.connect(self._to_library)
         now.listing.connect(self._river_list)
         now.to_link.connect(self._to_link)
@@ -972,19 +975,54 @@ class MainWindow(QMainWindow):
         self._start(self.service.manager.go_first, [job_id])
 
     def _river_move(self, job_id: int, place: int) -> None:
-        """Put a waiting download at a place in the line."""
+        """Put a waiting download, and the others selected with it, at a place in the line."""
         line = [job.id for job in self.now.course.line]
-        if job_id not in line:
+        if job_id not in line or not 0 <= place < len(line):
             return
-        line.remove(job_id)
-        line.insert(place, job_id)
-        # only up to the place it moved to or came from: the rest keeps its order
-        upto = max(place, [job.id for job in self.now.course.line].index(job_id)) + 1
+        picked = self.now.line.picked
+        moving = [i for i in line if i in picked] if job_id in picked else [job_id]
+        target = line[place]
+        if target in moving:
+            return
+        new = [i for i in line if i not in moving]
+        at = new.index(target) + (place > line.index(job_id))
+        new[at:at] = moving
+        # only as far as something changed places: the rest keeps its order
+        upto = max(n for n, (was, now) in enumerate(zip(line, new, strict=True)) if was != now)
         try:
-            self.service.manager.line_up(line[:upto])
+            self.service.manager.line_up(new[: upto + 1])
         except sqlite3.Error as error:
             self.statusBar().showMessage(printable(f"Could not move it: {error}"), 8000)
         self.refresh()
+
+    def _waiting_bulk(self, verb: str) -> None:
+        """Do one thing to everything selected on the Waiting page."""
+        model = self.now.line
+        if verb == "pause":
+            self._start_coro(self._do_pause_many(model.chosen("queued")))
+        elif verb == "resume":
+            count = self.service.resume_many(model.chosen("paused", "failed"))
+            self.statusBar().showMessage(f"Resumed {count}.", 5000)
+            self.refresh()
+        elif verb == "remove" and (ids := model.chosen()):
+            many = f"{len(ids):,} downloads" if len(ids) > 1 else "this download"
+            self._ask_loss(self.service.remove, ids, f"Remove {many} from the list?")
+        elif verb in ("top", "up", "down", "bottom") and (ids := model.chosen("queued")):
+            # they change places only with the waiting ones that are shown
+            among = [job.id for job, place in model.rows if place]
+            try:
+                self.service.move(ids, verb, among)
+            except (ValueError, sqlite3.Error) as error:
+                self.statusBar().showMessage(printable(f"Could not move them: {error}"), 8000)
+            self.refresh()
+
+    def _waiting_site(self, verb: str, host: str) -> None:
+        if verb == "pause":
+            self._pause_site(host)
+        elif verb == "resume":
+            self._resume_site(host)
+        elif verb == "only":
+            self._only_site(host)
 
     def _shuffle_waiting(self) -> None:
         try:
@@ -2299,6 +2337,11 @@ class MainWindow(QMainWindow):
     def _update_actions(self) -> None:
         if not hasattr(self, "settings_action"):  # selection signals during construction
             return
+        # A download can be removed while its row is still selected; the next look is right.
+        with suppress(KeyError):
+            self._enable_actions()
+
+    def _enable_actions(self) -> None:
         selected = self._selected()
         self.pause_action.setEnabled(bool(self._selected(PAUSABLE)))
         self.resume_action.setEnabled(bool(self._selected(RESUMABLE)))
@@ -2654,7 +2697,9 @@ class MainWindow(QMainWindow):
         self._start_coro(self._apply(operation, ids))
 
     async def _apply(self, operation, ids: list[int]) -> None:
-        for job_id in ids:
+        for n, job_id in enumerate(ids):
+            if n % 20 == 19:
+                await asyncio.sleep(0)  # hundreds at once must not hold the window still
             try:
                 result = operation(job_id)
                 if inspect.isawaitable(result):

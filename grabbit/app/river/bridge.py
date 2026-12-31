@@ -213,6 +213,15 @@ class River(QObject):
     def options(self) -> None:
         self.asked.emit("options", ())
 
+    @Slot(str)
+    def bulk(self, verb: str) -> None:
+        """Something done to all selected downloads."""
+        self.asked.emit("bulk", (verb,))
+
+    @Slot(str, str)
+    def siteWide(self, verb: str, host: str) -> None:  # noqa: N802
+        self.asked.emit("site_wide", (verb, host))
+
     @Slot()
     def shuffle(self) -> None:
         self.asked.emit("shuffle", ())
@@ -249,8 +258,10 @@ class WaitingLine(QAbstractListModel):
         "queued",
         "tone",
         "rests",
+        "chosen",
     )
     counted = Signal()
+    picking = Signal()  # the selection changed
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -259,6 +270,11 @@ class WaitingLine(QAbstractListModel):
         self.queue: list = []
         self.rows: list = []
         self.words = ""
+        self.only_site = ""  # show this site's downloads alone
+        self.only_state = ""  # ...or only the "queued", "paused" or "failed" ones
+        self.picked: set[int] = set()  # selected, always among the rows shown
+        self._anchor = 0  # where a run of selected rows starts
+        self._sites: list[dict] = []
         self._total = ""
 
     def roleNames(self) -> dict:  # noqa: N802
@@ -286,6 +302,8 @@ class WaitingLine(QAbstractListModel):
             return job.status == "failed"
         if name == "queued":
             return job.status == "queued"
+        if name == "chosen":
+            return job.id in self.picked
         if name == "number":
             return str(place) if place else ""
         if name == "act":
@@ -297,8 +315,10 @@ class WaitingLine(QAbstractListModel):
             return rests
         if name == "sub":
             site = joblist.site_of(job)
-            if job.status == "queued" and not rests and job.link_state not in ("need", "asked"):
-                return site
+            if job.status == "queued" and not rests:
+                # the same long sentence on hundreds of rows drowned their names
+                waits = job.link_state in ("need", "asked")
+                return f"{site}, link not read yet" if waits else site
             return self.course._why(
                 job,
                 job.downloaded,
@@ -327,9 +347,80 @@ class WaitingLine(QAbstractListModel):
         self.words = words.strip().lower()
         self._sort()
 
+    @Slot(str)
+    def showSite(self, host: str) -> None:  # noqa: N802
+        if host != self.only_site:
+            self.only_site = host
+            self._sort()
+
+    @Slot(str)
+    def showState(self, state: str) -> None:  # noqa: N802
+        if state != self.only_state:
+            self.only_state = state
+            self._sort()
+
+    @Slot(int, bool)
+    def pick(self, job_id: int, run: bool = False) -> None:
+        """Select a row or let go of it; `run` selects every row from the last one to it."""
+        shown = [job.id for job, _ in self.rows]
+        if job_id not in shown:
+            return
+        if run and self._anchor in shown:
+            start, end = sorted((shown.index(self._anchor), shown.index(job_id)))
+            self.picked |= set(shown[start : end + 1])
+        else:
+            self.picked ^= {job_id}
+            self._anchor = job_id
+        self._picked_changed()
+
+    @Slot()
+    def pickAll(self) -> None:  # noqa: N802
+        self.picked = {job.id for job, _ in self.rows}
+        self._picked_changed()
+
+    @Slot()
+    def pickNone(self) -> None:  # noqa: N802
+        if self.picked:
+            self.picked = set()
+            self._picked_changed()
+
+    def _picked_changed(self) -> None:
+        self._tell()
+        self.picking.emit()
+
+    def chosen(self, *statuses: str) -> list[int]:
+        """The selected downloads in the order shown, optionally only those in `statuses`."""
+        return [
+            job.id
+            for job, _ in self.rows
+            if job.id in self.picked and (not statuses or job.status in statuses)
+        ]
+
+    @Slot(int, result=int)
+    def placeOf(self, row: int) -> int:  # noqa: N802
+        """The place in the whole line (from 0) of the download in a row; -1 if not waiting."""
+        return self.rows[row][1] - 1 if 0 <= row < len(self.rows) else -1
+
     def _sort(self, keep_place: bool = False) -> None:
         rows = [(job, 0) for job in self.held]
         rows += [(job, place) for place, job in enumerate(self.queue, 1)]
+        counts: dict[str, int] = {}
+        for job, _ in rows:
+            host = joblist.site_of(job)
+            counts[host] = counts.get(host, 0) + 1
+        self._sites = [
+            {"host": host, "count": count}
+            for host, count in sorted(counts.items(), key=lambda each: (-each[1], each[0]))
+            if host
+        ]
+        if self.only_site not in counts:
+            self.only_site = ""  # its last one left
+        if self.only_state and not any(job.status == self.only_state for job, _ in rows):
+            self.only_state = ""
+        if self.only_site:
+            rows = [row for row in rows if joblist.site_of(row[0]) == self.only_site]
+        if self.only_state:
+            rows = [row for row in rows if row[0].status == self.only_state]
         if self.words:
             rows = [
                 row
@@ -353,7 +444,11 @@ class WaitingLine(QAbstractListModel):
             if job.size and job.kind != "stream"
         )
         self._total = human(left) if left else ""
+        kept = self.picked & {job.id for job, _ in self.rows}
+        if kept != self.picked:  # nothing out of sight may be acted on
+            self.picked = kept
         self.counted.emit()
+        self.picking.emit()
 
     def _splice(self, rows: list, old: list, new: list) -> bool:
         """Take rows out and put rows in one run at a time, so the view holds on to what is being
@@ -395,6 +490,22 @@ class WaitingLine(QAbstractListModel):
     waiting = Property(int, lambda self: len(self.queue), notify=counted)
     stopped = Property(int, lambda self: len(self.held), notify=counted)
     count = Property(int, lambda self: len(self.rows), notify=counted)
+    everything = Property(int, lambda self: len(self.held) + len(self.queue), notify=counted)
+    sites = Property("QVariantList", lambda self: self._sites, notify=counted)
+    states = Property(
+        "QVariantList",
+        lambda self: sorted(
+            {job.status for job in (*self.held, *self.queue)},
+            key=("queued", "paused", "failed").index,
+        ),
+        notify=counted,
+    )
+    site = Property(str, lambda self: self.only_site, notify=counted)
+    state = Property(str, lambda self: self.only_state, notify=counted)
+    selected = Property(int, lambda self: len(self.picked), notify=picking)
+    movable = Property(int, lambda self: len(self.chosen("queued")), notify=picking)
+    pausable = Property(int, lambda self: len(self.chosen("queued")), notify=picking)
+    resumable = Property(int, lambda self: len(self.chosen("paused", "failed")), notify=picking)
 
     @Slot(int, result=int)
     def rowOf(self, job_id: int) -> int:  # noqa: N802
@@ -558,6 +669,7 @@ LINES = {
     "squeezeDown": ("5 5.5 12 11 19 5.5", "5 13 12 18.5 19 13"),
     "squeezeUp": ("5 11 12 5.5 19 11", "5 18.5 12 13 19 18.5"),
     "plus": ("5 12 19 12", "12 5 12 19"),
+    "check": ("5 12.5 10 17.5 19 7",),
     "minus": ("5 12 19 12",),
     "tune": ("4 8 20 8", "4 16 20 16"),
     "dots": (),
