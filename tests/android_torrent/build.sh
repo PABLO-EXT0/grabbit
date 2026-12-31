@@ -13,6 +13,21 @@ sed -i 's|^        store = Store(this)$|        store = Store(this)\n        int
 grep -q testlink underpass/app/src/main/java/space/vortexmc/underpass/MainActivity.kt
 # Says what the sheet was told, in this test build only.
 python3 - <<'PY'
+p = "android/app/src/main/java/com/grabbit/android/engine/TorrentEngine.kt"
+s = open(p).read()
+old = "val opened = SessionManager(false)"
+assert old in s
+s = s.replace(old, old + """
+        opened.addListener(object : AlertListener {
+            override fun types(): IntArray? = null
+            override fun alert(alert: Alert<*>) {
+                val kind = alert.type().name
+                if (listOf("PEER", "METADATA", "ADD_", "TORRENT", "LISTEN", "UDP").any { kind.startsWith(it) }) {
+                    android.util.Log.i("LT", kind + " " + alert.message())
+                }
+            }
+        })""")
+open(p, "w").write(s)
 p = "android/app/src/main/java/com/grabbit/android/ui/MainViewModel.kt"
 s = open(p).read()
 old = "val state = withContext(Dispatchers.IO) { downloadManager.underpass() }"

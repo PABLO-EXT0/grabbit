@@ -7,7 +7,7 @@ export PATH="$ANDROID_HOME/platform-tools:$PATH"
 failed=0
 check() { if eval "$2"; then echo "PASS  $1" | tee -a "$OUT/result.txt"; else echo "FAIL  $1" | tee -a "$OUT/result.txt"; failed=1; fi; }
 ui() { python3 -I "$HERE/ui.py" "$@"; }
-shot() { adb exec-out screencap -p >"$OUT/$1.png"; echo "--- $1: $(ui dump)"; }
+shot() { timeout 30 adb exec-out screencap -p >"$OUT/$1.png"; echo "--- $1: $(ui dump)"; }
 sent() { tail -n 1 "$OUT/seed.log" | sed 's/.*sent=\([0-9]*\).*/\1/'; }
 
 sudo ip addr add 203.0.113.5/32 dev lo
@@ -17,6 +17,7 @@ sudo apt-get install -y -q python3-libtorrent >/dev/null || { sudo apt-get updat
 GOBIN=$PWD/bin CGO_ENABLED=0 go install -tags with_utls github.com/sagernet/sing-box/cmd/sing-box@v1.14.11
 ./bin/sing-box run -c "$HERE/server.json" >"$OUT/server.log" 2>&1 &
 sudo python3 -I "$HERE/server.py" >"$OUT/probe.log" 2>&1 &
+sudo tcpdump -i lo -n -U -w "$OUT/seeder-side.pcap" host 203.0.113.5 >/dev/null 2>&1 &
 /usr/bin/python3 -I "$HERE/seed.py" >"$OUT/seed.log" 2>&1 &
 
 export ANDROID_AVD_HOME=$PWD/avd
@@ -58,10 +59,14 @@ vpn start-foreground-service ""
 sleep 15
 adb shell 'ip addr; ip rule; ip route show table all' >"$OUT/net.txt" 2>&1
 adb shell "nohup tcpdump -i tun0 -n -U -w /data/local/tmp/tun0.pcap host 203.0.113.5 >/dev/null 2>&1 &"
-check "the file list arrives through the tunnel" 'ui has "3 of 3 files.*"'
+# The first try at a single peer can be lost, and the next one is a minute later.
+check "the file list arrives through the tunnel" 'ui has "3 of 3 files.*" || ui has "3 of 3 files.*" || ui has "3 of 3 files.*"'
 if [ $failed -ne 0 ]; then
   adb shell 'tcpdump -n -r /data/local/tmp/tun0.pcap 2>/dev/null | head -n 80' >"$OUT/tun0.txt"
-  adb logcat -d -s LT | grep -vE "stats|picker_log" | head -n 600 >"$OUT/lt.txt"
+  adb logcat -d -s LT | head -n 1500 >"$OUT/lt.txt"
+  cat "$OUT/lt.txt" | cut -c1-220 | head -n 120
+  sudo tcpdump -n -r "$OUT/seeder-side.pcap" 2>/dev/null | head -n 60
+  adb shell 'tcpdump -n -r /data/local/tmp/tun0.pcap 2>/dev/null | head -n 30'
   adb logcat -d | grep -E "LT |VM  |AndroidRuntime|FATAL|DEBUG   :|underpass|Underpass|Vpn|grabbit" | grep -vE "stats|DHT|avc:|LOG " | tail -n 120 | tee "$OUT/logcat.txt" | cut -c1-240
   adb shell 'ps -A | grep -E "grabbit|underpass"; ip addr show tun0'
   shot fail
@@ -151,6 +156,7 @@ check "no packet to the test seeder ever left outside the tunnel" '[ "$(packets)
 
 for i in $IFACES; do adb pull "/data/local/tmp/$i.pcap" "$OUT/" >/dev/null 2>&1; done
 adb logcat -d -s VM | tee "$OUT/vm.txt"
+adb logcat -d -s LT | tail -n 1500 >"$OUT/lt.txt"
 adb logcat -d | grep -iE "grabbit|libtorrent|AndroidRuntime|underpass" | tail -n 1500 >"$OUT/logcat.txt"
 cat "$OUT/result.txt"
 exit $failed

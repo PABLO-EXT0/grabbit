@@ -10,6 +10,10 @@ permissions:
 
 jobs:
   emulator:
+    strategy:
+      fail-fast: false
+      matrix:
+        attempt: [1, 2]
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
@@ -41,5 +45,5 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: phone-torrent-test
+          name: phone-torrent-test-${{ matrix.attempt }}
           path: out/
